@@ -38,13 +38,17 @@ object BackupRules {
      * 该不该发这次上传。
      *
      * - 关闭、被服务端停用 → 不发；
-     * - 指纹没变 → 不发（`force` 是用户点"立即备份"，允许重传一份相同的）；
-     * - 距上次成功不足 10 分钟 → 不发，本地先拦一道，正常路径不会撞 429。
+     * - **内容和上次那份完全一样、而那份还在云端 → 不发**（手动「立即备份」也一样：
+     *   传上去只是多一份同样的清单，白占云端 3 份里的一个位置）；
+     * - 距上次成功不足 10 分钟 → 不发，本地先拦一道，正常路径不会撞 429（`force` 跳过这一条）。
+     *
+     * `lastId` 必须一起看：云端那份被删掉后 `lastId` 会清空、`lastHash` 还留着
+     * （见 `BackupManager.reconcileLastBackup`），这时"内容一样"并不代表有备份可用，必须重传。
      */
     fun shouldUpload(state: BackupPrefs.State, hash: String, nowMs: Long, force: Boolean = false): Boolean {
         if (!shouldRun(state)) return false
+        if (hash == state.lastHash && state.lastId != null) return false
         if (force) return true
-        if (hash == state.lastHash) return false
         return nowMs - state.lastAtMs >= WINDOW_MS
     }
 }

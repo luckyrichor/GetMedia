@@ -66,6 +66,16 @@ fun BackupSection(injected: BackupManager.UiState? = null) {
     // 免得写着「上次备份：4 个 · 某天」而「管理云端备份」里空空如也。
     LaunchedEffect(Unit) { BackupManager.verifyLastBackup() }
 
+    // 「立即备份」点了什么都不做时要说话：空库、内容没变。Toast 是一次性的，
+    // 弹完立刻清掉，免得下次进这一页又弹一遍。
+    val hint = state.hint
+    LaunchedEffect(hint) {
+        if (hint != null) {
+            Toast.makeText(context, hint, Toast.LENGTH_SHORT).show()
+            BackupManager.clearHint()
+        }
+    }
+
     SectionTitle("数据备份")
     SectionCard {
         Row(
@@ -185,22 +195,6 @@ fun BackupSection(injected: BackupManager.UiState? = null) {
 
     if (manageOpen) CloudBackupsDialog(onClose = { manageOpen = false })
 
-    // 空库点「立即备份」：先说清楚代价再传。服务器每账号只留 3 份，
-    // 一份空清单挤掉的可能是唯一一份有内容的备份。
-    if (state.emptyConfirmPending) {
-        AlertDialog(
-            onDismissRequest = { BackupManager.cancelEmptyConfirm() },
-            title = { Text("本地曲库为空") },
-            text = { Text(emptyBackupMessage(state.cloudCount)) },
-            confirmButton = {
-                TextButton(onClick = { BackupManager.confirmEmptyBackup() }) { Text("仍要上传") }
-            },
-            dismissButton = {
-                TextButton(onClick = { BackupManager.cancelEmptyConfirm() }) { Text("取消") }
-            },
-        )
-    }
-
     if (confirmDelete) {
         AlertDialog(
             onDismissRequest = { confirmDelete = false },
@@ -253,19 +247,3 @@ private val timeFormat = DateTimeFormatter.ofPattern("M月d日 HH:mm")
 private fun formatBackupTime(ms: Long): String =
     Instant.ofEpochMilli(ms).atZone(ZoneId.systemDefault()).format(timeFormat)
 
-/**
- * 「本地曲库为空」时点「立即备份」的确认文案。
- *
- * `cloudCount` = 云端现有几份（`BackupManager.UiState.cloudCount`）：
- * - `-1` 没查到（离线/超时），只说通用规则，不编造份数；
- * - `0..2` 只说现有份数，不吓唬人（传完还没满 3 份，不会移除任何东西）；
- * - `>=3` 才会真的移除最久的一份（服务端 `metadata_backup.KEEP = 3`）。
- */
-internal fun emptyBackupMessage(cloudCount: Int): String = when {
-    cloudCount < 0 ->
-        "云端最多保留 3 份备份。备份满时上传会移除最久的备份。"
-    cloudCount >= 3 ->
-        "云端现有 $cloudCount 份备份（上限 3 份）。上传会移除最久的备份。"
-    else ->
-        "云端现有 $cloudCount 份备份（上限 3 份）。"
-}

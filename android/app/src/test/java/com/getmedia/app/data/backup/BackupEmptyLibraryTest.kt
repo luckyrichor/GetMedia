@@ -9,8 +9,6 @@ import com.getmedia.app.data.local.TrackEntity
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -25,7 +23,9 @@ import java.util.concurrent.atomic.AtomicInteger
  * 所以自动触发点（进前台、退后台、写操作防抖、前台周期）都必须一个请求都不发，
  * 而且**不能写 lastHash**——写了会把"已备份"记成空清单，之后真有内容时反而可能被判成没变。
  *
- * 「立即备份」是用户明确要求，走确认后放行（见 [BackupManager.confirmEmptyBackup]）。
+ * 「立即备份」也一样不传（0.1.54，用户要求「空备份也不用备份」）：以前是弹确认、
+ * 用户点「仍要上传」就放行，现在连确认框都没有——空清单本来就没有恢复价值。
+ * 点了要有一句回应（[BackupManager.UiState.hint]），否则像没反应。
  */
 @RunWith(AndroidJUnit4::class)
 class BackupEmptyLibraryTest {
@@ -66,11 +66,10 @@ class BackupEmptyLibraryTest {
         while (uploads.get() == 0 && System.currentTimeMillis() < deadline) Thread.sleep(50)
     }
 
-    private fun awaitConfirmPending(timeoutMs: Long = 5_000) {
+    private fun awaitHint(timeoutMs: Long = 5_000): String? {
         val deadline = System.currentTimeMillis() + timeoutMs
-        while (!BackupManager.state.value.emptyConfirmPending && System.currentTimeMillis() < deadline) {
-            Thread.sleep(50)
-        }
+        while (BackupManager.state.value.hint == null && System.currentTimeMillis() < deadline) Thread.sleep(50)
+        return BackupManager.state.value.hint
     }
 
     private fun seedTrack() = runBlocking {
@@ -111,13 +110,10 @@ class BackupEmptyLibraryTest {
         Thread.sleep(600)
 
         assertEquals("空库不应发出上传", 0, uploads.get())
-        // 读请求只允许两次，都是有理由的：
-        //   ① 登录后要问一次"云端有没有可恢复的备份"（见 BackupRestoreDecisionTest），
-        //      落成"以本机为准"之后就不再查；
-        //   ② 用户点「立即备份」被空库拦下时，确认框要显示云端**现有几份**
-        //      （BackupManager.cloudCount），查一次列表。
-        // 除此之外不许轮询——这条断言防的是"反复查"。
-        assertTrue("空库只允许两次读：登录决策 + 确认框查份数", listed.get() <= 2)
+        // 读请求只允许一次：登录后要问"云端有没有可恢复的备份"（见 BackupRestoreDecisionTest），
+        // 落成"以本机为准"之后就不再查。以前空库点「立即备份」还要查一次份数给确认框用，
+        // 0.1.54 没有确认框了，这一次也省掉。除此之外不许轮询——这条断言防的是"反复查"。
+        assertTrue("空库只允许登录决策那一次读", listed.get() <= 1)
         assertNull("空库上传被拦后不能写 lastHash", BackupPrefs(context).read("u1").lastHash)
     }
 
@@ -134,72 +130,41 @@ class BackupEmptyLibraryTest {
         assertEquals(1, BackupPrefs(context).read("u1").lastTracks)
     }
 
-    // ---------- 手动「立即备份」：空库先确认 ----------
+    // ---------- 手动「立即备份」：空库什么都不传，只说一句 ----------
 
     @Test
-    fun manualBackupAsksBeforeUploadingEmptyLibrary() {
+    fun manualBackupOnEmptyLibrarySendsNothingAndSaysWhy() {
         clearLibrary()
         start(BackupPrefs.State(enabled = true))
 
         BackupManager.backupNow()
-        awaitConfirmPending()
+        val hint = awaitHint()
+        Thread.sleep(300)
 
-        assertTrue("空库点立即备份应弹确认，而不是直接上传", BackupManager.state.value.emptyConfirmPending)
-        Thread.sleep(400)
-        assertEquals("确认之前不能有上传", 0, uploads.get())
-    }
-
-    @Test
-    fun confirmingUploadsTheEmptySnapshotOnce() {
-        clearLibrary()
-        start(BackupPrefs.State(enabled = true))
-
-        BackupManager.backupNow()
-        awaitConfirmPending()
-        BackupManager.confirmEmptyBackup()
-        awaitUploads()
-
-        assertEquals("确认后应上传一份", 1, uploads.get())
-        assertFalse("确认后不该再挂着确认态", BackupManager.state.value.emptyConfirmPending)
-        val stored = BackupPrefs(context).read("u1")
-        assertEquals("要如实记下这次传的是 0 首", 0, stored.lastTracks)
-        assertNotNull("确认上传后可以写 lastHash（用户已明确同意）", stored.lastHash)
-    }
-
-    @Test
-    fun cancellingTheConfirmSendsNothing() {
-        clearLibrary()
-        start(BackupPrefs.State(enabled = true))
-
-        BackupManager.backupNow()
-        awaitConfirmPending()
-        BackupManager.cancelEmptyConfirm()
-        Thread.sleep(400)
-
-        assertEquals(0, uploads.get())
-        assertFalse(BackupManager.state.value.emptyConfirmPending)
-        assertNull(BackupPrefs(context).read("u1").lastHash)
+        assertEquals("空库不上传", 0, uploads.get())
+        assertEquals("本机没有内容，不用备份", hint)
+        assertNull("空库上传被拦后不能写 lastHash", BackupPrefs(context).read("u1").lastHash)
     }
 
     /**
      * 库里只有同步拉下来的"云端未下载"行时，本机其实一首都没有。
      *
-     * 以前这里数的是 `tracks` 总行数：35 条云端行 → 判定"不是空库" → 不弹确认；
+     * 以前这里数的是 `tracks` 总行数：35 条云端行 → 判定"不是空库" → 不提示；
      * 紧接着 `runCheck` 又按快照的 0 首把上传拦掉，于是点「立即备份」什么都不会发生。
      * 0.1.13 把两处口径统一成"本机有内容的条目数"（[MetadataSnapshot.keepInSnapshot]）。
      */
     @Test
-    fun onlyCloudRowsCountAsEmptyAndAskFirst() {
+    fun onlyCloudRowsCountAsEmpty() {
         clearLibrary()
         seedCloudOnlyRows(3)
         start(BackupPrefs.State(enabled = true))
 
         BackupManager.backupNow()
-        awaitConfirmPending()
+        val hint = awaitHint()
+        Thread.sleep(300)
 
-        assertTrue("只有云端行也算空清单，必须先确认", BackupManager.state.value.emptyConfirmPending)
-        Thread.sleep(400)
-        assertEquals("确认之前不能上传", 0, uploads.get())
+        assertEquals("只有云端行也算空清单", "本机没有内容，不用备份", hint)
+        assertEquals("一条都不许传", 0, uploads.get())
     }
 
     private fun seedCloudOnlyRows(count: Int) = runBlocking {

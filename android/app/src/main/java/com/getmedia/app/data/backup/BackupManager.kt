@@ -22,7 +22,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -55,15 +54,13 @@ object BackupManager {
         val throttleUntilMs: Long = 0,
         /** 首次登录的告知还没弹过。 */
         val noticePending: Boolean = false,
-        /** 本地库为空时点了「立即备份」：等用户确认"空清单也要传"。 */
-        val emptyConfirmPending: Boolean = false,
         /**
-         * 确认框要用的「云端现有几份备份」。
+         * 一次性的口头提示（界面弹一条 Toast 后调 [clearHint] 清掉）。
          *
-         * `-1` = 没查（离线、超时、接口失败），界面退回中性文案。
-         * 只在 [backupNow] 拦下来时顺手查一次，不做常驻轮询。
+         * 只给"用户点了「立即备份」但什么都不会发生"这类情况用：空库、内容没变。
+         * 不落盘、不常驻——它不是状态，是一句话。
          */
-        val cloudCount: Int = -1,
+        val hint: String? = null,
         /**
          * 云端有内容备份、用户还没决定是否恢复。为真时**自动备份暂停**，
          * 设置页常驻一条提示与「去处理」入口（见 [BackupCard]）。
@@ -247,45 +244,41 @@ object BackupManager {
     }
 
     /**
-     * "立即备份"：跳过"指纹没变"与 10 分钟窗口，用户明确要求就传一份新的。
+     * "立即备份"：跳过 10 分钟窗口，用户明确要求就现在传。
      *
-     * 本地一首都没有时**不直接传**：空清单会占掉云端 3 份里的一份，可能把有内容的备份
-     * 挤掉。改成先置 [UiState.emptyConfirmPending]，由界面弹确认；确认后走
-     * [confirmEmptyBackup]（`allowEmpty = true`）。
+     * 两种情况什么都不做，但**要说一句**（否则点了没反应，像坏了）：
+     * - 本机一首都没有（[localContentCount] 为 0）：空清单没有恢复价值，却会占掉云端
+     *   3 份里的一个位置。以前是"弹确认、用户同意就传"，现在一律不传——用户要求
+     *   「空备份也不用备份」，确认框也就没有存在的意义了；
+     * - 内容和上次那份完全一样、而那份还在云端：[BackupRules.shouldUpload] 会拦掉，
+     *   提示在 [runCheck] 里给（那里才知道指纹）。
      */
     fun backupNow() {
         if (gate() == null) return
         scope.launch {
             if (localContentCount() == 0) {
-                // 确认框要按真实份数说话：文案原来写死「会挤掉最旧的一份」，
-                // 云端一份都没有时读起来像要毁掉什么。查不到就留 -1，界面退回中性说法。
-                val n = withTimeoutOrNull(1500) {
-                    runCatching { api?.list()?.size }.getOrNull()
-                } ?: -1
-                _state.value = _state.value.copy(emptyConfirmPending = true, cloudCount = n)
+                hint("本机没有内容，不用备份")
                 return@launch
             }
             runCheck("立即备份", force = true)
         }
     }
 
-    /** 用户在确认框里点了"仍要上传"：空库这次放行。 */
-    fun confirmEmptyBackup() {
-        _state.value = _state.value.copy(emptyConfirmPending = false, cloudCount = -1)
-        if (gate() == null) return
-        scope.launch { runCheck("立即备份（空库已确认）", force = true, allowEmpty = true) }
+    /** 界面弹完 Toast 后调这个，别让同一句话下次进页面又弹一遍。 */
+    fun clearHint() {
+        if (_state.value.hint != null) _state.value = _state.value.copy(hint = null)
     }
 
-    fun cancelEmptyConfirm() {
-        _state.value = _state.value.copy(emptyConfirmPending = false, cloudCount = -1)
+    private fun hint(text: String) {
+        _state.value = _state.value.copy(hint = text)
     }
 
     /**
      * 本机**有内容**的条目数——与快照同一个口径（[MetadataSnapshot.keepInSnapshot]）。
      *
      * 不能数 `allNow().size`：同步会把"云端未下载"的行也写进 `tracks`，登录后本机一行
-     * 文件都没有时总行数却是几十。用总行数会让"空清单要先确认"这条静默失效——
-     * 既不弹确认、`runCheck` 里又按空清单拦掉上传，用户点「立即备份」什么都看不到
+     * 文件都没有时总行数却是几十。用总行数会让"空库不备份"这条静默失效——
+     * 既不提示、`runCheck` 里又按空清单拦掉上传，用户点「立即备份」什么都看不到
      * （0.1.13 修）。这里与 `runCheck` 的 `snapshot.counts.tracks == 0` 必须是同一口径。
      */
     private suspend fun localContentCount(): Int {
@@ -609,7 +602,7 @@ object BackupManager {
 
     // ---------- 核心 ----------
 
-    private suspend fun runCheck(trigger: String, force: Boolean = false, allowEmpty: Boolean = false) {
+    private suspend fun runCheck(trigger: String, force: Boolean = false) {
         val p = prefs ?: return
         val c = context ?: return
         val api = api ?: return
@@ -656,14 +649,21 @@ object BackupManager {
             //
             // 空清单本身是合法快照，但它没有任何恢复价值，却会占掉云端 3 份里的一份
             // （够了 3 份就把最旧的挤掉）。新设备 / 重装后先登录的场景正好是空库，
-            // 这里必须挡住。用户明确点「立即备份」并确认后才走 allowEmpty。
+            // 这里必须挡住——**没有例外**：手动「立即备份」也不放行（0.1.54，用户要求
+            // 「空备份也不用备份」），那条路径在 [backupNow] 就先提示掉了。
             //
             // 口径：`counts.tracks` 是**过滤后**的条数（[MetadataSnapshot.keepInSnapshot]），
             // 不含"云端未下载且没有任何整理痕迹"的行——同步拉下来的纯云端行不算本机内容。
-            // 界面上「立即备份」的确认用的是同一个口径（[localContentCount]）。
-            if (!allowEmpty && snapshot.counts.tracks == 0) return
+            // [backupNow] 的空库判断用的是同一个口径（[localContentCount]）。
+            if (snapshot.counts.tracks == 0) {
+                if (force) hint("本机没有内容，不用备份")
+                return
+            }
 
             if (!BackupRules.shouldUpload(stored, snapshot.fingerprint, System.currentTimeMillis(), force)) {
+                // 内容和上次那份一模一样：手动点「立即备份」也得说一句，否则像没反应。
+                // 自动触发时静默——用户根本没在看这一页。
+                if (force && snapshot.fingerprint == stored.lastHash) hint("内容和上次一样，不用备份")
                 // 变过了但还没到窗口：先标脏，跨启动也能记住"欠一次"
                 if (snapshot.fingerprint != stored.lastHash && !stored.dirty) {
                     p.update(session.loginName) { it.copy(dirty = true) }
@@ -771,7 +771,9 @@ object BackupManager {
             busy = _state.value.busy,
             throttleUntilMs = s.throttleUntilMs,
             noticePending = !s.noticeShown && !session.consentRequired,
-            emptyConfirmPending = _state.value.emptyConfirmPending,
+            // 一次性提示要跨过 publish：`runCheck` 里刚说完"内容没变"，finally 就 publish，
+            // 不带上这句的话界面永远收不到。
+            hint = _state.value.hint,
             restoreDecisionPending = pending != null,
             restoreAskVisible = pending != null && !decisionSnoozed,
             restoreCloudTracks = pending?.tracks ?: 0,
