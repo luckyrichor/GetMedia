@@ -230,7 +230,6 @@ class MainActivity : ComponentActivity() {
                                     }
                                     com.getmedia.app.update.UpdateChecker.snooze()
                                 },
-                                onLater = { com.getmedia.app.update.UpdateChecker.snooze() },
                                 onIgnore = { com.getmedia.app.update.UpdateChecker.ignoreCurrent(ctx) },
                             )
                         }

@@ -31,8 +31,8 @@ data class UpdatePrompt(
  * 四条自我约束：
  * 1. **进前台才查**，同一版本内 6 小时最多一次——不做后台轮询，不额外耗电；
  *    节流与"刚升级就放行"的规则在 [UpdateGate] 里，可单测。
- * 2. 同一个版本只发一次系统通知；用户点"稍后"后本次进程内不再弹，
- *    但下次进前台仍会看到（避免"提示过一次就永远不再提"）；
+ * 2. 同一个版本只发一次系统通知；弹窗上只有「更新」与「忽略」两个出口——
+ *    点「更新」后本次进程内不再弹（下次进前台还会提），点「忽略」则该版本不再自动提示；
  * 3. 任何失败都静默：版本检查不该让开 App 变慢或报错；
  * 4. 设置页的「检查更新」走 [checkNow]：不受节流限制、忽略"不再提示这个版本"，
  *    并把结果（正在查 / 已是最新 / 失败）通过 [manual] 显示出来——手动动作必须有回应。
@@ -61,7 +61,7 @@ object UpdateChecker {
 
     private var checking = false
 
-    /** 本次进程里被"稍后"关掉的版本；下次启动会重新提示。 */
+    /** 本次进程里点过「更新」（或已经打开过下载页）的版本；下次启动会重新提示。 */
     @Volatile
     private var snoozedVersion: String? = null
 
@@ -107,7 +107,7 @@ object UpdateChecker {
                     if (manual) _manual.value = ManualCheck.UpToDate
                     return@launch
                 }
-                // 自动检查尊重用户的"稍后"与"不再提示"；手动检查是明确动作，一律照给。
+                // 自动检查尊重"已打开过下载页"与"已忽略这个版本"；手动检查是明确动作，一律照给。
                 if (!manual) {
                     val ignored = prefs.getString(KEY_IGNORED, null) == latest.version
                     if (ignored || snoozedVersion == latest.version) return@launch
@@ -135,7 +135,7 @@ object UpdateChecker {
         }
     }
 
-    /** 关掉提示，本次进程内不再为这个版本弹窗。 */
+    /** 关掉提示，本次进程内不再为这个版本弹窗（打开下载页之后调用）。 */
     fun snooze() {
         snoozedVersion = _prompt.value?.version
         _prompt.value = null
