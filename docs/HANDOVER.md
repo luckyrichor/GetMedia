@@ -16,10 +16,10 @@
 | 部分 | 状态 |
 |---|---|
 | Android | free / full 两个包，`0.1.57 / versionCode 58`（tag `v0.1.57`）；播放列表入队顺序、启动自检与播放器重连监听已修，媒体库排序按钮显示当前字段（见 §7）；**本机数据按账号隔离**（见 §7 第 1 条）；登录页记住账号（密码 Keystore 加密，见 §7） |
-| 服务端 | release `20261129-3`，SQLite schema **22**（v22 = 扫码登录的 `platform_auth_sessions.qr_key`），运行中；平台授权只剩扫码（B 站）与粘贴 Cookie，`webview` 已删除 |
+| 服务端 | release `20261129-4`，SQLite schema **23**（v22 = 扫码登录的 `platform_auth_sessions.qr_key`；v23 = 定时任务的 `formats` / `start_n` / `direction`），运行中；平台授权只剩扫码（B 站）与粘贴 Cookie，`webview` 已删除 |
 | 账号等级 | `free` / `full`（可有时效，默认 6 个月）/ `admin`（唯一 `luckyrichor`，永久） |
 | 线上协议 | 隐私说明 **v5**、用户协议 **v2**（2026-11-27 生效） |
-| 线上管理台 | `index-CmvYCVAu.js` / `style-BQGZrI0C.css`（导航顺序：概览、权限管理、邀请码、平台授权、媒体库、单个提取、批量提取、定时任务、Agent、AI 视频、反馈邮件箱、库维护；其中权限管理 / 邀请码 / 反馈邮件箱 / 库维护仅管理员可见，手输地址按「页面不存在」处理，**接口也只认管理员**；平台授权页支持 B 站扫码登录，卡片右上角不再显示平台 id。此前：单个提取页：作品名两行截断 + 点击展开、右击复制、分页 5/10/20、宽屏表头吸顶、作者列收窄；两页的「存放与输出」拆成「存放」+「格式」；媒体库页改版 + 三个列表页的 SWR 缓存（内存 + sessionStorage）+ gate 两个请求并行，`src/swr.ts` 是缓存层，见 STATUS.local 2026-11-28 条目） |
+| 线上管理台 | `index-CiDOj3Rl.js` / `style-CKvMn4pc.css`（定时任务页新增「输出格式」多选与「指定起点」；导航顺序：概览、权限管理、邀请码、平台授权、媒体库、单个提取、批量提取、定时任务、Agent、AI 视频、反馈邮件箱、库维护；其中权限管理 / 邀请码 / 反馈邮件箱 / 库维护仅管理员可见，手输地址按「页面不存在」处理，**接口也只认管理员**；平台授权页支持 B 站扫码登录，卡片右上角不再显示平台 id。此前：单个提取页：作品名两行截断 + 点击展开、右击复制、分页 5/10/20、宽屏表头吸顶、作者列收窄；两页的「存放与输出」拆成「存放」+「格式」；媒体库页改版 + 三个列表页的 SWR 缓存（内存 + sessionStorage）+ gate 两个请求并行，`src/swr.ts` 是缓存层，见 STATUS.local 2026-11-28 条目） |
 | 线上公开站 | `index-CHhgq2uv.js` / `style-D1jGOt3t.css` |
 | 用户 | 一个人在用（admin），手机 1 / 手机 2 两台 |
 
@@ -47,7 +47,7 @@ export ANDROID_HOME=/Users/lc/Library/Android/sdk
 
 # 网页（在 web/ 下，npm 依赖已装好）
 cd web && npm run typecheck          # tsc --noEmit
-npm test                             # vitest，基线 266 项（务必在 web/ 下跑，config 在 web/vitest.config.ts）
+npm test                             # vitest，基线 268 项（务必在 web/ 下跑，config 在 web/vitest.config.ts）
 npm run build:owner                  # 产物 web/owner-app/dist/
 
 # 服务端（在仓库根）
@@ -215,6 +215,14 @@ sqlite3 "file:路径.db?mode=ro&immutable=1" "…"
 - **看线上 schema 别用 `immutable=1`**：`file:...?mode=ro&immutable=1` 会忽略 `-wal`，读到的是上次
   checkpoint 的快照，刚迁移完也会显示旧版本号（本次 schema 22 就被读成了 21）。要读真实状态用
   `mode=ro`（可读 WAL），或者把 db/wal/shm 三个文件一起拷走。
+- **核对线上代码版本别 `import getmedia.*`**：那是在服务进程之外执行应用代码。现在
+  `getmedia/__init__.py` 只有 `__version__`、各模块顶层只有 `logging.getLogger(...)`，所以确实没副作用，
+  但这是"确认过没事"，不是"结构上不可能出事"——以后谁在模块顶层加了读配置、连库、建目录，这条就炸。
+  `openapi.json` 不对外（`/getmedia/api/openapi.json` 拿不到），想自证"进程里是这一版代码"用这三样：
+  ①文件 md5 双端一致；②`systemctl show -p MainPID` + `readlink -f /proc/<pid>/cwd` 指向新 release；
+  ③`grep -n "字段名" 目标文件`（要解析语法就用 `ast.parse`，只解析不执行）。
+  另外 SSH 登录用户不是 `getmedia`，直接读 release 里的文件会 `PermissionError .../creators/__init__.py`，
+  那是权限不是部署坏了——查库/查模块一律 `sudo -u getmedia`。
 - `ops.run_deletions` 要"先收文件名 → 删记录 → 删盘"，顺序反了文件就再也对不上，永久占盘。
 - 测试里写死协议版本号的断言会随升版失效，改成相对计算。
 - **新增 Python 依赖要同时改 `requirements.txt` 和新 release 的 venv**：release 是 `cp -a` 出来的，
@@ -264,7 +272,7 @@ sqlite3 "file:路径.db?mode=ro&immutable=1" "…"
 
 接手后第一次动手前：
 
-- [ ] 跑一遍前端 `npm test` 和服务端 `pytest`，确认与 §2 的基线一致（vitest 266 / pytest 560 passed、52 skipped；Android full 742 / free 458）。
+- [ ] 跑一遍前端 `npm test` 和服务端 `pytest`，确认与 §2 的基线一致（vitest 268 / pytest 560 passed、52 skipped；Android full 742 / free 458）。
 - [ ] `git status` 干净、`git log -1` 对得上 §0。
 - [ ] 确认这次改动属于 §4 的哪一类，**按对应流程走完整套**，不要只改代码不部署。
 - [ ] 改完在 `docs/STATUS.local.md` 顶部补一节（起因/改动/部署/验证），并提交。
