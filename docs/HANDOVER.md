@@ -1,6 +1,6 @@
 # GetMedia 接手说明（面向下一个 Agent）
 
-写于 2026-11-27，最后更新 2026-11-29，对应 `main`（0.1.51 发版提交）、tag `v0.1.51`。
+写于 2026-11-27，最后更新 2026-11-29，对应 `main`（0.1.53 发版提交）、tag `v0.1.53`。
 
 本文件是**接手入口**，只讲"怎么接着干"。历史流水账在 `docs/STATUS.local.md`（本机，不入库），
 方案与契约在 `docs/PLAN.md` / `docs/contracts/`。**旧文档与本文件冲突时，以本文件为准。**
@@ -15,7 +15,7 @@
 
 | 部分 | 状态 |
 |---|---|
-| Android | free / full 两个包，`0.1.51 / versionCode 52`（tag `v0.1.51`）；**本机数据按账号隔离**（见 §7 第 1 条） |
+| Android | free / full 两个包，`0.1.53 / versionCode 54`（tag `v0.1.53`）；**本机数据按账号隔离**（见 §7 第 1 条） |
 | 服务端 | release `20261127-9`，SQLite schema **21**，运行中 |
 | 账号等级 | `free` / `full`（可有时效，默认 6 个月）/ `admin`（唯一 `luckyrichor`，永久） |
 | 线上协议 | 隐私说明 **v5**、用户协议 **v2**（2026-11-27 生效） |
@@ -57,7 +57,7 @@ python3 tools/scan_forbidden.py legacy server android web
 python3 tools/scan_forbidden.py heavy android/app/src/main android/app/src/free web/public-app web/shared
 
 # Android（构建慢，务必后台跑并用日志文件接退出码）
-# 基线：testFullDebugUnitTest 720 / testFreeDebugUnitTest 436，全 0 failed
+# 基线：testFullDebugUnitTest 726 / testFreeDebugUnitTest 442，全 0 failed
 sh android/gradlew -p android testFullDebugUnitTest testFreeDebugUnitTest assembleFullRelease --console=plain > /tmp/build.log 2>&1; echo exit=$?
 ```
 
@@ -143,7 +143,7 @@ sqlite3 "file:路径.db?mode=ro&immutable=1" "…"
 ### 4.3 Android 发版
 
 1. 改 `android/app/build.gradle.kts` 的 `versionName` / `versionCode`（**必须递增**，否则覆盖安装被系统拒绝）。
-   当前 0.1.51 / 52，**下次 full ≥ 53**。
+   当前 0.1.53 / 54，**下次 full ≥ 55**。
 2. 构建：`assembleFreeRelease` + `assembleFullRelease`。
 3. 把版本、versionCode、两个包的 SHA-256 登记到 `docs/PLAN.md` §15-7。
 4. 归档到 `local-artifacts/getmedia-apk/`，并上传到服务器 `/var/www/getmedia/download/`。
@@ -172,7 +172,7 @@ sqlite3 "file:路径.db?mode=ro&immutable=1" "…"
 
 | # | 事项 | 状态 / 判据 |
 |---|---|---|
-| 0 | 真机验收 0.1.49（账号隔离 + 五处界面） | **①② 已在两台手机上验过（2026-11-29），其余界面项待用户自己点**。<br>**①老数据还在、且只归当前账号——通过**：两台手机都装 0.1.51 后登录着 `luckyrichor`，媒体库 0 条、「本机存储 0 个条目」；而 owner1 的 4 条一条没少（见 ②）。<br>**②文件真的搬进 `accounts/`——通过**：手机 `17ead82e` 上 `files/accounts/a_owner1/audio` 有 3 个文件（4.47 / 3.29 / 3.56 MB）、`a_owner1/video` 有 1 个（162,446,384 B，就是那条《老友记》）；`tracks` 表 4 行**全部** `accountKey='owner1'`，id 已是含账号的新值（`-5230166611794883271` / `-7120262440859358630` / `-7909614448581877218` / `-8056924557599993793`），`serverId` 76–79 不变。老目录 `files/audio`、`files/video` 还在，但里面只剩 2026-11-19 的 3 个孤儿文件（对应的行早就删了，迁移只搬「行还在」的文件）。<br>**取证方式**：正式包不可 `run-as`，临时把 release 的 `isDebuggable` 打开构建了一版（同签名、同 versionCode，`adb install -r -d` 覆盖装，**数据不动**），`run-as` 拉库后立刻改回 `false` 重新构建——`aapt2 dump xmltree` 已确认最终包里没有 `debuggable`。<br>**③退出登录后只显示未登录那份**：未验（要用户点）。④⑤⑥⑦四处界面：未验。<br>**这一步顺带查出两个跨账号漏洞**（0.1.51 已修，见 §7）：备份快照把 owner1 的 4 条传成了 luckyrichor 的云端备份；`recursiveTracks`/`delete` 按全库跑。 |
+| 0 | 真机验收 0.1.49（账号隔离 + 五处界面） | **①② 已在两台手机上验过（2026-11-29），其余界面项待用户自己点**。<br>**①老数据还在、且只归当前账号——通过**：两台手机都装 0.1.51 后登录着 `luckyrichor`，媒体库 0 条、「本机存储 0 个条目」；而 owner1 的 4 条一条没少（见 ②）。<br>**②文件真的搬进 `accounts/`——通过**：手机 `17ead82e` 上 `files/accounts/a_owner1/audio` 有 3 个文件（4.47 / 3.29 / 3.56 MB）、`a_owner1/video` 有 1 个（162,446,384 B，就是那条《老友记》）；`tracks` 表 4 行**全部** `accountKey='owner1'`，id 已是含账号的新值（`-5230166611794883271` / `-7120262440859358630` / `-7909614448581877218` / `-8056924557599993793`），`serverId` 76–79 不变。老目录 `files/audio`、`files/video` 还在，但里面只剩 2026-11-19 的 3 个孤儿文件（对应的行早就删了，迁移只搬「行还在」的文件）。<br>**取证方式**：正式包不可 `run-as`，临时把 release 的 `isDebuggable` 打开构建了一版（同签名、同 versionCode，`adb install -r -d` 覆盖装，**数据不动**），`run-as` 拉库后立刻改回 `false` 重新构建——`aapt2 dump xmltree` 已确认最终包里没有 `debuggable`。<br>**③退出登录后只显示未登录那份**：未验（要用户点）。④⑤⑥⑦四处界面：未验。<br>**这一步顺带查出两个跨账号漏洞**（0.1.51 已修，见 §7）：备份快照把 owner1 的 4 条传成了 luckyrichor 的云端备份；`recursiveTracks`/`delete` 按全库跑。<br>**⑤「上次备份」那行过期记录——已清（0.1.53，两台手机 2026-11-29 01:5x 复核）**：luckyrichor 名下三份被污染的备份在服务端删掉后，卡片仍写着「上次备份：4 个 · 11月29日 14:11」，而「管理云端备份」空空如也。0.1.52 只在两个手动入口（`listCloud()` / 恢复决策）对账，装上真机一看**那行字还在**——用户不会去点「管理云端备份」。0.1.53 把核对挂到卡片本身（`BackupCard` 的 `LaunchedEffect` → `BackupManager.verifyLastBackup()`），两台手机重启 App 进「我的」都显示「还没备份过」。 |
 | 1 | 真机验收 0.1.48 | **①②③ 都已验过，另有四项零碎未验（见下）**。<br>**①删本机导入条目连带删云端——已验（2026-11-28）**：手机删掉 `tracks.id=80`（`platform=local`、视频、标题《老友记 第五季 第14集》完整版免费在线观看）后，另一台手机同步过去确实看不到了；服务端该行 `deleted=1`、`storage='metadata'`、`media_path=NULL`、`bytes=0`、`sha256=NULL`、`updated_seq=20`；**盘上文件真的删了**——`/var/lib/getmedia/media/` 的 mtime 是 `11:28:52.368`，与该行 `updated_at`（`11:28:52`）是同一秒，目录里只剩 `79-6f7b5cc0….mp4`（另一条 `local` 视频，162,446,384 B，未受影响）。`_unlink` 只在 `media_path` 非空时执行，所以 mtime 变化本身就是「原本有文件」的证据。<br>**另一台手机不是「只藏起来」**：`LibrarySyncEngine.applyPage` 对 `local` 行收到墓碑时走的是`db.trackDao().delete(row.id)` + 把 `localPath` 收进 `orphanFiles`，再由 `pull()` 在**事务外**`java.io.File(it).delete()`（事务回滚时文件不该已经没了）。所以 App 自己那份副本真删，**用户导入时选的那个原文件不动**（App 从来没引用过它，只复制一份进 `filesDir/audio|video`）。用例 `tombstoneForLocalRowDeletesTheRowAndItsCopy` 钉住这一点（真建临时文件，断言 pull 完文件不存在）。唯一漏网：删除包在 `runCatching` 里，删不掉（文件被占用等）只留个孤儿文件，不报错。<br>**②「我的 → 管理云端备份」显示「5 个」——已验**（用户 2026-11-28 确认）。<br>**③网页端上限——已验但发现漏部署**：改完代码没重新构建 `web/owner-app`，线上还是 06:13 的旧产物，页面仍写「单个不超过 200MB」。已重新 `npm run build:owner` → 备份 `_owner-bak-2026-11-28-1132` → rsync `--delete` → `chown www-data`，产物 `index-C_BuvK91.js`（md5 `2d04d974…`）三份文件双端一致。现在文案是「可多选；单个不超过 1 GB。原件存进服务器「存储」，计入账号配额。」（门槛文案单独去掉 `.0`，见 `limitText()`；列表里的实际体积仍用 `fmtBytes` 保留一位小数）<br>**还没验**：网页端真传一个 >200 MB 的文件走通全程（文案已对，实际传没传过）。<br>0.1.47 遗留：批量「下载缺的 N 项」中途取消 **已验通过**；断网导入时进度停住 → 消失 → 行内「未备份 · …」红字、恢复网络后自动重试 **仍未验**。<br>0.1.47 已验（手机 `17ead82e`）：上传进度看得见（「正在上传 8% · 7.9 MB / 96.1 MB」匀速到 100% 后消失，服务器 `storage=archive` / `bytes` 一致）、下载可取消并从 19% 续传。 |
 | 2 | 管理台「权限管理」「邀请码」两页的真实浏览器验收 | 只做过构建 + vitest（数据层桩），没在真账号上点过。要验：改等级是否踢下线、待注销行的截止时间、邀请码明文只出现一次、**「改有效期」设完 /account/me 是否立刻反映新时间且设备没被踢**。 |
 | 3 | 邀请码发放流程 | 只能由 admin 在 `/invites` 生成，1 天有效、一码一人。生成后关掉面板就没了，必须当场「下载 .txt」。 |
@@ -217,6 +217,14 @@ sqlite3 "file:路径.db?mode=ro&immutable=1" "…"
   `allNow()` 的地方基本只有迁移、对账与「按 id 找一行」。真机踩到过的两个：`MetadataSnapshot.build`
   把别的账号的条目传进了当前账号的云端备份；`CategoryRepository.recursiveTracks`/`delete` 让
   「播放/删除整个类别」跨了账号（删类别会把别人的文件真删掉）。
+- **本机记录 ≠ 云端事实**：`BackupPrefs` 里「上次备份」的 id/条数/时间只是本机历史，云端那份可能在
+  另一台设备、网页或运营手里删了。这类"显示用的历史字段"要主动对账，且**对账点必须挂在用户能看见
+  的地方**（卡片出现时），只挂在手动入口（`listCloud()`）上等于没修——0.1.52 就这么漏过一次，
+  真机上那行字照旧。对账只清 id/条数/时间，**`lastHash` 不动**，否则刚删掉的备份会被自动传回来。
+- 给这类对账写测试时，先看**登录检查会不会顺带查一次云端**：`restoreDecision` 还是 `UNKNOWN` 时
+  `runCheck` 会走 `resolveRestoreDecision` → `api.list()`，于是"我调用的那条路"根本没被测到
+  （表现是掐掉被测代码后测试仍然绿）。把 `restoreDecision` 设成 `RESTORE_KEEP_LOCAL` 才是真机
+  的常态：决策早落地、内容没变，`runCheck` 在 `shouldUpload` 就返回、一次网络请求都不发。
 - `org.json.optString` 对 JSON `null` 返回字符串 `"null"`，`ifBlank` 拦不住 → 用统一的 `JSONObject.text()`。
 - versionCode 同号或降号，覆盖安装会被系统拒绝。
 - Robolectric 里 `runBlocking` 占主线程时，`withContext(Dispatchers.Main)` 会死锁，测试要
@@ -228,7 +236,7 @@ sqlite3 "file:路径.db?mode=ro&immutable=1" "…"
 
 接手后第一次动手前：
 
-- [ ] 跑一遍前端 `npm test` 和服务端 `pytest`，确认与 §2 的基线一致（vitest 260 / pytest 544 passed、50 skipped；Android full 720 / free 436）。
+- [ ] 跑一遍前端 `npm test` 和服务端 `pytest`，确认与 §2 的基线一致（vitest 260 / pytest 544 passed、50 skipped；Android full 726 / free 442）。
 - [ ] `git status` 干净、`git log -1` 对得上 §0。
 - [ ] 确认这次改动属于 §4 的哪一类，**按对应流程走完整套**，不要只改代码不部署。
 - [ ] 改完在 `docs/STATUS.local.md` 顶部补一节（起因/改动/部署/验证），并提交。

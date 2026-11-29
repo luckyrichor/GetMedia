@@ -9,10 +9,17 @@
 
 | 项 | 现状 |
 |---|---|
-| Android | `free` / `full` **0.1.51 / versionCode 52**（tag `v0.1.51`），两台手机已装 |
+| Android | `free` / `full` **0.1.53 / versionCode 54**（tag `v0.1.53`），两台手机已装 |
 | 服务端 | release `20261128-2`，schema **21**，无待部署改动 |
 | 线上协议 | 隐私 **v5**、用户协议 **v2** |
-| 测试基线 | Android full **720** / free **436**（0 failed）、vitest **260**、pytest **544 passed / 50 skipped** |
+| 测试基线 | Android full **726** / free **442**（0 failed）、vitest **260**、pytest **544 passed / 50 skipped** |
+
+0.1.53 清的是「上次备份」那行**过期记录**：luckyrichor 名下三份被污染的备份在服务端删掉后，
+卡片仍写着「上次备份：4 个 · 11月29日 14:11」，而「管理云端备份」里空空如也。0.1.52 先只在两个
+手动入口（`listCloud()` / 恢复决策）对账，装到真机一看那行字还在——用户不会去点「管理云端备份」。
+0.1.53 把核对挂到卡片本身：一进「我的」页 `verifyLastBackup()` 核一次（只在本机记着 `lastId` 时发请求，
+同一个 id 一个进程只查一次），云端没有就清掉 id/条数/时间，`lastHash` 不动。两台手机重启 App 后
+都显示「还没备份过」。`v0.1.52` 因此没有单独发布，`release.json` 直接跳到 0.1.53。
 
 0.1.51 修的是**账号隔离漏掉的两处**（真机验收 0.1.49 时发现）：备份快照用 `allNow()` 取全库，
 于是登录着 luckyrichor 触发自动备份，owner1 的 4 条被传成了 luckyrichor 的云端备份
