@@ -8,8 +8,8 @@ import {
 const PLATFORMS = {
   json: {
     platforms: [
-      { platform: 'bilibili', name: '哔哩哔哩', methods: ['webview', 'cookie'], hint: '需要 SESSDATA 等登录 Cookie', oauth: 'unconfigured' },
-      { platform: 'douyin', name: '抖音', methods: ['webview', 'cookie'], hint: '需要 sessionid / ttwid 等登录 Cookie', oauth: 'unconfigured' },
+      { platform: 'bilibili', name: '哔哩哔哩', methods: ['qr', 'webview', 'cookie'], hint: '推荐扫码登录；也可以粘贴 SESSDATA 等登录 Cookie', oauth: 'unconfigured' },
+      { platform: 'douyin', name: '抖音', methods: ['webview', 'cookie'], hint: '需要 sessionid / ttwid 等登录 Cookie（抖音的扫码登录要签名，暂不支持）', oauth: 'unconfigured' },
     ],
     oauth_configured: false,
   },
@@ -25,6 +25,18 @@ const BINDINGS = {
 const SESSION = {
   json: { session_id: 'as_1234567890abcdef', platform: 'bilibili', method: 'cookie', status: 'pending', expires_at: 1_800_000_600 },
 };
+
+const QR_SESSION = {
+  json: {
+    session_id: 'as_qr_1234567890abcdef', platform: 'bilibili', method: 'qr', status: 'pending',
+    expires_at: 1_800_000_600, qr_state: 'waiting',
+    qr_url: 'https://account.bilibili.com/h5/account-h5/auth/scan-web?qrcode_key=KEY1',
+    qr_image: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUg==',
+  },
+};
+
+const buttonsWith = (label: string) =>
+  Array.from(document.querySelectorAll('button')).filter((x) => x.textContent?.trim() === label);
 
 async function typeCookie(v: string) {
   const ta = document.querySelector('.panel-card textarea') as HTMLTextAreaElement;
@@ -56,6 +68,9 @@ describe('平台授权', () => {
     expect(text()).toContain('可以');             // 能否解密
     expect(text()).toContain('导入 Cookie');      // 绑定来源
     expect(text()).toContain('OAuth：未配置');
+    // 卡片右上角只留中文名，不再露出 bilibili / douyin 这种平台 id
+    expect(text()).not.toContain('bilibili');
+    expect(text()).not.toContain('douyin');
   });
 
   test('保险箱不可用：警示 + 授权按钮禁用', async () => {
@@ -136,5 +151,67 @@ describe('平台授权', () => {
     await until(() => text().includes('已解绑'));
     expect(calls.some((c) => c.path === '/account/platform-bindings/bilibili/unbind')).toBe(true);
     expect(text()).not.toContain('3 个 Cookie');
+  });
+
+  test('扫码按钮只出现在真的支持扫码的平台（抖音没有）', async () => {
+    server(ownerRoutes({ 'GET /account/platforms': PLATFORMS, 'GET /account/platform-bindings': BINDINGS }));
+    mount('/platforms');
+    await until(() => text().includes('抖音'));
+    // 两个平台各一组按钮，但只有 B 站那组里有「扫码登录授权」
+    expect(buttonsWith('扫码登录授权')).toHaveLength(1);
+    expect(buttonsWith('粘贴 Cookie 授权')).toHaveLength(2);
+  });
+
+  test('扫码：显示二维码，轮询到确认后绑定来源变成「扫码登录」', async () => {
+    let round = 0;
+    server(ownerRoutes({
+      'GET /account/platforms': PLATFORMS,
+      // 第一次是「没绑定」，扫码成功后重新拉，变成 source=qr
+      'GET /account/platform-bindings': () => (round++ === 0
+        ? { json: { bindings: [], credentials: [] } }
+        : { json: {
+            bindings: [{ platform: 'bilibili', bound_at: 1_800_000_100, source: 'qr', status: 'active', label: '5 个 Cookie', updated_at: 1_800_000_100 }],
+            credentials: [{ platform: 'bilibili', status: 'active', label: '5 个 Cookie', updated_at: 1_800_000_100, decryptable: true }],
+          } }),
+      'POST /account/platform-auth/start': QR_SESSION,
+      'POST /account/platform-auth/qr/poll': {
+        json: { session_id: 'as_qr_1234567890abcdef', platform: 'bilibili', method: 'qr',
+                status: 'done', qr_state: 'done', bound: true, cookie_count: 5 },
+      },
+    }));
+    mount('/platforms');
+    await until(() => text().includes('哔哩哔哩'));
+
+    await click(button('扫码登录授权'));
+    await until(() => text().includes('等待扫码'));
+    const img = document.querySelector('.qr-img') as HTMLImageElement;
+    expect(img).not.toBeNull();
+    expect(img.getAttribute('src')).toContain('data:image/png;base64,');
+    expect(text()).toContain('扫一扫');
+
+    await click(button('检查状态'));
+    await until(() => text().includes('授权完成'));
+    expect(calls.some((c) => c.path === '/account/platform-auth/qr/poll')).toBe(true);
+    expect(text()).toContain('扫码登录');       // 绑定来源
+    expect(text()).toContain('已绑定');
+  });
+
+  test('扫码：二维码过期就说过期，不假装还在等', async () => {
+    server(ownerRoutes({
+      'GET /account/platforms': PLATFORMS,
+      'GET /account/platform-bindings': { json: { bindings: [], credentials: [] } },
+      'POST /account/platform-auth/start': QR_SESSION,
+      'POST /account/platform-auth/qr/poll': {
+        json: { session_id: 'as_qr_1234567890abcdef', platform: 'bilibili', method: 'qr',
+                status: 'expired', qr_state: 'expired' },
+      },
+    }));
+    mount('/platforms');
+    await until(() => text().includes('哔哩哔哩'));
+    await click(button('扫码登录授权'));
+    await until(() => text().includes('等待扫码'));
+    await click(button('检查状态'));
+    await until(() => text().includes('会话已过期'));
+    expect(text()).toContain('二维码已过期');
   });
 });

@@ -3,8 +3,11 @@
  * 这里经手的只有"状态"和"会话号"：Cookie 文本只在提交那一刻穿过内存，提交后立刻从页面清掉，
  * 服务端也只回状态与数量（密文在库里，文件是 600 的 Netscape 格式）。
  * 保险箱不可用时整页只读并说明原因——没有密钥，导进来的 Cookie 也解不开。
+ *
+ * 三种方式里只有「扫码」是自解释的：服务端拿到平台的登录二维码，手机扫完平台把 Cookie
+ * 交回服务端，这里每 2 秒问一次状态。另两种（网页登录 / 粘贴 Cookie）都要人自己完成。
  */
-import { useEffect, useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import { messageFor } from '@shared/errors';
 import {
   ownerApi, type AuthSession, type Binding, type CredentialState, type OwnerConfig, type PlatformInfo,
@@ -19,6 +22,19 @@ interface Data {
   creds: CredentialState[];
   cfg: OwnerConfig;
 }
+
+const QR_STATE_TEXT: Record<string, string> = {
+  waiting: '等待扫码：用手机 B 站 App 扫上面的二维码',
+  scanned: '已扫码，请在手机上点「确认登录」',
+  done: '扫码确认完成，授权已保存',
+  expired: '二维码已过期，请重新发起',
+};
+
+const SOURCE_TEXT: Record<string, string> = {
+  qr: '扫码登录',
+  cookie: '导入 Cookie',
+  webview: '网页登录',
+};
 
 export function PlatformsPage() {
   const [data, setData] = useState<Data | null>(null);
@@ -44,7 +60,7 @@ export function PlatformsPage() {
 
   const vaultOff = data ? !data.cfg.credential_vault : false;
 
-  async function start(platform: string, method: 'webview' | 'cookie') {
+  async function start(platform: string, method: 'qr' | 'webview' | 'cookie') {
     setBusy(true);
     setErr('');
     setNote('');
@@ -53,9 +69,11 @@ export function PlatformsPage() {
       const s = await ownerApi.startAuth(platform, method);
       setSession(s);
       setNote(
-        method === 'webview'
-          ? '会话已建。请到手机 App 里打开该平台的网页登录完成授权，然后回到这里点「检查状态」。'
-          : '会话已建。把该平台的登录 Cookie 粘贴到下面再提交；提交成功后这段文本会立刻从页面清掉。',
+        method === 'qr'
+          ? '二维码已生成：用手机 B 站 App 扫一下并在手机上确认，这里会自动刷新状态。'
+          : method === 'webview'
+            ? '会话已建。请到手机 App 里打开该平台的网页登录完成授权，然后回到这里点「检查状态」。'
+            : '会话已建。把该平台的登录 Cookie 粘贴到下面再提交；提交成功后这段文本会立刻从页面清掉。',
       );
     } catch (e) {
       setErr(messageFor(e));
@@ -64,29 +82,47 @@ export function PlatformsPage() {
     }
   }
 
-  async function check() {
+  async function check(silent = false) {
     if (!session) return;
-    setBusy(true);
-    setErr('');
+    if (!silent) {
+      setBusy(true);
+      setErr('');
+    }
     try {
-      const s = await ownerApi.authStatus(session.session_id);
-      setSession(s);
+      const s = await (session.method === 'qr'
+        ? ownerApi.qrPoll(session.session_id)
+        : ownerApi.authStatus(session.session_id));
+      setSession({ ...session, ...s });
       setNote(
         s.status === 'done'
           ? '授权完成，绑定已更新。'
           : s.status === 'pending'
-            ? '还在等待（会话 10 分钟内有效）。'
+            ? session.method === 'qr'
+              ? QR_STATE_TEXT[s.qr_state || 'waiting'] || '等待扫码'
+              : '还在等待（会话 10 分钟内有效）。'
             : s.status === 'expired'
               ? '会话已过期，请重新发起。'
               : `当前状态：${s.status}`,
       );
       if (s.status === 'done') await load();
     } catch (e) {
-      setErr(messageFor(e));
+      if (!silent) setErr(messageFor(e));
     } finally {
-      setBusy(false);
+      if (!silent) setBusy(false);
     }
   }
+
+  // 扫码时自动问状态：2 秒一次，到点就停（done/expired/取消都算结束）
+  const pollTimer = useRef<number | null>(null);
+  const qrLive = session?.method === 'qr' && session.status === 'pending';
+  useEffect(() => {
+    if (!qrLive) return;
+    pollTimer.current = window.setInterval(() => void check(true), 2000);
+    return () => {
+      if (pollTimer.current) window.clearInterval(pollTimer.current);
+      pollTimer.current = null;
+    };
+  }, [qrLive, session?.session_id, session?.status]);
 
   async function submit() {
     if (!session || !cookie.trim()) {
@@ -172,13 +208,12 @@ export function PlatformsPage() {
                   <div class="job-head">
                     <span class={`tag ${b ? 'ok' : ''}`}>{b ? '已绑定' : '未绑定'}</span>
                     <span class="grow ellipsis">{p.name}</span>
-                    <span class="small muted nowrap">{p.platform}</span>
                   </div>
                   <div class="small muted">{p.hint}</div>
 
                   {b && (
                     <div class="kv-grid">
-                      <Field label="绑定来源" value={b.source === 'cookie' ? '导入 Cookie' : '网页登录'} />
+                      <Field label="绑定来源" value={SOURCE_TEXT[b.source] || b.source || '未知'} />
                       <Field label="绑定时间" value={`${fmtTime(b.bound_at)}（${relTime(b.bound_at)}）`} />
                       <Field label="凭据" value={c ? `${c.label} · ${c.status}` : '无记录'} />
                       <Field
@@ -190,6 +225,12 @@ export function PlatformsPage() {
                   )}
 
                   <div class="row-actions">
+                    {p.methods.includes('qr') && (
+                      <button type="button" class="btn btn-ghost small" disabled={busy || vaultOff}
+                              onClick={() => void start(p.platform, 'qr')}>
+                        扫码登录授权
+                      </button>
+                    )}
                     <button type="button" class="btn btn-ghost small" disabled={busy || vaultOff}
                             onClick={() => void start(p.platform, 'webview')}>
                       手机网页登录授权
@@ -218,8 +259,28 @@ export function PlatformsPage() {
               </div>
               <p class="small muted">
                 会话 10 分钟内有效，到 {fmtTime(session.expires_at)} 失效。方式：
-                {session.method === 'webview' ? '手机网页登录' : '导入 Cookie'}。
+                {session.method === 'qr' ? '扫码登录' : session.method === 'cookie' ? '导入 Cookie' : '网页登录'}。
               </p>
+
+              {session.method === 'qr' && (
+                <>
+                  <div class="qr-wrap">
+                    {session.qr_image ? (
+                      <img class="qr-img" src={session.qr_image} alt="扫码登录二维码" width={192} height={192} />
+                    ) : (
+                      <span class="small muted">二维码已失效，请重新发起。</span>
+                    )}
+                    <div class="small">
+                      <div>{QR_STATE_TEXT[session.qr_state || session.status] || session.status}</div>
+                      <div class="muted">
+                        手机 B 站 App → 我的 → 扫一扫。扫完在手机上点「确认登录」，这页会自动变成「已绑定」。
+                      </div>
+                      <div class="muted">二维码由服务器向 B 站申请，登录凭据直接落到服务器，不经过这台浏览器。</div>
+                    </div>
+                  </div>
+                </>
+              )}
+
               <div class="row-actions">
                 <button type="button" class="btn small" disabled={busy} onClick={() => void check()}>检查状态</button>
                 <button type="button" class="btn btn-ghost small" disabled={busy} onClick={() => void cancel()}>取消会话</button>

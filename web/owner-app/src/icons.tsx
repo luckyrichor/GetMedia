@@ -67,7 +67,7 @@ function IconInvites(p: IconProps) {
   );
 }
 
-/** 反馈收件箱：收件托盘 */
+/** 反馈邮件箱：收件托盘 */
 function IconFeedback(p: IconProps) {
   return (
     <Svg {...p}>

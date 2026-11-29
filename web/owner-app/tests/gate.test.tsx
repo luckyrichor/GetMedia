@@ -28,7 +28,7 @@ describe('owner 认证壳', () => {
       expect(text()).toContain(label);
     }
     // 完整版看不到四栏管理员专属页，页头也不加绿色标识
-    for (const label of ['权限管理', '邀请码', '反馈收件箱', '库维护']) {
+    for (const label of ['权限管理', '邀请码', '反馈邮件箱', '库维护']) {
       expect(text()).not.toContain(label);
     }
     expect(document.querySelector('.tag.admin')).toBeNull();
@@ -116,7 +116,7 @@ describe('owner 认证壳', () => {
       'GET /v2/recreations/capabilities': { json: { available: false, reason: '未配置模型', max_upload_bytes: 209715200, modes: [], retention_days: 14, storage: { quota: 1, used: 0, ai_bytes: 0, ai_files: 0 } } },
       'GET /v2/recreations': { json: { recreations: [] } },
     });
-    // 完整版能看到的七栏（0.1.55 起反馈收件箱与库维护只给管理员），每个栏目都注册了真实页面，
+    // 完整版能看到的七栏（0.1.55 起反馈邮件箱与库维护只给管理员），每个栏目都注册了真实页面，
     // 所以"还没实现"这句话不该再出现在任何一栏
     const sections = visibleSections(ME.tier);
     expect(sections.length).toBe(7);
@@ -148,10 +148,10 @@ describe('owner 认证壳', () => {
     expect(SECTIONS.length).toBe(11);
     const nav = Array.from(document.querySelectorAll('nav.side a')).map((a) => a.textContent);
     // 用户定的顺序：概览 → 权限管理 → 邀请码 → 平台授权 → 媒体库 → 单个提取 → 批量提取 →
-    // 定时任务 → Agent → AI 视频 → 反馈收件箱 → 库维护
+    // 定时任务 → Agent → AI 视频 → 反馈邮件箱 → 库维护
     expect(nav).toEqual([
       '概览', '权限管理', '邀请码', '平台授权', '媒体库', '单个提取', '批量提取',
-      '定时任务', 'Agent', 'AI 视频', '反馈收件箱', '库维护',
+      '定时任务', 'Agent', 'AI 视频', '反馈邮件箱', '库维护',
     ]);
     expect(document.querySelector('.top .tag.admin')?.textContent).toBe('管理员');
   });

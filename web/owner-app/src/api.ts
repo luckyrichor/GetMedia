@@ -114,7 +114,7 @@ export interface InvitePage {
   items: InviteItem[];
 }
 
-// ---------------- 反馈收件箱 ----------------
+// ---------------- 反馈邮件箱 ----------------
 export type FeedbackStatus = 'new' | 'handled' | 'ignored';
 
 export interface FeedbackCounts {
@@ -480,6 +480,13 @@ export interface AuthSession {
   method: string;
   status: string;
   expires_at: number;
+  /** 仅 method='qr'：手机要扫的地址与画好的二维码（PNG data URI） */
+  qr_url?: string;
+  qr_image?: string;
+  /** waiting（没扫）/ scanned（扫了没确认）/ done / expired */
+  qr_state?: string;
+  bound?: boolean;
+  cookie_count?: number;
 }
 
 // ---------------- 库维护（5e） ----------------
@@ -596,7 +603,7 @@ export const ownerApi = {
     return api.request<InvitePage>('GET', `/v2/admin/invites?${p.toString()}`);
   },
 
-  // 反馈收件箱（5c）。注意这条通道跨账号读，只在 owner 级存在。
+  // 反馈邮件箱（5c）。注意这条通道跨账号读，只在 owner 级存在。
   feedbackPage: (q: FeedbackQuery = {}) => {
     const status = q.status ?? 'all';
     const limit = q.limit ?? 30;
@@ -733,10 +740,12 @@ export const ownerApi = {
     api.request<{ platforms: PlatformInfo[]; oauth_configured: boolean }>('GET', '/account/platforms'),
   bindings: () =>
     api.request<{ bindings: Binding[]; credentials: CredentialState[] }>('GET', '/account/platform-bindings'),
-  startAuth: (platform: string, method: 'webview' | 'cookie') =>
+  startAuth: (platform: string, method: 'qr' | 'webview' | 'cookie') =>
     api.request<AuthSession>('POST', '/account/platform-auth/start', { platform, method }),
   authStatus: (session_id: string) =>
     api.request<AuthSession>('POST', '/account/platform-auth/status', { session_id }),
+  qrPoll: (session_id: string) =>
+    api.request<AuthSession>('POST', '/account/platform-auth/qr/poll', { session_id }),
   submitCookie: (session_id: string, cookie: string) =>
     api.request<{ platform: string; status: string }>('POST', '/account/platform-auth/cookie', { session_id, cookie }),
   cancelAuth: (session_id: string) =>

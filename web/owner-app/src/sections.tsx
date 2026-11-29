@@ -4,7 +4,7 @@
  * `app.tsx` 的 `PAGES` 里注册页面时，会落到占位页并把**后端接口**与**还差什么**写清楚，
  * 而不是渲染一片空白。`endpoints` / `missing` 也只被占位页消费，真实页面上不显示。
  *
- * 权限管理、邀请码、反馈收件箱、库维护四栏带 `adminOnly`：`full` 账号能进管理台，
+ * 权限管理、邀请码、反馈邮件箱、库维护四栏带 `adminOnly`：`full` 账号能进管理台，
  * 但看不到、手输地址也进不去（`app.tsx` 的 Shell 直接按「页面不存在」处理）；
  * 前两栏服务端另有 `require_tier("admin")` 兜底。
  */
@@ -166,7 +166,7 @@ export const SECTIONS: Section[] = [
     missing: '不能删除项目、不能下载产物（只给播放与"标记已保存"）；进度是 worker 自己写的百分比，没有分阶段说明；服务端默认关闭（`GETMEDIA_AI_ENABLED=false`），关闭时整页只读。',
   },  {
     path: '/feedback',
-    label: '反馈收件箱',
+    label: '反馈邮件箱',
     phase: '5c',
     done: true,
     adminOnly: true,

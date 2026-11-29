@@ -1,4 +1,4 @@
-/** 5c：反馈收件箱。
+/** 5c：反馈邮件箱。
  *
  * 这条通道**跨账号**读所有用户的反馈（唯一一条），所以：
  * - 列表只显示账号编号前 8 位，不显示登录名；联系方式只在详情里、并标注"用户自填"；
@@ -139,7 +139,7 @@ export function FeedbackPage() {
 
   return (
     <>
-      <h1>反馈收件箱</h1>
+      <h1>反馈邮件箱</h1>
 
       <Chips items={chips} value={filter} onChange={(k) => setFilter(k as Filter)} ariaLabel="按状态筛选" />
 

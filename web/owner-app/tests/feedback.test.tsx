@@ -1,10 +1,10 @@
-/** 5c：反馈收件箱。 */
+/** 5c：反馈邮件箱。 */
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import {
   ADMIN_ME, button, calls, callKeys, cleanup, click, mount, ownerRoutes, server, text, until,
 } from './harness';
 
-/** 反馈收件箱自 0.1.55 起只有管理员可见，所以这一页的用例都以管理员身份跑。 */
+/** 反馈邮件箱自 0.1.55 起只有管理员可见，所以这一页的用例都以管理员身份跑。 */
 const adminRoutes = (extra: Parameters<typeof ownerRoutes>[0] = {}) =>
   ownerRoutes({ 'GET /account/me': { json: ADMIN_ME }, ...extra });
 
@@ -42,7 +42,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe('反馈收件箱', () => {
+describe('反馈邮件箱', () => {
   test('列表：按状态给计数，正文可见，联系方式先不出现', async () => {
     server(adminRoutes({
       [LIST]: page([

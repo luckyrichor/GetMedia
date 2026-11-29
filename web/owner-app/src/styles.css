@@ -282,7 +282,7 @@ code { font-family: var(--mono); font-size: 0.88em; background: var(--bg); paddi
 }
 .row-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin: 8px 0 0; }
 
-/* ---- 反馈收件箱 ---- */
+/* ---- 反馈邮件箱 ---- */
 .feed { list-style: none; margin: 10px 0; padding: 0; display: grid; gap: 8px; }
 .feed-row { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
 .feed-row.open { border-color: var(--accent); }
@@ -516,6 +516,13 @@ audio.player-media { background: none; }
 .panel-card {
   background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius);
   padding: 14px 16px; margin: 12px 0;
+}
+/* 扫码登录：左边二维码，右边说明。二维码本身是服务端给的 PNG data URI，白底黑码不能反色 */
+.qr-wrap { display: flex; gap: 16px; align-items: flex-start; flex-wrap: wrap; margin: 8px 0 12px; }
+.qr-wrap > .small { display: grid; gap: 6px; max-width: 34em; }
+.qr-img {
+  width: 192px; height: 192px; padding: 8px; background: #fff;
+  border: 1px solid var(--line); border-radius: var(--radius); image-rendering: pixelated;
 }
 .field { display: grid; gap: 4px; margin: 0 0 10px; }
 .field > span { font-size: 0.82rem; color: var(--muted); }
