@@ -264,7 +264,7 @@ export function PlatformsPage() {
                 {session.method === 'qr'
                   ? `二维码 3 分钟内有效（到 ${fmtTime(session.expires_at)} 失效）。方式：扫码登录。`
                   : `会话 10 分钟内有效，到 ${fmtTime(session.expires_at)} 失效。方式：${
-                      session.method === 'cookie' ? '导入 Cookie' : '网页登录'}。`}
+                      SOURCE_TEXT[session.method] ?? session.method}。`}
               </p>
 
               {session.method === 'qr' && (

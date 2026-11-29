@@ -73,7 +73,7 @@ export const SECTIONS: Section[] = [
       { method: 'POST', path: '/account/platform-auth/cookie', note: '导入 Cookie，加密入库 + 写 600 权限文件' },
       { method: 'POST', path: '/account/platform-bindings/{platform}/unbind', note: '解绑，不动媒体数据' },
     ],
-    missing: '抖音开放平台 OAuth 未配置时只能走网页登录或导入 Cookie；网页不显示、也取不到任何 Cookie 明文（服务端本来就不返回）。',
+    missing: '抖音开放平台 OAuth 未配置时只能导入 Cookie；网页不显示、也取不到任何 Cookie 明文（服务端本来就不返回）。',
   },
   {
     path: '/library',
