@@ -10,9 +10,14 @@
 | 项 | 现状 |
 |---|---|
 | Android | `free` / `full` **0.1.55 / versionCode 56**（tag `v0.1.55`），两台手机已装 |
-| 服务端 | release `20261128-2`，schema **21**，无待部署改动 |
+| 服务端 | release `20261129-1`，schema **22**，无待部署改动 |
 | 线上协议 | 隐私 **v5**、用户协议 **v2** |
-| 测试基线 | Android full **742** / free **458**（0 failed）、vitest **260**、pytest **544 passed / 50 skipped** |
+| 测试基线 | Android full **742** / free **458**（0 failed）、vitest **263**、pytest **556 passed / 52 skipped** |
+
+最近一轮（服务端 + 网页，APK 未动）：`/v2/feedback*`、`/v2/maintenance/*` 与诊断读接口收紧到
+**只认管理员**（诊断上报仍给完整版，读改跨账号口径）；「反馈收件箱」改名「反馈邮件箱」；平台卡片
+不再显示平台 id；**平台授权支持 B 站扫码登录**（服务端 `platform_qr.py` + `qr_key` 列 + 轮询接口，
+抖音因 Argus 签名不支持），owner 页 CSP 放行 `img-src 'self' data:` 让二维码能显示。
 
 0.1.55 给登录页加了「记住这台设备用过的账号」：登录成功后记住登录名，勾了「记住密码」才连密码
 一起记（Android Keystore 加密存本机，不存明文）；点登录名列出全部账号，输入时按前缀筛，
