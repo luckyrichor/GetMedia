@@ -5,12 +5,21 @@
  */
 import { useEffect, useState } from 'preact/hooks';
 import { messageFor } from '@shared/errors';
-import { ownerApi, type JobStorage, type MediaType, type Schedule, type ScheduleRun, type SelectionMode } from '../api';
-import { SELECTION, STORAGE, intervalText, platformName } from '../labels';
-import { Select } from '../select';
+import {
+  ownerApi, type FormatKey, type JobStorage, type MediaType, type Schedule, type ScheduleRun,
+  type SelectionMode,
+} from '../api';
+import { FORMAT, FORMATS_OF, FORMAT_TIP, SELECTION, STORAGE, intervalText, platformName } from '../labels';
+import { MultiSelect, Select } from '../select';
 import { DateInput, Empty, ErrorBox, fmtTime, Loading, relTime } from '../ui';
 
 const INTERVALS = [60, 360, 720, 1440, 4320, 10080];
+
+/** 一条定时任务每次会产出哪些格式；v23 之前建的老任务没有 formats，按媒体类型给默认值。 */
+function formatsText(s: Schedule): string {
+  const list = s.formats?.length ? s.formats : [FORMATS_OF[s.media_type]?.[0] ?? 'source'];
+  return list.map((f) => FORMAT[f] ?? f).join(' / ');
+}
 
 export function SchedulesPage() {
   const [rows, setRows] = useState<Schedule[]>([]);
@@ -26,9 +35,14 @@ export function SchedulesPage() {
   const [n, setN] = useState('20');
   const [since, setSince] = useState('');
   const [until, setUntil] = useState('');
+  /** 指定起点：起点序号（剔除置顶，1=最新）与方向，跟批量提取页同一套参数 */
+  const [startNo, setStartNo] = useState('1');
+  const [direction, setDirection] = useState<'older' | 'newer'>('older');
   const [every, setEvery] = useState('1440');
   const [storage, setStorage] = useState<JobStorage>('metadata');
   const [mediaType, setMediaType] = useState<MediaType>('video');
+  /** 输出格式可多选，跟批量提取页同一套：每次触发都按这几个格式出文件 */
+  const [formats, setFormats] = useState<FormatKey[]>(['source']);
   const [pinned, setPinned] = useState(true);
 
   async function load() {
@@ -56,6 +70,10 @@ export function SchedulesPage() {
       setErr('最近 N 条要填一个正整数');
       return;
     }
+    if (mode === 'from_start' && !(Number(startNo) > 0)) {
+      setErr('指定起点要填一个正整数起点序号');
+      return;
+    }
     setBusy(true);
     setErr('');
     try {
@@ -68,9 +86,12 @@ export function SchedulesPage() {
         n: mode === 'latest_n' ? Number(n) : null,
         since: mode === 'date_range' ? since || null : null,
         until: mode === 'date_range' ? until || null : null,
+        start_n: mode === 'from_start' ? Number(startNo) : null,
+        direction: mode === 'from_start' ? direction : null,
         include_pinned: pinned,
         storage,
         media_type: mediaType,
+        formats,
       });
       setName('');
       setInput('');
@@ -168,7 +189,7 @@ export function SchedulesPage() {
             <Select
               ariaLabel="选取方式"
               value={mode}
-              options={(['latest_n', 'date_range', 'all'] as SelectionMode[])
+              options={(['latest_n', 'date_range', 'all', 'from_start'] as SelectionMode[])
                 .map((m) => ({ value: m, label: SELECTION[m] ?? m }))}
               onChange={(v) => setMode(v as SelectionMode)}
             />
@@ -178,6 +199,26 @@ export function SchedulesPage() {
               <span>条数</span>
               <input type="number" min={1} value={n} onInput={(e) => setN((e.target as HTMLInputElement).value)} />
             </label>
+          )}
+          {mode === 'from_start' && (
+            <div class="field">
+              <span>起点序号</span>
+              <div class="field-inline">
+                <input
+                  type="number"
+                  min={1}
+                  aria-label="起点序号"
+                  value={startNo}
+                  onInput={(e) => setStartNo((e.target as HTMLInputElement).value)}
+                />
+                <Select
+                  ariaLabel="提取方向"
+                  value={direction}
+                  options={[{ value: 'older', label: '往更久' }, { value: 'newer', label: '往最新' }]}
+                  onChange={(v) => setDirection(v as 'older' | 'newer')}
+                />
+              </div>
+            </div>
           )}
           {mode === 'date_range' && (
             <>
@@ -207,14 +248,31 @@ export function SchedulesPage() {
               ariaLabel="格式"
               value={mediaType}
               options={[{ value: 'video', label: '视频' }, { value: 'audio', label: '音频' }]}
-              onChange={(v) => setMediaType(v as MediaType)}
+              onChange={(v) => {
+                setMediaType(v as MediaType);
+                // 两类格式没有交集：换类别时把输出格式收成那一类最常用的一个，不会留下无效组合
+                setFormats([(FORMATS_OF[v] ?? ['source'])[0] as FormatKey]);
+              }}
             />
           </div>
-          <label class="check">
-            <input type="checkbox" checked={pinned} onChange={(e) => setPinned((e.target as HTMLInputElement).checked)} />
-            <span>包含置顶</span>
-          </label>
+          <div class="field">
+            <span>输出格式</span>
+            <MultiSelect
+              ariaLabel="输出格式"
+              values={formats}
+              options={(FORMATS_OF[mediaType] ?? ['source']).map((f) => ({
+                value: f, label: FORMAT[f] ?? f, tip: FORMAT_TIP[f],
+              }))}
+              onChange={(v) => setFormats(v as FormatKey[])}
+            />
+          </div>
         </div>
+
+        {/* 包含置顶单独一行：它跟上面的选项不是一类东西，挤在同一行时最后总被折到下一行 */}
+        <label class="check">
+          <input type="checkbox" checked={pinned} onChange={(e) => setPinned((e.target as HTMLInputElement).checked)} />
+          <span>包含置顶</span>
+        </label>
 
         <div class="row-actions">
           <button type="button" class="btn" disabled={busy} onClick={() => void create()}>新建定时任务</button>
@@ -246,8 +304,12 @@ export function SchedulesPage() {
               </div>
               <div class="small muted">
                 {platformName(s.platform)} · {SELECTION[s.mode] ?? s.mode}
-                {s.limit_n ? `（${s.limit_n} 条）` : ''} · {STORAGE[s.storage] ?? s.storage}
+                {s.mode === 'from_start' && s.start_n
+                  ? `（第 ${s.start_n} 条${s.direction === 'newer' ? '往最新' : '往更久'}）`
+                  : s.limit_n ? `（${s.limit_n} 条）` : ''}
+                {' · '}{STORAGE[s.storage] ?? s.storage}
                 {' · '}{s.media_type === 'audio' ? '音频' : '视频'}
+                {' · '}{formatsText(s)}
               </div>
               <div class="small">
                 下次执行：{s.enabled ? (s.next_run ? `${fmtTime(s.next_run)}（${relTime(s.next_run)}）` : '未排期') : '已停用，不会执行'}

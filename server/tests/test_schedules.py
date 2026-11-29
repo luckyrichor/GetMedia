@@ -45,8 +45,41 @@ def test_validation(senv):
     assert add(senv, name="b", mode="latest_n", n=None).status_code == 400
     assert add(senv, name="c", interval_minutes=5).status_code == 422
     assert add(senv, name="d", since="2026-13-01", mode="date_range").status_code == 400
+    # 指定起点必须有起点与方向；音频格式不能配视频任务
+    assert add(senv, name="f", mode="from_start", n=None).status_code == 400
+    assert add(senv, name="g", mode="from_start", n=None, start_n=3).status_code == 400
+    assert add(senv, name="h", formats=["mp3"], media_type="video").status_code == 400
     assert add(senv, name="e").status_code == 201
     assert add(senv, name="e").status_code == 409
+
+
+def test_from_start_and_formats_reach_the_job(senv):
+    r = add(senv, name="起点", mode="from_start", n=None, start_n=5, direction="newer",
+            formats=["mp4", "mkv"], media_type="video")
+    assert r.status_code == 201, r.text
+    body = r.json()
+    assert body["start_n"] == 5 and body["direction"] == "newer"
+    assert body["formats"] == ["mp4", "mkv"]
+
+    assert senv.client.post(f"/v2/schedules/{body['id']}/run-once",
+                            headers=hdr(senv.token)).status_code == 202
+    after = senv.client.get(f"/v2/schedules/{body['id']}", headers=hdr(senv.token)).json()
+    job = senv.client.get(f"/v2/creators/jobs/{after['last_job_id']}", headers=hdr(senv.token)).json()
+    assert job["mode"] == "from_start" and job["start_n"] == 5 and job["direction"] == "newer"
+    assert job["formats"] == ["mp4", "mkv"]
+
+    # 只改开关：起点、方向、格式都不能被顺手清掉
+    off = senv.client.patch(f"/v2/schedules/{body['id']}", headers=hdr(senv.token), json={"enabled": False})
+    assert off.status_code == 200
+    assert off.json()["start_n"] == 5 and off.json()["direction"] == "newer"
+    assert off.json()["formats"] == ["mp4", "mkv"]
+
+    # 换成别的选取方式时，起点与方向要清掉（留着会让「最近 N 条」带一个用不上的起点）
+    p = senv.client.patch(f"/v2/schedules/{body['id']}", headers=hdr(senv.token),
+                          json={"mode": "latest_n", "n": 3})
+    assert p.status_code == 200
+    assert p.json()["start_n"] is None and p.json()["direction"] is None
+    assert p.json()["limit_n"] == 3
 
 
 def test_run_once_creates_job_and_advances(senv):

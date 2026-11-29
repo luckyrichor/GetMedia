@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { act } from 'preact/test-utils';
 import {
-  button, calls, cleanup, click, mount, ownerRoutes, server, text, until,
+  button, calls, cleanup, click, choose, mount, ownerRoutes, server, text, until,
 } from './harness';
 
 function schedule(over: Record<string, unknown> = {}) {
@@ -96,6 +96,80 @@ describe('定时任务', () => {
 
     const body = calls.find((c) => c.method === 'POST')!.body as Record<string, unknown>;
     expect(body).toMatchObject({ name: '新任务', platform: 'bilibili', input: '12345', mode: 'latest_n', interval_minutes: 1440 });
+  });
+
+  test('输出格式：切到音频后候选跟着换，多选结果一起提交', async () => {
+    server(ownerRoutes({
+      [LIST]: { json: { schedules: [] } },
+      'POST /v2/schedules': { json: schedule({ id: 7, name: '音频任务', media_type: 'audio', formats: ['m4a', 'mp3'] }) },
+    }));
+    mount('/schedules');
+    await until(() => text().includes('还没有定时任务'));
+
+    // 视频默认「原始格式」
+    expect(document.querySelector('button[aria-label="输出格式"]')!.textContent).toContain('原始格式');
+
+    await choose('格式', '音频');
+    await until(() => document.querySelector('button[aria-label="输出格式"]')!.textContent!.includes('.m4a'));
+
+    // 多选：.m4a 已选，再勾 .mp3
+    await click(document.querySelector('button[aria-label="输出格式"]')!);
+    const opts = Array.from(document.querySelectorAll('[role="option"]'));
+    expect(opts.map((o) => o.textContent)).toEqual(['.m4a', '.mp3', '.flac', '.wav']);
+    await click(opts[1]!);
+    expect(document.querySelector('button[aria-label="输出格式"]')!.textContent).toContain('.m4a、.mp3');
+
+    const name = document.querySelectorAll('input[type="text"]')[0] as HTMLInputElement;
+    const who = document.querySelectorAll('input[type="text"]')[1] as HTMLInputElement;
+    await act(async () => {
+      name.value = '音频任务';
+      name.dispatchEvent(new Event('input', { bubbles: true }));
+      who.value = '12345';
+      who.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await click(button('新建定时任务'));
+    await until(() => calls.some((c) => c.method === 'POST'));
+
+    const body = calls.find((c) => c.method === 'POST')!.body as Record<string, unknown>;
+    expect(body.media_type).toBe('audio');
+    expect(body.formats).toEqual(['m4a', 'mp3']);
+  });
+
+  test('指定起点：起点序号与方向一起提交', async () => {
+    server(ownerRoutes({
+      [LIST]: { json: { schedules: [] } },
+      'POST /v2/schedules': {
+        json: schedule({ id: 8, name: '起点任务', mode: 'from_start', n: null, start_n: 5, direction: 'newer' }),
+      },
+    }));
+    mount('/schedules');
+    await until(() => text().includes('还没有定时任务'));
+
+    await choose('选取方式', '指定起点');
+    const start = document.querySelector('input[aria-label="起点序号"]') as HTMLInputElement;
+    expect(start).toBeTruthy();
+    await act(async () => {
+      start.value = '5';
+      start.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await choose('提取方向', '往最新');
+
+    const name = document.querySelectorAll('input[type="text"]')[0] as HTMLInputElement;
+    const who = document.querySelectorAll('input[type="text"]')[1] as HTMLInputElement;
+    await act(async () => {
+      name.value = '起点任务';
+      name.dispatchEvent(new Event('input', { bubbles: true }));
+      who.value = '12345';
+      who.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await click(button('新建定时任务'));
+    await until(() => calls.some((c) => c.method === 'POST'));
+
+    const body = calls.find((c) => c.method === 'POST')!.body as Record<string, unknown>;
+    expect(body.mode).toBe('from_start');
+    expect(body.start_n).toBe(5);
+    expect(body.direction).toBe('newer');
+    expect(body.n).toBeNull();
   });
 
   test('删除要二次确认；取消就什么都不发', async () => {

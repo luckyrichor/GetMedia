@@ -549,6 +549,16 @@ MIGRATIONS: list[tuple[int, list[str]]] = [
     (22, [
         "ALTER TABLE platform_auth_sessions ADD COLUMN qr_key TEXT",
     ]),
+    # v23 定时任务也能选输出格式、也能「指定起点」：
+    # - ``formats`` 与批量任务同构的 JSON 数组（视频 source/mp4/mkv/webm，音频 m4a/mp3/flac/wav），
+    #   每次触发把它原样传给新建的批量任务；老行留 NULL，读取时按 media_type 给默认值。
+    # - ``start_n`` / ``direction`` 是「指定起点」的两个参数：起点序号（剔除置顶，1=最新）
+    #   与方向（newer 往最新 / older 往更久），跟 creator_jobs 同名字段一个含义。
+    (23, [
+        "ALTER TABLE schedules ADD COLUMN formats TEXT",
+        "ALTER TABLE schedules ADD COLUMN start_n INTEGER",
+        "ALTER TABLE schedules ADD COLUMN direction TEXT",
+    ]),
 ]
 
 

@@ -14,6 +14,7 @@ from typing import Iterable
 from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
+from . import creator_formats
 from .config import Settings
 from .creator_jobs import CreatorJobService, JobError, Selection, parse_day
 
@@ -29,9 +30,12 @@ class ScheduleError(Exception):
         self.code, self.detail, self.status = code, detail, status
 
 
-_COLS = ("id, name, platform, input, mode, since_ts, until_ts, limit_n, interval_minutes,"
-         " include_pinned, storage, media_type, enabled, next_run, last_run, last_status,"
-         " last_job_id, created_at, updated_at")
+_COLS = ("id, name, platform, input, mode, since_ts, until_ts, limit_n, start_n, direction,"
+         " interval_minutes, include_pinned, storage, media_type, formats, enabled, next_run,"
+         " last_run, last_status, last_job_id, created_at, updated_at")
+
+MODES = ("all", "date_range", "latest_n", "from_start")
+DIRECTIONS = ("newer", "older")
 
 
 class ScheduleService:
@@ -42,11 +46,28 @@ class ScheduleService:
         return int(self.clock())
 
     @staticmethod
+    def _formats_of(raw, media_type: str) -> list[str]:
+        """把库里的 JSON 文本（或已解好的列表）变成格式数组；空的按媒体类型给默认值。
+
+        老行（v23 之前建的）``formats`` 是 NULL，行为要跟加这一列之前完全一致：
+        视频原样保存、音频 m4a。``tick()`` 读的是原始行，所以这里两种输入都得认。
+        """
+        if isinstance(raw, str):
+            try:
+                raw = json.loads(raw or "null")
+            except ValueError:
+                raw = None
+        if isinstance(raw, list) and raw:
+            return [str(f) for f in raw]
+        return creator_formats.defaults_for(media_type or "video")
+
+    @staticmethod
     def _row(r) -> dict:
         m = r._mapping
         out = {k: m[k] for k in _COLS.replace("\n", " ").replace(",", " ").split()}
         out["include_pinned"] = bool(m["include_pinned"])
         out["enabled"] = bool(m["enabled"])
+        out["formats"] = ScheduleService._formats_of(m["formats"], m["media_type"])
         return out
 
     def list(self, user_id: str) -> list[dict]:
@@ -66,11 +87,16 @@ class ScheduleService:
     def create(self, user_id: str, *, name: str, platform: str, input_: str, mode: str,
                interval_minutes: int, n: int | None = None, since: str | None = None,
                until: str | None = None, include_pinned: bool = True, storage: str = "phone",
-               media_type: str = "video") -> dict:
-        if mode not in ("all", "date_range", "latest_n"):
-            raise ScheduleError("bad_mode", "mode 只能是 all / date_range / latest_n")
+               media_type: str = "video", formats: list[str] | None = None,
+               start_n: int | None = None, direction: str | None = None) -> dict:
+        if mode not in MODES:
+            raise ScheduleError("bad_mode", "mode 只能是 " + " / ".join(MODES))
         if not (MIN_INTERVAL <= interval_minutes <= MAX_INTERVAL):
             raise ScheduleError("bad_interval", f"interval_minutes 必须在 {MIN_INTERVAL}–{MAX_INTERVAL} 之间")
+        try:
+            picked = creator_formats.normalize(media_type, formats)
+        except ValueError as exc:
+            raise ScheduleError("bad_formats", str(exc)) from None
         try:
             since_ts = parse_day(since) if since else None
             until_ts = parse_day(until, end=True) if until else None
@@ -80,17 +106,20 @@ class ScheduleService:
             raise ScheduleError("bad_range", "date_range 需要 since")
         if mode == "latest_n" and not n:
             raise ScheduleError("bad_range", "latest_n 需要 n")
+        start_n, direction = self._check_start(mode, start_n, direction)
         now = self.now()
         try:
             with self.engine.begin() as c:
                 c.execute(text(
                     "INSERT INTO schedules(user_id, name, platform, input, mode, since_ts, until_ts, limit_n,"
-                    " interval_minutes, include_pinned, storage, media_type, enabled, next_run, created_at, updated_at)"
-                    " VALUES(:u,:n,:p,:i,:m,:s,:t,:ln,:iv,:pin,:st,:mt,1,:nr,:now,:now)"),
+                    " start_n, direction, interval_minutes, include_pinned, storage, media_type, formats,"
+                    " enabled, next_run, created_at, updated_at)"
+                    " VALUES(:u,:n,:p,:i,:m,:s,:t,:ln,:sn,:dir,:iv,:pin,:st,:mt,:fm,1,:nr,:now,:now)"),
                     {"u": user_id, "n": name[:80], "p": platform, "i": input_[:2000], "m": mode,
-                     "s": since_ts, "t": until_ts, "ln": n, "iv": interval_minutes,
+                     "s": since_ts, "t": until_ts, "ln": n, "sn": start_n, "dir": direction,
+                     "iv": interval_minutes,
                      "pin": int(include_pinned), "st": storage, "mt": media_type,
-                     "nr": now + interval_minutes * 60, "now": now})
+                     "fm": json.dumps(picked), "nr": now + interval_minutes * 60, "now": now})
                 sid = int(c.execute(text("SELECT last_insert_rowid()")).scalar_one())
         except Exception as exc:  # noqa: BLE001 - 唯一键冲突
             if "UNIQUE" in str(exc).upper():
@@ -98,15 +127,59 @@ class ScheduleService:
             raise
         return self.get(user_id, sid)
 
+    def _check_start(self, mode: str, start_n: int | None, direction: str | None):
+        """「指定起点」的两个参数：只在 from_start 下有意义，其余模式一律清空。
+
+        起点上限用 ``creator_max_start``：定时任务每次触发都去平台翻列表，起点太靠后会
+        翻很多页，批量任务那边也是同一个上限，这里提前挡住，免得等到触发时才失败。
+        """
+        if mode != "from_start":
+            return None, None
+        if not start_n or start_n < 1:
+            raise ScheduleError("bad_range", "from_start 需要一个正整数起点")
+        if start_n > self.s.creator_max_start:
+            raise ScheduleError("bad_range", f"起点不能超过 {self.s.creator_max_start}")
+        if direction not in DIRECTIONS:
+            raise ScheduleError("bad_range", "direction 只能是 newer 或 older")
+        return int(start_n), direction
+
     def patch(self, user_id: str, sid: int, **fields) -> dict:
         cur = self.get(user_id, sid)
         sets, params = [], {"i": sid, "u": user_id, "n": self.now()}
+        # 接口里叫 ``n``、库里叫 ``limit_n``：不转一下，「改条数」会被 allowed 挡掉、悄悄不生效
+        if fields.get("n") is not None:
+            fields["limit_n"] = fields["n"]
         allowed = ("name", "input", "mode", "interval_minutes", "limit_n", "include_pinned",
                    "storage", "media_type", "enabled")
         for k in allowed:
             if k in fields and fields[k] is not None:
                 sets.append(f"{k}=:{k}")
                 params[k] = int(fields[k]) if isinstance(fields[k], bool) else fields[k]
+        # ``formats`` 是 JSON 数组，不能走上面那条「原样塞进 SQL」的路；而且它跟 media_type
+        # 绑着：换了类型没换格式的话，老格式对新类型无效（mp4 不是音频格式），收成默认值。
+        if fields.get("formats") is not None:
+            try:
+                picked = creator_formats.normalize(fields.get("media_type") or cur["media_type"],
+                                                   fields["formats"])
+            except ValueError as exc:
+                raise ScheduleError("bad_formats", str(exc)) from None
+            sets.append("formats=:formats")
+            params["formats"] = json.dumps(picked)
+        elif fields.get("media_type") and fields["media_type"] != cur["media_type"]:
+            sets.append("formats=:formats")
+            params["formats"] = json.dumps(creator_formats.defaults_for(fields["media_type"]))
+        # 起点参数跟 mode 绑着，单独处理：换成 from_start 要校验起点与方向，
+        # 换成别的模式则把这两列清空（留着会让「最近 N 条」带着一个用不上的起点）。
+        if any(k in fields for k in ("mode", "start_n", "direction")):
+            sn, dir_ = self._check_start(
+                fields.get("mode") or cur["mode"],
+                fields["start_n"] if fields.get("start_n") is not None else cur["start_n"],
+                fields.get("direction") or cur["direction"],
+            )
+            sets.append("start_n=:start_n")
+            params["start_n"] = sn
+            sets.append("direction=:direction")
+            params["direction"] = dir_
         try:
             if "since" in fields:
                 sets.append("since_ts=:since_ts")
@@ -135,7 +208,8 @@ class ScheduleService:
     # ---------- 执行 ----------
     def _selection(self, sch: dict) -> Selection:
         return Selection(mode=sch["mode"], since=sch["since_ts"], until=sch["until_ts"],
-                         n=sch["limit_n"], include_pinned=sch["include_pinned"])
+                         n=sch["limit_n"], include_pinned=sch["include_pinned"],
+                         start=sch.get("start_n"), direction=sch.get("direction"))
 
     def run_once(self, user_id: str, sid: int, *, advance: bool = True) -> dict:
         sch = self.get(user_id, sid)
@@ -150,6 +224,7 @@ class ScheduleService:
         try:
             job = self.jobs.create(self._owner_of(sch["id"]), url=sch["input"], selection=self._selection(sch),
                                    storage=sch["storage"], media_type=sch["media_type"],
+                                   formats=self._formats_of(sch.get("formats"), sch["media_type"]),
                                    platform=sch["platform"])
             self.jobs.run(job["id"])
             final = self.jobs.get(self._owner_of(sch["id"]), job["id"])

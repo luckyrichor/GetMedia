@@ -365,10 +365,15 @@ export interface Schedule {
   since_ts: number | null;
   until_ts: number | null;
   limit_n: number | null;
+  /** 指定起点的起点序号与方向（只在 mode='from_start' 时有值） */
+  start_n?: number | null;
+  direction?: 'newer' | 'older' | null;
   interval_minutes: number;
   include_pinned: boolean;
   storage: string;
   media_type: MediaType;
+  /** 每次触发要产出哪些格式；v23 之前建的任务没有这个字段，服务端按媒体类型补默认值 */
+  formats: FormatKey[];
   enabled: boolean;
   next_run: number | null;
   last_run: number | null;
@@ -707,9 +712,13 @@ export const ownerApi = {
   createSchedule: (body: {
     name: string; platform: string; input: string; mode: SelectionMode; interval_minutes: number;
     n?: number | null; since?: string | null; until?: string | null;
-    include_pinned?: boolean; storage: JobStorage; media_type: MediaType;
+    start_n?: number | null; direction?: 'newer' | 'older' | null;
+    include_pinned?: boolean; storage: JobStorage; media_type: MediaType; formats?: FormatKey[];
   }) => api.request<Schedule>('POST', '/v2/schedules', body),
-  patchSchedule: (id: number, body: { enabled?: boolean; interval_minutes?: number; name?: string }) =>
+  patchSchedule: (id: number, body: {
+    enabled?: boolean; interval_minutes?: number; name?: string;
+    media_type?: MediaType; formats?: FormatKey[];
+  }) =>
     api.request<Schedule>('PATCH', `/v2/schedules/${id}`, body),
   deleteSchedule: (id: number) => api.request<void>('DELETE', `/v2/schedules/${id}`),
   scheduleRuns: async (id: number): Promise<ScheduleRun[]> =>

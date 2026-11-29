@@ -1451,6 +1451,8 @@ td.zero .bytes-u { color: inherit; }
 .field-inline { display: flex; gap: 8px; align-items: center; }
 .field-inline .select { flex: 1 1 auto; min-width: 0; }
 .field-inline .stepper { flex: none; }
+/* 定时任务页的起点序号是原生数字框（不是步进器）：宽度固定，剩下的留给方向下拉 */
+.field-inline input[type="number"] { flex: none; width: 5.5rem; }
 /* 校验红：边框变红 + 下面一行红字（红字不占位时不留空行） */
 .field.is-bad input, .field.is-bad .select-trigger,
 .field.is-bad input.date-input, .field.is-bad .stepper { border-color: #a4271c; }
