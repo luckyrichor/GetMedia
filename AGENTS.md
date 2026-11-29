@@ -72,11 +72,11 @@ python3 tools/scan_forbidden.py heavy android/app/src/main android/app/src/free 
 
 | 项 | 现状 |
 |---|---|
-| Android | `free` / `full` 两个包，**0.1.48 / versionCode 49**（tag `v0.1.48`），两台手机已 `adb install -r -d` |
+| Android | `free` / `full` 两个包，**0.1.49 / versionCode 50**（tag `v0.1.49`），两台手机待 `adb install -r -d` |
 | 服务端 | release `20261128-2`，SQLite schema **21**，运行中 |
 | 线上协议 | 隐私说明 **v5**、用户协议 **v2**；`LibrarySyncGate.MIN_PRIVACY_FOR_SYNC = 5` |
 | 账号等级 | `free` / `full`（可有时效，默认 6 个月）/ `admin`（唯一 `luckyrichor`，永久） |
-| 测试基线 | Android **full 692 / free 411**（全 0 failed）、网页 vitest **259**、pytest **544 passed / 50 skipped** |
+| 测试基线 | Android **full 712 / free 428**（全 0 failed）、网页 vitest **260**、pytest **544 passed / 50 skipped** |
 
 ### 0.1.48 这一版做了什么
 

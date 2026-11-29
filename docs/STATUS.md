@@ -1,18 +1,28 @@
 # 状态
 
-最后更新：2026-11-28
+最后更新：2026-11-29
 
 > **这份文件是流水账式的里程碑记录。** 想知道「现在是什么版本、下一步做什么」，
 > 看 [HANDOVER.md](HANDOVER.md)——那份跟着版本走。下面是本文件里最新的几段。
 
-## 当前状态（2026-11-28）
+## 当前状态（2026-11-29）
 
 | 项 | 现状 |
 |---|---|
-| Android | `free` / `full` **0.1.48 / versionCode 49**（tag `v0.1.48`），两台手机已装 |
+| Android | `free` / `full` **0.1.49 / versionCode 50**（tag `v0.1.49`），两台手机待装 |
 | 服务端 | release `20261128-2`，schema **21**，无待部署改动 |
 | 线上协议 | 隐私 **v5**、用户协议 **v2** |
-| 测试基线 | Android full **692** / free **411**（0 failed）、vitest **259**、pytest **544 passed / 50 skipped** |
+| 测试基线 | Android full **712** / free **428**（0 failed）、vitest **260**、pytest **544 passed / 50 skipped** |
+
+0.1.49 做的是**账号隔离**：换账号后还能看到上一个账号的音频、视频与播放列表。根因有三层——
+老行的 `accountKey` 全是 NULL（从来没有"这条归谁"这回事）、行 id 只由 `platform:key` 决定
+（两个账号的同一作品会撞主键，后插入的那条被 `insertIgnore` 静默丢掉）、文件全在
+`filesDir/audio|video` 一个公共目录。修法是三层一起补：`AccountScope` + 所有读入口
+`accountKey IS :account`、`LocalIds.localId(account, ...)` 把账号拌进 id 的 seed、
+文件按 `filesDir/accounts/a_<账号>/` 分目录，再加一支幂等迁移 `AccountScopeMigration`
+（认领 → 重算 id → 搬文件）。同版还有五处界面修正：账号页四个动作都先弹确认窗、「关于」把版本号
+并进「检查更新」行、「本机存储」改成行内展示不再弹空窗、两个提取页加「文件命名」框、
+切账号时清空播放队列。细节见 `PLAN.md` §15-7。
 
 0.1.48 修的是「手机上删掉本机导入的条目、云端那份没删」——`LibraryLocalEdits.canQueueCloudDelete`
 最后一句是 `restoredKey() != null`，而 `restoredIdentity` 对 `local` 平台返回 null，于是本机导入的条目

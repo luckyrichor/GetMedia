@@ -1,6 +1,6 @@
 # GetMedia 接手说明（面向下一个 Agent）
 
-写于 2026-11-27，最后更新 2026-11-28，对应 `main`（0.1.48 发版提交）、tag `v0.1.48`。
+写于 2026-11-27，最后更新 2026-11-29，对应 `main`（0.1.49 发版提交）、tag `v0.1.49`。
 
 本文件是**接手入口**，只讲"怎么接着干"。历史流水账在 `docs/STATUS.local.md`（本机，不入库），
 方案与契约在 `docs/PLAN.md` / `docs/contracts/`。**旧文档与本文件冲突时，以本文件为准。**
@@ -15,7 +15,7 @@
 
 | 部分 | 状态 |
 |---|---|
-| Android | free / full 两个包，`0.1.48 / versionCode 49`（tag `v0.1.48`） |
+| Android | free / full 两个包，`0.1.49 / versionCode 50`（tag `v0.1.49`）；**本机数据按账号隔离**（见 §7 第 1 条） |
 | 服务端 | release `20261127-9`，SQLite schema **21**，运行中 |
 | 账号等级 | `free` / `full`（可有时效，默认 6 个月）/ `admin`（唯一 `luckyrichor`，永久） |
 | 线上协议 | 隐私说明 **v5**、用户协议 **v2**（2026-11-27 生效） |
@@ -57,7 +57,7 @@ python3 tools/scan_forbidden.py legacy server android web
 python3 tools/scan_forbidden.py heavy android/app/src/main android/app/src/free web/public-app web/shared
 
 # Android（构建慢，务必后台跑并用日志文件接退出码）
-# 基线：testFullDebugUnitTest 692 / testFreeDebugUnitTest 411，全 0 failed
+# 基线：testFullDebugUnitTest 712 / testFreeDebugUnitTest 428，全 0 failed
 sh android/gradlew -p android testFullDebugUnitTest testFreeDebugUnitTest assembleFullRelease --console=plain > /tmp/build.log 2>&1; echo exit=$?
 ```
 
@@ -143,7 +143,7 @@ sqlite3 "file:路径.db?mode=ro&immutable=1" "…"
 ### 4.3 Android 发版
 
 1. 改 `android/app/build.gradle.kts` 的 `versionName` / `versionCode`（**必须递增**，否则覆盖安装被系统拒绝）。
-   当前 0.1.48 / 49，**下次 full ≥ 50**。
+   当前 0.1.49 / 50，**下次 full ≥ 51**。
 2. 构建：`assembleFreeRelease` + `assembleFullRelease`。
 3. 把版本、versionCode、两个包的 SHA-256 登记到 `docs/PLAN.md` §15-7。
 4. 归档到 `local-artifacts/getmedia-apk/`，并上传到服务器 `/var/www/getmedia/download/`。
@@ -172,6 +172,7 @@ sqlite3 "file:路径.db?mode=ro&immutable=1" "…"
 
 | # | 事项 | 状态 / 判据 |
 |---|---|---|
+| 0 | 真机验收 0.1.49（账号隔离 + 五处界面） | **未验**，两件事最要紧：①**升级后老数据还在、且只归当前账号**——装完打开 App，Owner 1 的 3 音频 1 视频仍在；切到 `luckyrichor` 后这 4 条**一条都看不到**（列表空、迷你播放器空），切回来又在。②**文件真的搬进 `accounts/`**：`adb shell run-as com.getmedia.app.full ls files/accounts/` 应看到 `a_owner1/audio`、`a_owner1/video`（老文件搬进来）、以及新账号登录后建的 `a_luckyrichor/`；老的 `files/audio`、`files/video` 目录应为空或不存在。其余：③退出登录后本机库只显示"未登录那份"；④账号页四个动作都先弹确认窗（注销原本就有密码确认）；⑤「关于」只剩一行、版本号在「检查更新」右侧；⑥「本机存储」行内直接写条目数与容量、点了不弹窗；⑦两个提取页的「文件命名」（占位文字点击消失、粘贴新内容清空、文件生成后清空、批量加序号）。**注意**：升级时登录的是哪个账号，历史行就归谁——所以要先确认手机上登录的是 Owner 1 再装。 |
 | 1 | 真机验收 0.1.48 | **①②③ 都已验过，另有四项零碎未验（见下）**。<br>**①删本机导入条目连带删云端——已验（2026-11-28）**：手机删掉 `tracks.id=80`（`platform=local`、视频、标题《老友记 第五季 第14集》完整版免费在线观看）后，另一台手机同步过去确实看不到了；服务端该行 `deleted=1`、`storage='metadata'`、`media_path=NULL`、`bytes=0`、`sha256=NULL`、`updated_seq=20`；**盘上文件真的删了**——`/var/lib/getmedia/media/` 的 mtime 是 `11:28:52.368`，与该行 `updated_at`（`11:28:52`）是同一秒，目录里只剩 `79-6f7b5cc0….mp4`（另一条 `local` 视频，162,446,384 B，未受影响）。`_unlink` 只在 `media_path` 非空时执行，所以 mtime 变化本身就是「原本有文件」的证据。<br>**另一台手机不是「只藏起来」**：`LibrarySyncEngine.applyPage` 对 `local` 行收到墓碑时走的是`db.trackDao().delete(row.id)` + 把 `localPath` 收进 `orphanFiles`，再由 `pull()` 在**事务外**`java.io.File(it).delete()`（事务回滚时文件不该已经没了）。所以 App 自己那份副本真删，**用户导入时选的那个原文件不动**（App 从来没引用过它，只复制一份进 `filesDir/audio|video`）。用例 `tombstoneForLocalRowDeletesTheRowAndItsCopy` 钉住这一点（真建临时文件，断言 pull 完文件不存在）。唯一漏网：删除包在 `runCatching` 里，删不掉（文件被占用等）只留个孤儿文件，不报错。<br>**②「我的 → 管理云端备份」显示「5 个」——已验**（用户 2026-11-28 确认）。<br>**③网页端上限——已验但发现漏部署**：改完代码没重新构建 `web/owner-app`，线上还是 06:13 的旧产物，页面仍写「单个不超过 200MB」。已重新 `npm run build:owner` → 备份 `_owner-bak-2026-11-28-1132` → rsync `--delete` → `chown www-data`，产物 `index-C_BuvK91.js`（md5 `2d04d974…`）三份文件双端一致。现在文案是「可多选；单个不超过 1 GB。原件存进服务器「存储」，计入账号配额。」（门槛文案单独去掉 `.0`，见 `limitText()`；列表里的实际体积仍用 `fmtBytes` 保留一位小数）<br>**还没验**：网页端真传一个 >200 MB 的文件走通全程（文案已对，实际传没传过）。<br>0.1.47 遗留：批量「下载缺的 N 项」中途取消 **已验通过**；断网导入时进度停住 → 消失 → 行内「未备份 · …」红字、恢复网络后自动重试 **仍未验**。<br>0.1.47 已验（手机 `17ead82e`）：上传进度看得见（「正在上传 8% · 7.9 MB / 96.1 MB」匀速到 100% 后消失，服务器 `storage=archive` / `bytes` 一致）、下载可取消并从 19% 续传。 |
 | 2 | 管理台「权限管理」「邀请码」两页的真实浏览器验收 | 只做过构建 + vitest（数据层桩），没在真账号上点过。要验：改等级是否踢下线、待注销行的截止时间、邀请码明文只出现一次、**「改有效期」设完 /account/me 是否立刻反映新时间且设备没被踢**。 |
 | 3 | 邀请码发放流程 | 只能由 admin 在 `/invites` 生成，1 天有效、一码一人。生成后关掉面板就没了，必须当场「下载 .txt」。 |
@@ -202,6 +203,16 @@ sqlite3 "file:路径.db?mode=ro&immutable=1" "…"
 - 测试里写死协议版本号的断言会随升版失效，改成相对计算。
 
 **Android**
+- **本机数据按账号隔离（0.1.49 起）**，动任何读曲库的代码前先想清楚该用哪个口径：
+  `allOf(account)` 严格本账号（界面列表）、`allVisible(account)` 本账号 + `accountKey IS NULL`
+  （同步判重/上传/归档/改名草稿）、`allNow()` 全库（只给迁移与测试）。**行 id 里拌了账号**
+  （`LocalIds.localId(account, ...)`），所以同一个作品在两个账号下是两行；`TrackDao.byId()` 不带账号，
+  按 id 取到的一定是当前账号那一行——但**切账号前留在内存里的旧 id 会查不到**，所以
+  `PlayerHolder.onAccountChanged()` 必须清队列。`upsertLocal` 写回时**必须显式带 `accountKey`**
+  （`REPLACE` 是整行替换，不带上就把那行从当前账号里清出去了）。
+- 文件在 `filesDir/accounts/a_<账号>/audio|video`，未登录是 `filesDir/accounts/local/`；
+  老的 `filesDir/audio|video` 只有迁移前才会用到。`AccountScope.dirName()` 会把非
+  `[A-Za-z0-9_-]` 的字符换成 `_`，账号名大小写与空格一律归一。
 - `org.json.optString` 对 JSON `null` 返回字符串 `"null"`，`ifBlank` 拦不住 → 用统一的 `JSONObject.text()`。
 - versionCode 同号或降号，覆盖安装会被系统拒绝。
 - Robolectric 里 `runBlocking` 占主线程时，`withContext(Dispatchers.Main)` 会死锁，测试要
@@ -213,7 +224,7 @@ sqlite3 "file:路径.db?mode=ro&immutable=1" "…"
 
 接手后第一次动手前：
 
-- [ ] 跑一遍前端 `npm test` 和服务端 `pytest`，确认与 §2 的基线一致（vitest 259 / pytest 544 passed、50 skipped；Android full 692 / free 411）。
+- [ ] 跑一遍前端 `npm test` 和服务端 `pytest`，确认与 §2 的基线一致（vitest 260 / pytest 544 passed、50 skipped；Android full 712 / free 428）。
 - [ ] `git status` 干净、`git log -1` 对得上 §0。
 - [ ] 确认这次改动属于 §4 的哪一类，**按对应流程走完整套**，不要只改代码不部署。
 - [ ] 改完在 `docs/STATUS.local.md` 顶部补一节（起因/改动/部署/验证），并提交。
