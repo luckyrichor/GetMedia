@@ -9,10 +9,17 @@
 
 | 项 | 现状 |
 |---|---|
-| Android | `free` / `full` **0.1.50 / versionCode 51**（tag `v0.1.50`），两台手机待装 |
+| Android | `free` / `full` **0.1.51 / versionCode 52**（tag `v0.1.51`），两台手机已装 |
 | 服务端 | release `20261128-2`，schema **21**，无待部署改动 |
 | 线上协议 | 隐私 **v5**、用户协议 **v2** |
-| 测试基线 | Android full **716** / free **432**（0 failed）、vitest **260**、pytest **544 passed / 50 skipped** |
+| 测试基线 | Android full **720** / free **436**（0 failed）、vitest **260**、pytest **544 passed / 50 skipped** |
+
+0.1.51 修的是**账号隔离漏掉的两处**（真机验收 0.1.49 时发现）：备份快照用 `allNow()` 取全库，
+于是登录着 luckyrichor 触发自动备份，owner1 的 4 条被传成了 luckyrichor 的云端备份
+（拿这份备份恢复，owner1 的条目会以 luckyrichor 的身份重建）；`CategoryRepository.recursiveTracks`
+与 `delete` 也是全库，A 账号「播放/删除整个类别」会连 B 的条目和文件一起动。两处都改成按账号取，
+删类别时别人的行只放回「未分类」。同轮确认了 0.1.49 的隔离真机有效：owner1 的 4 条与文件都在
+`files/accounts/a_owner1/`，登录 luckyrichor 时媒体库 0 条。
 
 0.1.50 把「新版本提示」的三个按钮收成两个：**更新 / 忽略**。原来「稍后」与「不再提示这个版本」
 的区别只在"下次启动要不要再问一遍"，用户看不出来。忽略不等于放弃更新——设置页的「检查更新」
