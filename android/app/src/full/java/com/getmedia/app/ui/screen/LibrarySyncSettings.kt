@@ -81,7 +81,7 @@ internal fun LibrarySyncSettings() {
     LaunchedEffect(context, account) {
         val db = AppDatabase.get(context)
         val uploader = LibraryUploader(db, LibrarySyncClient(), account)
-        db.trackDao().observeAll().collect { rows ->
+        db.trackDao().observeAll(account).collect { rows ->
             count = withContext(Dispatchers.IO) { rows.count(uploader::eligible) }
             drafts = rows.count { it.accountKey == account && it.pendingTitle != null }
             hasRestored = rows.any { it.needsRestoreMatch() && (it.accountKey == null || it.accountKey == account) }

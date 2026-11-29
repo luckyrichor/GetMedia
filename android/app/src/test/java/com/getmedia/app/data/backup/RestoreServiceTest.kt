@@ -100,7 +100,7 @@ class RestoreServiceTest {
 
     @Test
     fun existingTrackIsSkippedAndNotRewritten() = runBlocking {
-        val id = LocalIds.localId("bilibili", "BV1", 1)
+        val id = LocalIds.localId(null, "bilibili", "BV1", 1)
         db.trackDao().upsertAll(listOf(localTrack(id, "我改过的标题", favorite = false, categoryId = 1)))
 
         val result = service.restore(snapshot(tracks = listOf(track(), track(videoId = "BV2"))))
@@ -123,8 +123,8 @@ class RestoreServiceTest {
         assertEquals(2, tracks.size)
         assertEquals("BV1", tracks[0].videoId)
         assertEquals("BV1-p2", tracks[1].videoId)
-        assertEquals(LocalIds.localId("bilibili", "BV1", 1), tracks[0].id)
-        assertEquals(LocalIds.localId("bilibili", "BV1", 2), tracks[1].id)
+        assertEquals(LocalIds.localId(null, "bilibili", "BV1", 1), tracks[0].id)
+        assertEquals(LocalIds.localId(null, "bilibili", "BV1", 2), tracks[1].id)
         assertEquals(2, tracks.map { it.id }.toSet().size)
     }
 
@@ -156,7 +156,7 @@ class RestoreServiceTest {
 
     @Test
     fun existingPlaylistOrderIsNotTouched() = runBlocking {
-        val id = LocalIds.localId("bilibili", "BV1", 1)
+        val id = LocalIds.localId(null, "bilibili", "BV1", 1)
         val playlistId = db.playlistDao().insert(PlaylistEntity(0, "默认", 1))
         db.trackDao().upsertAll(listOf(localTrack(id, "标题")))
         db.playlistDao().add(listOf(PlaylistItemEntity(playlistId, id, 1, 7)))

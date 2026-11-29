@@ -14,7 +14,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.ContentCopy
@@ -53,6 +52,7 @@ import com.getmedia.app.ui.components.uiHairline
 import com.getmedia.app.ui.components.uiIsDark
 import com.getmedia.app.ui.components.uiMuted
 import com.getmedia.app.ui.components.uiSuccess
+import com.getmedia.app.ui.formatCapacity
 import com.getmedia.app.ui.components.uiSuccessContainer
 import com.getmedia.app.update.UpdateChecker
 import java.io.File
@@ -65,8 +65,11 @@ import kotlinx.coroutines.withContext
 fun MyScreen(openAuth: Boolean = false, onAuthOpened: () -> Unit = {}) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val tracks by AppDatabase.get(context).trackDao().observeAll().collectAsState(initial = emptyList())
-    var dialog by remember { mutableStateOf<String?>(null) }
+    val session by com.getmedia.app.account.SessionStore.current.collectAsState()
+    // 曲库按账号隔离：计数与占用都只算"这个账号的"，换账号要重新订阅。
+    val account = session?.loginName
+    val tracks by remember(account) { AppDatabase.get(context).trackDao().observeAll(account) }
+        .collectAsState(initial = emptyList())
     var showAppearance by remember { mutableStateOf(false) }
     var page by remember { mutableStateOf<String?>(null) }
     // 提取页的"去登录"：进来就落在登录页，而不是让用户再找一次入口。
@@ -76,7 +79,6 @@ fun MyScreen(openAuth: Boolean = false, onAuthOpened: () -> Unit = {}) {
             onAuthOpened()
         }
     }
-    val session by com.getmedia.app.account.SessionStore.current.collectAsState()
     val placeholders = com.getmedia.app.placeholder.PlaceholderCatalog.items
     val background by com.getmedia.app.data.repo.BackgroundStore.state.collectAsState()
     val version = remember { context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "未知" }
@@ -157,12 +159,13 @@ fun MyScreen(openAuth: Boolean = false, onAuthOpened: () -> Unit = {}) {
 
         SectionTitle("存储")
         SectionCard {
+            // 直接一行说完，不再点开一个只有同样一句话的弹窗：
+            // 左边是"本机有多少条"，右边是"占了多少空间"。
             SettingRow(
                 Icons.Rounded.Storage,
-                "存储空间",
-                value = "${bytes / 1024 / 1024} MB",
+                "本机存储",
+                value = formatCapacity(bytes),
                 subtitle = "${tracks.size} 个条目保存在本机",
-                onClick = { dialog = "storage" },
             )
         }
 
@@ -198,13 +201,13 @@ fun MyScreen(openAuth: Boolean = false, onAuthOpened: () -> Unit = {}) {
 
         SectionTitle("关于")
         SectionCard {
-            SettingRow(Icons.Rounded.BugReport, "版本 $version", subtitle = "分享链接提取音频", showChevron = true, onClick = { dialog = "about" })
-            RowDivider()
-            // 进前台自动查有 6 小时节流，这里是唯一能让用户立刻要一次结果的地方。
+            // 版本号与「检查更新」合成一行：点这一行就是检查，右边常驻当前版本。
+            // 分成两行时，用户要点两下才能知道"我是什么版本、有没有新的"。
             SettingRow(
                 Icons.Rounded.SystemUpdate,
                 "检查更新",
                 subtitle = updateHint,
+                value = "v$version",
                 showChevron = false,
                 onClick = {
                     if (manualCheck != UpdateChecker.ManualCheck.Checking) UpdateChecker.checkNow(context)
@@ -221,13 +224,4 @@ fun MyScreen(openAuth: Boolean = false, onAuthOpened: () -> Unit = {}) {
         )
         Spacer(Modifier.height(24.dp))
     }
-    when (dialog) {
-        "storage" -> InfoDialog("存储空间", "本机已保存 ${tracks.size} 个条目，约 ${bytes / 1024 / 1024} MB。") { dialog = null }
-        "about" -> InfoDialog("GetMedia $version", "分享链接提取音频，分类、播放和管理均可在本机完成。") { dialog = null }
-    }
-}
-
-@Composable
-private fun InfoDialog(title: String, text: String, close: () -> Unit) {
-    AlertDialog(onDismissRequest = close, title = { Text(title) }, text = { Text(text) }, confirmButton = { AreaButton(onClick = close) { Text("关闭") } })
 }

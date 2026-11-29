@@ -4,13 +4,21 @@ import java.nio.ByteBuffer
 import java.security.MessageDigest
 
 /**
- * 本地行 id 的唯一算法：`-(sha256("platform:key") 的低 63 位)`，必须为负数。
+ * 本地行 id 的唯一算法：`-(sha256("<账号>|<platform>:<key>") 的低 63 位)`，必须为负数。
  *
  * 手机直提取与服务器提取共用它，所以同一作品不论从哪条路进来都落**同一行**，
  * 重复提取是幂等的（[TrackDao.upsertLocal] 会保留收藏、分类、重命名与入库时间）。
  *
  * 从 [com.getmedia.app.data.localextract.DirectExtractor] 抽出来单独放，
  * 是为了让 full 版的服务器提取能复算同一个 id，而不必复制一遍哈希逻辑。
+ *
+ * **账号进哈希**（0.1.49）：两个账号都收藏了同一个抖音作品时，如果 id 只由
+ * `platform:key` 决定，后一个账号的行会撞上先插进去的那行主键，`insertIgnore`
+ * 静默丢弃 → 那个条目在第二个账号里永远不出现。把账号混进哈希之后，
+ * 两个账号各有各的行，互不干扰。未登录（`account == null`）走空作用域。
+ *
+ * 代价是**老数据的 id 全都要重算**：升级后由 [AccountScopeMigration] 按新公式
+ * 改写 `tracks.id` 与 `playlist_items.trackId`，并把媒体文件挪进账号目录。
  */
 object LocalIds {
 
@@ -32,13 +40,16 @@ object LocalIds {
         return if (videoId.endsWith("-p$page")) videoId else "$videoId-p$page"
     }
 
-    fun localId(platform: String, key: String): Long {
-        val bytes = MessageDigest.getInstance("SHA-256").digest("$platform:$key".toByteArray())
+    /** 带账号作用域的 id。[account] 为 null / 空表示未登录的本机库。 */
+    fun localId(account: String?, platform: String, key: String): Long {
+        val scope = AccountScope.norm(account)
+        val seed = if (scope.isEmpty()) "$platform:$key" else "$scope|$platform:$key"
+        val bytes = MessageDigest.getInstance("SHA-256").digest(seed.toByteArray())
         val positive = ByteBuffer.wrap(bytes).long and Long.MAX_VALUE
         return -(positive.takeIf { it > 0 } ?: 1L)
     }
 
     /** 按 [key] 的规则先归一键再算 id；两条提取路径都该用这个重载。 */
-    fun localId(platform: String, videoId: String, page: Int): Long =
-        localId(platform, key(platform, videoId, page))
+    fun localId(account: String?, platform: String, videoId: String, page: Int): Long =
+        localId(account, platform, key(platform, videoId, page))
 }

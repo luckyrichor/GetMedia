@@ -9,8 +9,10 @@ import com.getmedia.app.account.SessionStore
 import com.getmedia.app.data.backup.BackupManager
 import com.getmedia.app.data.cloud.cloudSync
 import com.getmedia.app.player.PlayerHolder
+import com.getmedia.app.data.local.AccountScope
 import com.getmedia.app.data.local.AppDatabase
 import com.getmedia.app.data.local.ArchiveState
+import com.getmedia.app.data.local.LocalIds
 import com.getmedia.app.data.local.MediaKind
 import com.getmedia.app.data.local.SyncState
 import com.getmedia.app.data.local.TrackEntity
@@ -35,24 +37,31 @@ class TrackRepository(
 
     private val trackDao = db.trackDao()
 
+    /**
+     * 当前账号放音频的目录。**文件跟着账号走**（0.1.49）：`filesDir/accounts/<账号>/audio`。
+     * 换账号只换目录，删账号时按目录整体清理，不会碰到别人的文件。
+     */
     private val audioDir: File
-        get() = File(context.filesDir, "audio").apply { mkdirs() }
+        get() = AccountScope.mediaDir(context, AccountScope.current(), video = false)
 
     // ---------- 读 ----------
+    //
+    // 全部按当前账号筛。界面拿到的是"我的库"，不是"这台手机的库"。
 
-    fun filtered(q: String, platform: String?, favoritesOnly: Boolean) = trackDao.filtered(q, platform, favoritesOnly)
+    fun filtered(q: String, platform: String?, favoritesOnly: Boolean) =
+        trackDao.filtered(AccountScope.current(), q, platform, favoritesOnly)
 
-    fun observeAll(): Flow<List<TrackEntity>> = trackDao.observeAll()
-    fun search(q: String): Flow<List<TrackEntity>> = trackDao.search(q)
-    fun byPlatform(p: String): Flow<List<TrackEntity>> = trackDao.byPlatform(p)
-    fun favorites(): Flow<List<TrackEntity>> = trackDao.favorites()
+    fun observeAll(): Flow<List<TrackEntity>> = trackDao.observeAll(AccountScope.current())
+    fun search(q: String): Flow<List<TrackEntity>> = trackDao.search(AccountScope.current(), q)
+    fun byPlatform(p: String): Flow<List<TrackEntity>> = trackDao.byPlatform(AccountScope.current(), p)
+    fun favorites(): Flow<List<TrackEntity>> = trackDao.favorites(AccountScope.current())
 
     fun allWithTimeRange(q: String, startMs: Long?, endMs: Long?) =
-        trackDao.allWithTimeRange(q, startMs, endMs)
+        trackDao.allWithTimeRange(AccountScope.current(), q, startMs, endMs)
 
-    fun inCategory(categoryId: Long) = trackDao.inCategory(categoryId)
+    fun inCategory(categoryId: Long) = trackDao.inCategory(AccountScope.current(), categoryId)
 
-    suspend fun allNow(): List<TrackEntity> = trackDao.allNow()
+    suspend fun allNow(): List<TrackEntity> = trackDao.allOf(AccountScope.current())
 
     /**
      * 保存列表的手动顺序。
@@ -65,7 +74,7 @@ class TrackRepository(
         if (visibleIds.isEmpty() || visibleIds.size != newVisibleOrder.size) return
         if (visibleIds.toSet() != newVisibleOrder.toSet()) return
         val visible = visibleIds.toSet()
-        val full = trackDao.allNow().sortedWith(
+        val full = trackDao.allOf(AccountScope.current()).sortedWith(
             compareBy<TrackEntity> { it.sortIndex }
                 .thenByDescending { it.addedAtMs }
                 .thenByDescending { it.id },
@@ -218,21 +227,33 @@ class TrackRepository(
 
     // ---------- 提取 ----------
 
-    /** 分享文本由手机直接提取，保存到本地库；不经过任何服务器。 */
-    suspend fun extract(text: String, kind: MediaKind = MediaKind.AUDIO, onDiagnostic: (String) -> Unit = {}): Result<TrackEntity> = runCatching {
+    /**
+     * 分享文本由手机直接提取，保存到本地库；不经过任何服务器。
+     *
+     * [titleOverride] 是提取页那个「文件命名」框：给了就用它当标题（同时写进
+     * `localTitleOverride`，这样以后同步回来的服务器标题不会盖掉用户自己起的名字）。
+     */
+    suspend fun extract(
+        text: String,
+        kind: MediaKind = MediaKind.AUDIO,
+        titleOverride: String? = null,
+        onDiagnostic: (String) -> Unit = {},
+    ): Result<TrackEntity> = runCatching {
         withContext(Dispatchers.IO) {
+            val account = AccountScope.current()
             val extractor = DirectExtractor(context) { line ->
                 withContext(Dispatchers.Main) { onDiagnostic(line) }
             }
             val entity = if (cloudSync.supportsManagedRestores) {
                 val staged = File.createTempFile("extract-", ".part", context.cacheDir)
                 try {
-                    adoptStaged(extractor.extractTo(text, kind, staged, verifyIdentity = false), staged)
+                    val extracted = extractor.extractTo(text, kind, staged, verifyIdentity = false)
+                    adoptStaged(extracted.named(account, titleOverride), staged)
                 } finally {
                     staged.delete()
                 }
             } else fileMutex.withLock {
-                val extracted = extractor.extract(text, kind)
+                val extracted = extractor.extract(text, kind).named(account, titleOverride)
                 trackDao.upsertLocal(extracted)
                 BackupManager.noteWrite()
                 extracted
@@ -240,6 +261,21 @@ class TrackRepository(
             withContext(Dispatchers.Main) { onDiagnostic("已加入本地媒体库") }
             entity
         }
+    }
+
+    /**
+     * 提取结果补上账号与用户起的名字。
+     *
+     * `localTitleOverride` 一起写：只改 `title` 的话，下一轮同步拿到服务器标题就会
+     * 把用户刚起的名字盖掉（`mergeServer` 的"本机改名优先"认的是 override）。
+     */
+    private fun TrackEntity.named(account: String?, rename: String?): TrackEntity {
+        val name = rename?.trim()?.takeIf { it.isNotEmpty() }
+        return copy(
+            accountKey = accountKey ?: account,
+            title = name ?: title,
+            localTitleOverride = name ?: localTitleOverride,
+        )
     }
 
     // ---------- 下载 ----------
@@ -256,8 +292,9 @@ class TrackRepository(
     suspend fun adoptStaged(entity: TrackEntity, staged: File): TrackEntity = withContext(Dispatchers.IO) {
         require(staged.isFile && staged.length() > 0) { "下载结果为空" }
         fileMutex.withLock {
+            val account = entity.accountKey ?: AccountScope.current()
             val video = MediaKind.of(entity.mediaType) == MediaKind.VIDEO
-            val dir = File(context.filesDir, if (video) "video" else "audio").apply { mkdirs() }
+            val dir = AccountScope.mediaDir(context, account, video)
             val dest = File(dir, if (video) "${entity.id}.mp4" else "${entity.id}.audio")
             val (saved, previousPath) = db.withTransaction {
                 val existing = trackDao.byId(entity.id)
@@ -280,6 +317,8 @@ class TrackRepository(
                     title = existing?.localTitleOverride ?: entity.title,
                     addedAtMs = existing?.addedAtMs?.takeIf { it > 0 } ?: now,
                     sortIndex = existing?.sortIndex ?: entity.sortIndex,
+                    // 归属：已有行不动，新行落到当前账号
+                    accountKey = existing?.accountKey ?: account,
                     updatedAtMs = now,
                 )
                 trackDao.upsertAll(listOf(record))
@@ -344,7 +383,7 @@ class TrackRepository(
                     }
                     check(existing.syncState == original.syncState) { "原条目已变化，请重新打开" }
                     val video = MediaKind.of(existing.mediaType) == MediaKind.VIDEO
-                    val dir = File(context.filesDir, if (video) "video" else "audio").apply { mkdirs() }
+                    val dir = AccountScope.mediaDir(context, existing.accountKey, video)
                     val file = File.createTempFile("refill-${existing.id}-", if (video) ".mp4" else ".audio", dir)
                     dest = file
                     staged.copyTo(file, overwrite = true)
@@ -458,11 +497,15 @@ class TrackRepository(
      *
      * 场景：重装/换机后把之前导出的媒体搬回来，或把手里的本地文件加进库。
      * 每个文件按内容判断是音频还是视频（有没有视频轨），分别落库到 audio/video 目录、
-     * 标对应的 mediaType。id 由「类型 + 文件内容 sha256」派生（负数），
+     * 标对应的 mediaType。id 由「账号 + 类型 + 文件内容 sha256」派生（负数），
      * 同一个文件重复导入不会产生副本，且同一内容当音频/视频导入互不冲突。
+     *
+     * **账号也进 id**（0.1.49）：两个账号导入同一个文件时不能撞同一行，否则后导入的
+     * 那个账号会看到"已在库中"却什么也没有。
      */
     suspend fun importAudio(uris: List<Uri>, onProgress: (String) -> Unit = {}): Result<Int> = runCatching {
         withContext(Dispatchers.IO) {
+            val account = AccountScope.current()
             var added = 0
             uris.forEachIndexed { index, uri ->
                 val name = displayName(uri)?.takeIf { it.isNotBlank() } ?: "未命名媒体"
@@ -476,8 +519,8 @@ class TrackRepository(
                     if (staged.length() <= 0L) error("文件为空：$title")
                     val video = hasVideoTrack(staged)
                     val hash = sha256(staged)
-                    val id = importId(hash, video)
-                    val dir = File(context.filesDir, if (video) "video" else "audio").apply { mkdirs() }
+                    val id = importId(account, hash, video)
+                    val dir = AccountScope.mediaDir(context, account, video)
                     val dest = File(dir, if (video) "$id.mp4" else "$id.audio")
                     if (dest.exists() && dest.length() == staged.length()) {
                         onProgress("已在库中：$title")
@@ -506,6 +549,7 @@ class TrackRepository(
                             mediaType = (if (video) MediaKind.VIDEO else MediaKind.AUDIO).name,
                             // 本机导入没有可重新拉取的来源，必须备份到服务器归档（登录后自动开始）
                             archiveState = ArchiveState.PENDING.name,
+                            accountKey = account,
                         ))
                     }
                     added++
@@ -554,9 +598,11 @@ class TrackRepository(
         return digest.digest().joinToString("") { "%02x".format(it) }
     }
 
-    private fun importId(hash: String, video: Boolean): Long {
+    private fun importId(account: String?, hash: String, video: Boolean): Long {
         val kind = if (video) "video" else "audio"
-        val bytes = MessageDigest.getInstance("SHA-256").digest("import:$kind:$hash".toByteArray())
+        val scope = AccountScope.norm(account)
+        val seed = if (scope.isEmpty()) "import:$kind:$hash" else "import:$scope:$kind:$hash"
+        val bytes = MessageDigest.getInstance("SHA-256").digest(seed.toByteArray())
         val positive = java.nio.ByteBuffer.wrap(bytes).long and Long.MAX_VALUE
         return -(positive.takeIf { it > 0 } ?: 1L)
     }

@@ -61,7 +61,8 @@ class LibraryUploaderTest {
         localPath: String? = null,
         state: String = SyncState.LOCAL_ONLY.name,
         serverId: Long? = null,
-        accountKey: String? = null,
+        // 0.1.49 起曲库按账号筛：本机新增的行也带登录名（升级时由迁移认领）
+        accountKey: String? = account,
         videoId: String = "BVupload${nextId}",
         sourceUrl: String = "https://www.bilibili.com/video/$videoId?p=1",
         localTitleOverride: String? = null,

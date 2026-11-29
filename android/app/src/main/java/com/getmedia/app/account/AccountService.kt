@@ -33,6 +33,9 @@ object AccountService {
             tier = r.account.tier, tierExpiresAt = r.account.tierExpiresAt,
             consentedPrivacyVersion = consent.privacyPolicy.version,
         ))
+        // 注册完就是登录态，同样要先认领本机行
+        runCatching { com.getmedia.app.data.local.AccountScopeMigration.run(appContext) }
+        switchPlayerAccount()
     }
 
     suspend fun login(loginName: String, password: String, evictDeviceId: String? = null) {
@@ -44,13 +47,25 @@ object AccountService {
             // 同意已过期时"已同意版本"不可信，一律记 null（闸门按不许同步处理）
             consentedPrivacyVersion = if (r.consentRequired) null else r.privacyVersion,
         ))
-        // 登录即触发一轮曲库同步（free 风味是空实现；闸门在实现里判）
+        // 登录后先把"还没归属"的本机行划给这个账号（老数据升级、未登录时导入的条目），
+        // 再触发一轮曲库同步——顺序不能反，否则同步会看不见那些行。
+        runCatching { com.getmedia.app.data.local.AccountScopeMigration.run(appContext) }
         com.getmedia.app.data.cloud.cloudSync.onAccountChanged(appContext)
+        // 播放队列属于上一个账号：迁移完（行 id 已重算）再重建，顺序反了会拿到旧 id。
+        switchPlayerAccount()
+    }
+
+    /** 会话变了（登录/退出/注销/失效）：内存里的队列是上一个账号的，整条丢掉再按新账号重建。 */
+    private suspend fun switchPlayerAccount() {
+        runCatching { com.getmedia.app.player.PlayerHolder.onAccountChanged(appContext) }
     }
 
     /** 找回：成功后所有设备登出，需要用新密码重新登录；返回新的恢复码（只显示一次）。 */
     suspend fun recover(loginName: String, recoveryCode: String, newPassword: String): String =
-        api.recover(loginName, AccountRules.cleanRecoveryCode(recoveryCode), newPassword).also { SessionStore.clear() }
+        api.recover(loginName, AccountRules.cleanRecoveryCode(recoveryCode), newPassword).also {
+            SessionStore.clear()
+            switchPlayerAccount()
+        }
 
     suspend fun consent(consent: LegalBundle) {
         val sessionToken = SessionStore.token()
@@ -93,7 +108,10 @@ object AccountService {
                 )
             }
         } catch (e: ApiException) {
-            if (e.status == 401) SessionStore.clear()
+            if (e.status == 401) {
+                SessionStore.clear()
+                switchPlayerAccount()
+            }
         } catch (_: java.io.IOException) {
         }
     }
@@ -110,11 +128,25 @@ object AccountService {
         SessionStore.clear()
         // 退出后不该再有同步请求；通知一次让实现把待确认的询问收回去
         runCatching { com.getmedia.app.data.cloud.cloudSync.onAccountChanged(appContext) }
+        switchPlayerAccount()
     }
+
+    /**
+     * 注销账号：成功后立刻清会话（服务端已经把该账号的所有设备踢下线）。
+     * 返回物理删除时间（秒）。
+     */
+    suspend fun deleteAccount(password: String): Long =
+        api.deleteAccount(password).also {
+            SessionStore.clear()
+            switchPlayerAccount()
+        }
 
     /** 调用需要登录的接口时统一处理会话失效。 */
     suspend fun <T> authed(block: suspend () -> T): T = try { block() } catch (e: ApiException) {
-        if (e.status == 401 && e.code == "unauthenticated") SessionStore.clear()
+        if (e.status == 401 && e.code == "unauthenticated") {
+            SessionStore.clear()
+            switchPlayerAccount()
+        }
         throw e
     }
 }

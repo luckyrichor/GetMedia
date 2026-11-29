@@ -143,7 +143,7 @@ class MetadataSnapshotTest {
     fun multiPartSurvivesTheRoundTripWithTheSameId() {
         // 上传 → 恢复 的往返：id 必须算回原值，否则恢复一次就多一条重复
         val original = track(
-            id = LocalIds.localId("bilibili", "BV1", 2),
+            id = LocalIds.localId(null, "bilibili", "BV1", 2),
             videoId = "BV1-p2",
             sourceUrl = "https://www.bilibili.com/video/BV1?p=2",
         )
@@ -151,7 +151,7 @@ class MetadataSnapshotTest {
 
         assertEquals("BV1", parsed.videoId)
         assertEquals(2, parsed.page)
-        assertEquals(original.id, LocalIds.localId(parsed.platform, parsed.videoId, parsed.page))
+        assertEquals(original.id, LocalIds.localId(null, parsed.platform, parsed.videoId, parsed.page))
     }
 
     @Test

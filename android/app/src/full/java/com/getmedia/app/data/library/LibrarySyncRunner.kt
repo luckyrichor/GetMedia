@@ -238,7 +238,7 @@ object LibrarySyncRunner {
                         ?: throw IllegalStateException("恢复条目已变化，请重新核对")
                     check(token() != null) { "账号或同步权限已变化" }
                     val repo = TrackRepository(app)
-                    val extractor = DirectExtractor(app)
+                    val extractor = DirectExtractor(app, account)
                     RestoredRedownload(app.cacheDir, { url, kind, file -> extractor.extractTo(url, kind, file) }) { row, file, bytes, hash, format ->
                         check(prefs.requireManualUpload(account, row.id)) { "无法保存此项的手动上传设置" }
                         repo.fillRestoredFile(row, file, bytes, hash, format, account) { token() != null }
@@ -279,7 +279,7 @@ object LibrarySyncRunner {
                 val db = AppDatabase.get(app)
                 db.withTransaction {
                     val dao = db.libraryAuxDao()
-                    val rows = db.trackDao().allNow()
+                    val rows = db.trackDao().allOf(ask.account)
                     dao.marks(ask.account).forEach { mark ->
                         val row = rows.firstOrNull { it.serverId == mark.remoteId && it.accountKey == ask.account }
                         if (row != null) {
@@ -561,9 +561,8 @@ object LibrarySyncRunner {
         db: AppDatabase, prefs: LibrarySyncPrefs, account: String,
     ) {
         if (prefs.archiveRetryVersion(account) >= BuildConfig.VERSION_CODE) return
-        val waiting = db.trackDao().allNow().filter {
-            it.accountKey == account &&
-                it.platform.equals("local", ignoreCase = true) &&
+        val waiting = db.trackDao().allVisible(account).filter {
+            it.platform.equals("local", ignoreCase = true) &&
                 it.serverId != null && it.serverId > 0 &&
                 ArchiveState.of(it.archiveState).let { s ->
                     s == ArchiveState.UNABLE || s == ArchiveState.PENDING
@@ -603,9 +602,8 @@ object LibrarySyncRunner {
      * 一种解释——按服务器已确认的那个名字对齐，并把 override 清掉。幂等，没有命中就不开事务。
      */
     internal suspend fun alignTitles(db: AppDatabase, account: String) {
-        val drifted = db.trackDao().allNow().filter {
-            it.accountKey == account &&
-                it.pendingTitle == null &&
+        val drifted = db.trackDao().allVisible(account).filter {
+            it.pendingTitle == null &&
                 it.localTitleOverride != null &&
                 it.confirmedTitle != null && it.confirmedTitle != it.title
         }

@@ -52,11 +52,14 @@ class ServerExtractClient(
      *
      * @param accountKey 登录名，写进 `tracks.accountKey`，P0-2 按账号隔离同步用；
      *                   拿不到就留 null。
+     * @param titleOverride 提取页「文件命名」框里填的名字；给了就用它当标题，
+     *                   同时写进 `localTitleOverride`，免得下一轮同步被服务器标题盖掉。
      */
     suspend fun extract(
         input: String,
         kind: MediaKind,
         accountKey: String? = null,
+        titleOverride: String? = null,
         onProgress: (Progress) -> Unit = {},
     ): TrackEntity {
         // 配额不足 / storage 被关闭时改用 metadata 重来一次（不落盘、不能续传），设计 §3
@@ -79,7 +82,7 @@ class ServerExtractClient(
             api, track.id, part, track.bytes,
             onProgress = { got, total -> onProgress(Progress(Stage.DOWNLOADING, got, total)) },
         )
-        val entity = entityOf(track, kind, downloaded.sha256, accountKey)
+        val entity = entityOf(track, kind, downloaded.sha256, accountKey, titleOverride)
         val saved = adopt(entity, downloaded.file)
         onProgress(Progress(Stage.SAVED, saved.audioBytes ?: 0, saved.audioBytes))
         return saved
@@ -248,14 +251,17 @@ class ServerExtractClient(
         kind: MediaKind,
         sha256: String,
         accountKey: String?,
+        titleOverride: String? = null,
     ): TrackEntity {
         val video = kind == MediaKind.VIDEO
+        val rename = titleOverride?.trim()?.takeIf { it.isNotEmpty() }
         return TrackEntity(
             // 键里带页码：B 站多 P 共用一个 video_id，不带页码 P2 会覆盖 P1
-            id = LocalIds.localId(track.platform, track.videoId, track.page),
+            id = LocalIds.localId(accountKey, track.platform, track.videoId, track.page),
             platform = track.platform,
             videoId = track.videoId,
-            title = track.title,
+            title = rename ?: track.title,
+            localTitleOverride = rename,
             uploader = track.uploader,
             durationSec = track.durationSec,
             coverUrl = track.coverUrl,

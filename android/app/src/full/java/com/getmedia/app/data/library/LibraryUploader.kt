@@ -47,7 +47,7 @@ class LibraryUploader(
 
     /** 该账号下"只在这台手机上"的条目；顺序按入库时间，先传老的（可预期、便于排查）。 */
     suspend fun candidates(): List<TrackEntity> =
-        db.trackDao().allNow()
+        db.trackDao().allVisible(account)
             .filter { eligible(it) }
             .sortedBy { it.addedAtMs }
 

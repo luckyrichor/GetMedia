@@ -39,6 +39,8 @@ class ServerExtractViewModelTest {
     /** [failAt] 是第几次调用（0 基）抛业务异常；其余返回成功。重试用例会把它清空。 */
     private class FakeExtractor(var failAt: Set<Int> = emptySet()) : ServerExtractor {
         val calls = mutableListOf<String>()
+        /** 每次调用带进来的「文件命名」，用来验证批量加序号。 */
+        val names = mutableListOf<String?>()
         private var concurrent = 0
         var maxConcurrent = 0
             private set
@@ -46,8 +48,10 @@ class ServerExtractViewModelTest {
         override suspend fun extract(
             input: String,
             kind: MediaKind,
+            titleOverride: String?,
             onProgress: (ServerExtractClient.Progress) -> Unit,
         ): TrackEntity {
+            names += titleOverride
             val index = calls.size
             calls += input
             concurrent++
@@ -81,6 +85,41 @@ class ServerExtractViewModelTest {
         assertFalse("跑完必须解除忙碌", vm.busy)
         assertEquals("四段进度停在已入库", ServerExtractClient.Stage.SAVED, vm.progress.value?.stage)
         assertTrue("摘要要说清结果", vm.summary!!.contains("全部完成"))
+    }
+
+    @Test fun renameIsPassedWithAnIndexAndClearedAfterwards() = runTest(dispatcher.scheduler) {
+        val extractor = FakeExtractor()
+        val vm = ServerExtractViewModel(extractor)
+        vm.input = threeLinks
+        vm.rename("我的收藏")
+
+        vm.submit()
+        advanceUntilIdle()
+
+        assertEquals(
+            "批量时名字要带序号，不然三条会全叫同一个名字",
+            listOf("我的收藏 1", "我的收藏 2", "我的收藏 3"),
+            extractor.names,
+        )
+        assertEquals("文件都落地了，名字要清空", "", vm.name)
+    }
+
+    @Test fun emptyRenameKeepsTheServerTitle() = runTest(dispatcher.scheduler) {
+        val extractor = FakeExtractor()
+        val vm = ServerExtractViewModel(extractor)
+        vm.input = threeLinks
+
+        vm.submit()
+        advanceUntilIdle()
+
+        assertEquals("没填名字就传 null，标题仍由服务器给", listOf(null, null, null), extractor.names)
+    }
+
+    @Test fun pastingNewContentClearsTheRename() = runTest(dispatcher.scheduler) {
+        val vm = ServerExtractViewModel(FakeExtractor())
+        vm.rename("上一次的名字")
+        vm.clear()
+        assertEquals("清空要连名字一起清", "", vm.name)
     }
 
     @Test fun oneFailureDoesNotStopTheRest() = runTest(dispatcher.scheduler) {

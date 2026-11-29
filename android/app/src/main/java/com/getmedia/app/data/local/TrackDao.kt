@@ -8,20 +8,50 @@ import androidx.room.Transaction
 import androidx.room.Update
 import kotlinx.coroutines.flow.Flow
 
+/**
+ * 曲库读写。
+ *
+ * **读一律带账号**（0.1.49）：`accountKey IS :account` —— `IS` 与 `=` 的区别只在 NULL，
+ * 正好对上"未登录 = `accountKey IS NULL`"这个作用域。少写一个参数就等于把别人的库
+ * 读出来给当前用户看，所以下面所有 `Flow` 查询的第一个参数都是 [account]。
+ *
+ * 按 id 取单行（[byId]）不带账号：主键已经含账号（见 [LocalIds]），不会串库。
+ */
 @Dao
 interface TrackDao {
 
-    @Query("SELECT * FROM tracks WHERE title LIKE '%' || :q || '%' AND (:startMs IS NULL OR addedAtMs >= :startMs) AND (:endMs IS NULL OR addedAtMs <= :endMs) ORDER BY sortIndex ASC, addedAtMs DESC, id DESC")
-    fun allWithTimeRange(q: String, startMs: Long?, endMs: Long?): Flow<List<TrackEntity>>
+    @Query("SELECT * FROM tracks WHERE accountKey IS :account AND title LIKE '%' || :q || '%' AND (:startMs IS NULL OR addedAtMs >= :startMs) AND (:endMs IS NULL OR addedAtMs <= :endMs) ORDER BY sortIndex ASC, addedAtMs DESC, id DESC")
+    fun allWithTimeRange(account: String?, q: String, startMs: Long?, endMs: Long?): Flow<List<TrackEntity>>
 
-    @Query("SELECT * FROM tracks WHERE localCategoryId = :categoryId ORDER BY sortIndex ASC, addedAtMs DESC, id DESC")
-    fun inCategory(categoryId: Long): Flow<List<TrackEntity>>
+    @Query("SELECT * FROM tracks WHERE accountKey IS :account AND localCategoryId = :categoryId ORDER BY sortIndex ASC, addedAtMs DESC, id DESC")
+    fun inCategory(account: String?, categoryId: Long): Flow<List<TrackEntity>>
 
     @Query("UPDATE tracks SET sortIndex = :index WHERE id = :id")
     suspend fun setSortIndex(id: Long, index: Long)
 
+    /**
+     * 全库读取（**不分账号**）。
+     *
+     * 只给"这台手机上到底有哪些行"这类场景用：账号迁移、测试。
+     * 业务逻辑一律用 [allOf]——拿全库去做上传/推送/判重就是把别人的数据带走。
+     */
     @Query("SELECT * FROM tracks")
     suspend fun allNow(): List<TrackEntity>
+
+    /** 某个账号的全部行（严格：不含未归属的）。 */
+    @Query("SELECT * FROM tracks WHERE accountKey IS :account")
+    suspend fun allOf(account: String?): List<TrackEntity>
+
+    /**
+     * 这个账号的行 **+ 还没归属的行**。
+     *
+     * 「还没归属」= 升级上来还没被 [AccountScopeMigration] 认领的老行，以及未登录时
+     * 导入的条目。它们本来就该归当前账号，只是还没来得及写上去；判重、上传、归档
+     * 都要把它们算进来，否则迁移跑完之前会出现"同一个作品插成两条"或"上传数为 0"。
+     * **别的账号的行一个都不包含**——那是隔离的底线。
+     */
+    @Query("SELECT * FROM tracks WHERE accountKey IS :account OR accountKey IS NULL")
+    suspend fun allVisible(account: String?): List<TrackEntity>
 
     @Query("UPDATE tracks SET title = :title, localTitleOverride = :title, updatedAtMs = :now WHERE id = :id")
     suspend fun rename(id: Long, title: String, now: Long)
@@ -32,20 +62,20 @@ interface TrackDao {
     @Query("DELETE FROM tracks WHERE id = :id")
     suspend fun delete(id: Long)
 
-    @Query("SELECT * FROM tracks WHERE (:platform IS NULL OR platform = :platform) AND (:favoritesOnly = 0 OR favorite = 1) AND (title LIKE '%' || :q || '%' OR uploader LIKE '%' || :q || '%') ORDER BY addedAtMs DESC, id DESC")
-    fun filtered(q: String, platform: String?, favoritesOnly: Boolean): Flow<List<TrackEntity>>
+    @Query("SELECT * FROM tracks WHERE accountKey IS :account AND (:platform IS NULL OR platform = :platform) AND (:favoritesOnly = 0 OR favorite = 1) AND (title LIKE '%' || :q || '%' OR uploader LIKE '%' || :q || '%') ORDER BY addedAtMs DESC, id DESC")
+    fun filtered(account: String?, q: String, platform: String?, favoritesOnly: Boolean): Flow<List<TrackEntity>>
 
-    @Query("SELECT * FROM tracks ORDER BY addedAtMs DESC, id DESC")
-    fun observeAll(): Flow<List<TrackEntity>>
+    @Query("SELECT * FROM tracks WHERE accountKey IS :account ORDER BY addedAtMs DESC, id DESC")
+    fun observeAll(account: String?): Flow<List<TrackEntity>>
 
-    @Query("SELECT * FROM tracks WHERE title LIKE '%' || :q || '%' OR uploader LIKE '%' || :q || '%' ORDER BY addedAtMs DESC, id DESC")
-    fun search(q: String): Flow<List<TrackEntity>>
+    @Query("SELECT * FROM tracks WHERE accountKey IS :account AND (title LIKE '%' || :q || '%' OR uploader LIKE '%' || :q || '%') ORDER BY addedAtMs DESC, id DESC")
+    fun search(account: String?, q: String): Flow<List<TrackEntity>>
 
-    @Query("SELECT * FROM tracks WHERE platform = :platform ORDER BY addedAtMs DESC, id DESC")
-    fun byPlatform(platform: String): Flow<List<TrackEntity>>
+    @Query("SELECT * FROM tracks WHERE accountKey IS :account AND platform = :platform ORDER BY addedAtMs DESC, id DESC")
+    fun byPlatform(account: String?, platform: String): Flow<List<TrackEntity>>
 
-    @Query("SELECT * FROM tracks WHERE favorite = 1 ORDER BY addedAtMs DESC, id DESC")
-    fun favorites(): Flow<List<TrackEntity>>
+    @Query("SELECT * FROM tracks WHERE accountKey IS :account AND favorite = 1 ORDER BY addedAtMs DESC, id DESC")
+    fun favorites(account: String?): Flow<List<TrackEntity>>
 
     @Query("SELECT * FROM tracks WHERE id = :id")
     suspend fun byId(id: Long): TrackEntity?
@@ -122,6 +152,32 @@ interface TrackDao {
             localTitleOverride = existing?.localTitleOverride,
             addedAtMs = existing?.addedAtMs?.takeIf { it > 0 } ?: System.currentTimeMillis(),
             sortIndex = existing?.sortIndex ?: track.sortIndex,
+            // 归属不能因为重新提取/导入被抹掉：`REPLACE` 是整行替换，这里不显式带上
+            // 就会把已有行的账号清成 null，那一行随即从当前账号的列表里消失。
+            accountKey = existing?.accountKey ?: track.accountKey,
             updatedAtMs = System.currentTimeMillis())))
     }
+
+    // ---------- 账号作用域迁移（0.1.49）----------
+    //
+    // 老版本没有"行属于谁"这个概念，所有行的 accountKey 都是 null。升级后要按
+    // "当前登录账号"认领一次，再按新公式重算 id（账号进了哈希）。这三条只由
+    // `AccountScopeMigration` 调用，跑完一次就不会再命中。
+
+    /** 认领：把还没归属的行划给当前账号。返回认领的行数。 */
+    @Query("UPDATE tracks SET accountKey = :account WHERE accountKey IS NULL")
+    suspend fun claimUnassigned(account: String): Int
+
+    /** 改主键（id 是主键，只能 UPDATE；调用前必须确认 [newId] 没被占）。 */
+    @Query("UPDATE tracks SET id = :newId, localPath = :path WHERE id = :oldId")
+    suspend fun rewriteId(oldId: Long, newId: Long, path: String?)
+
+    /**
+     * 播放列表里的引用跟着改。
+     *
+     * `OR IGNORE`：极端情况下新 id 已经在同一个列表里（历史上重复添加过），
+     * 硬改会撞主键报错，宁可丢掉这一条引用也不让整次迁移失败。
+     */
+    @Query("UPDATE OR IGNORE playlist_items SET trackId = :newId WHERE trackId = :oldId")
+    suspend fun remapPlaylistItems(oldId: Long, newId: Long)
 }

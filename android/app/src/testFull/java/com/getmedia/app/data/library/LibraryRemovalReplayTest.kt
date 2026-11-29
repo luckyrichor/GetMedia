@@ -230,7 +230,7 @@ class LibraryRemovalReplayTest {
         val f = file()
         db.trackDao().delete(old.id)
         db.trackDao().upsertAll(listOf(
-            bound(id = LocalIds.localId("bilibili", "BV1", 1), localPath = f.absolutePath,
+            bound(id = LocalIds.localId(null, "bilibili", "BV1", 1), localPath = f.absolutePath,
                 addedAt = 3_000, state = SyncState.LOCAL_ONLY.name).copy(serverId = null, serverSeq = null),
         ))
 
@@ -254,7 +254,7 @@ class LibraryRemovalReplayTest {
         val f = file()
         db.trackDao().delete(old.id)
         db.trackDao().upsertAll(listOf(
-            bound(id = LocalIds.localId("bilibili", "BV1", 1), localPath = f.absolutePath,
+            bound(id = LocalIds.localId(null, "bilibili", "BV1", 1), localPath = f.absolutePath,
                 addedAt = 3_000, state = SyncState.LOCAL_ONLY.name).copy(serverId = null, serverSeq = null),
         ))
 

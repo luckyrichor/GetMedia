@@ -63,6 +63,13 @@ class ExtractViewModel(private val repo: TrackRepository, private val version: S
     var kind by mutableStateOf(MediaKind.AUDIO)
     var busy by mutableStateOf(false)
         private set
+
+    /**
+     * 「文件命名」框。用户填了就用它当标题（批量时加序号），**文件一落地就清空**：
+     * 名字只属于这一批，留着会让下一次提取莫名继承上一批的名字。
+     */
+    var name by mutableStateOf("")
+        private set
     var result by mutableStateOf<TrackEntity?>(null)
         private set
     var error by mutableStateOf<String?>(null)
@@ -110,9 +117,11 @@ class ExtractViewModel(private val repo: TrackRepository, private val version: S
             notification.take()
             startedAt = SystemClock.elapsedRealtime()
             DiagnosticsStore.beginLocal(version)
-            repo.extract(text, kind, ::record)
+            repo.extract(text, kind, name.trim().ifEmpty { null }, ::record)
                 .onSuccess {
                     result = it
+                    // 文件已经生成：名字的使命结束
+                    name = ""
                     notification.post("${it.title} · ${formatDuration(it.durationSec)} · 已加入${if (it.mediaType == MediaKind.VIDEO.name) "视频" else "音频"}库")
                     DiagnosticsStore.finish(true)
                 }
@@ -146,11 +155,14 @@ class ExtractViewModel(private val repo: TrackRepository, private val version: S
             record("批量提取：共 ${found.size} 个链接")
             var ok = 0
             val failures = mutableListOf<Pair<String, String?>>()
+            // 批量时名字当前缀：不给序号的话一批作品会全叫同一个名字
+            val baseName = name.trim()
             found.forEachIndexed { i, link ->
                 batchIndex = i + 1
                 batchCurrent = "第 ${i + 1}/${found.size} 条 · ${link.label} ${link.key}"
                 record("---- ${link.label} ${link.url}")
-                val outcome = runCatching { repo.extract(link.url, kind, ::record) }
+                val rename = baseName.takeIf { it.isNotEmpty() }?.let { "$it ${i + 1}" }
+                val outcome = runCatching { repo.extract(link.url, kind, rename, ::record) }
                 val entity = outcome.getOrNull()?.getOrNull()
                 if (entity != null) {
                     ok++
@@ -164,6 +176,7 @@ class ExtractViewModel(private val repo: TrackRepository, private val version: S
             }
             batchDone = failures
             batchCurrent = ""
+            if (ok > 0) name = ""
             val summary = if (failures.isEmpty()) "批量完成：$ok 条全部成功"
             else "批量完成：成功 $ok 条，失败 ${failures.size} 条"
             notification.post(summary)
@@ -183,7 +196,19 @@ class ExtractViewModel(private val repo: TrackRepository, private val version: S
     fun pasteFromClipboard(context: Context) {
         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
         val text = cm.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
-        if (text.isNotBlank() && looksLikeShareLink(text)) input = text
+        if (text.isNotBlank() && looksLikeShareLink(text)) {
+            input = text
+            // 换了新内容，上一批起的名字就不该跟着走
+            name = ""
+        }
+    }
+
+    fun rename(value: String) { name = value.take(40) }
+
+    /** 「清空」：链接与名字一起清，别留个名字挂在空输入框上。 */
+    fun clearAll() {
+        input = ""
+        name = ""
     }
 
     private fun looksLikeShareLink(text: String): Boolean =
@@ -220,6 +245,7 @@ fun ExtractScreen(prefill: String? = null, onSharedConsumed: () -> Unit = {}) {
     LaunchedEffect(prefill) {
         if (!prefill.isNullOrBlank()) {
             vm.input = prefill
+            vm.rename("")
             onSharedConsumed()
             // 分享进来的只有一条就立刻提取；多条先列清单让用户确认，避免一次触发一串下载。
             if (vm.links.size <= 1) vm.submit()
@@ -261,6 +287,7 @@ fun ExtractScreen(prefill: String? = null, onSharedConsumed: () -> Unit = {}) {
                     onUseLocal = { url ->
                         mode = ExtractMode.LOCAL
                         vm.input = url
+                        vm.rename("")
                     },
                     onGoLogin = { LoginRequest.request() },
                 )
@@ -291,13 +318,27 @@ fun ExtractScreen(prefill: String? = null, onSharedConsumed: () -> Unit = {}) {
                         unfocusedContainerColor = uiAccentContainer(),
                     ),
                 )
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     AreaButton(onClick = { vm.pasteFromClipboard(context) }, enabled = !vm.busy, tone = ActionTone.SYNC) {
                         Icon(Icons.Default.ContentPaste, null, Modifier.size(15.dp))
                         Spacer(Modifier.width(6.dp))
                         Text("粘贴剪贴板")
                     }
-                    AreaButton(onClick = { vm.input = "" }, enabled = !vm.busy && vm.input.isNotBlank()) { Text("清空") }
+                    // 「文件命名」夹在"粘贴剪贴板"和"清空"中间：填了就用它当标题。
+                    NameField(
+                        value = vm.name,
+                        onChange = vm::rename,
+                        enabled = !vm.busy,
+                        modifier = Modifier.weight(1f),
+                    )
+                    AreaButton(
+                        onClick = { vm.clearAll() },
+                        enabled = !vm.busy && (vm.input.isNotBlank() || vm.name.isNotBlank()),
+                    ) { Text("清空") }
                 }
                 // 识别结果：一条以上就展示清单，用户能确认到底抓到了哪些链接。
                 val found = vm.links

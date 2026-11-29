@@ -334,7 +334,7 @@ class LibraryPlaylistSync(
         val queuedKeys = db.libraryAuxDao().removals(account)
             .mapTo(HashSet()) { it.platform.lowercase() to it.videoKey }
         db.withTransaction {
-            val rows = db.trackDao().allNow()
+            val rows = db.trackDao().allOf(account)
             for (remote in cloud) {
                 if (remote.name.isBlank()) continue
                 val local = dao.byName(remote.name)
@@ -375,7 +375,7 @@ class LibraryPlaylistSync(
         // ③ 推本地改过的列表：整体替换，一次写要么全成要么全不成
         var pushed = 0
         if (push) {
-            val rowsById = db.trackDao().allNow().associateBy { it.id }
+            val rowsById = db.trackDao().allOf(account).associateBy { it.id }
             for (local in dao.dirtyNow()) {
                 // 首次对齐已经在 ② 里按云端内容重写过，还标着脏就是"云端没有这个列表"——
                 // 这时把本地这份传上去才对（比如刚升级、云端还是空的）。
@@ -435,14 +435,14 @@ class LibraryPlaylistSync(
         val additions = ArrayList<PlaylistItemEntity>(items.size)
         val missing = LinkedHashMap<Long, TrackEntity>()
         items.forEachIndexed { index, item ->
-            val known = localIdOf(item, rows, byId)
+            val known = localIdOf(item, rows, byId, account)
             if (known != null) {
                 additions += PlaylistItemEntity(playlistId, known, orderIndex = index)
                 return@forEachIndexed
             }
             val key = LocalIds.key(item.platform, item.videoId, item.page)
             if ((item.platform.lowercase() to key) in queuedKeys) return@forEachIndexed
-            val id = LocalIds.localId(item.platform, item.videoId, item.page)
+            val id = LocalIds.localId(account, item.platform, item.videoId, item.page)
             missing.getOrPut(id) { placeholder(id, item, account, now) }
             additions += PlaylistItemEntity(playlistId, id, orderIndex = index)
         }
@@ -474,12 +474,12 @@ class LibraryPlaylistSync(
         val items = db.playlistDao().itemsAll()
         if (items.isEmpty()) return
         val present = items.mapTo(HashSet()) { it.trackId }
-        val rows = db.trackDao().allNow().mapTo(HashSet()) { it.id }
+        val rows = db.trackDao().allOf(account).mapTo(HashSet()) { it.id }
         val filling = LinkedHashMap<Long, TrackEntity>()
         for (remote in cloud) {
             if (remote.deleted) continue
             for (item in remote.items) {
-                val id = LocalIds.localId(item.platform, item.videoId, item.page)
+                val id = LocalIds.localId(account, item.platform, item.videoId, item.page)
                 if (id !in present || id in rows) continue
                 val key = LocalIds.key(item.platform, item.videoId, item.page)
                 if ((item.platform.lowercase() to key) in queuedKeys) continue
@@ -531,8 +531,13 @@ class LibraryPlaylistSync(
     )
 
     /** 先用确定性 id 直接命中；历史上按旧规则写入的行再用键比对兜底。 */
-    private fun localIdOf(item: CloudPlaylistItem, rows: List<TrackEntity>, byId: Map<Long, TrackEntity>): Long? {
-        val direct = LocalIds.localId(item.platform, item.videoId, item.page)
+    private fun localIdOf(
+        item: CloudPlaylistItem,
+        rows: List<TrackEntity>,
+        byId: Map<Long, TrackEntity>,
+        account: String,
+    ): Long? {
+        val direct = LocalIds.localId(account, item.platform, item.videoId, item.page)
         if (byId.containsKey(direct)) return direct
         return rows.firstOrNull { row ->
             row.platform.equals(item.platform, ignoreCase = true) &&

@@ -54,6 +54,24 @@ interface PlaylistDao {
     @Query("SELECT * FROM playlist_items WHERE playlistId = :playlistId ORDER BY orderIndex")
     fun items(playlistId: Long): Flow<List<PlaylistItemEntity>>
 
+    /**
+     * 只取"当前账号看得见"的成员（0.1.49）。
+     *
+     * 播放列表本身还是全设备共用（没有账号列），而曲库行已经按账号隔离了。
+     * 不做这一步的话，换账号后别人的成员会以"条目缺失"的占位露出来，
+     * 卡片上的条数也会虚高。
+     *
+     * 用 `LEFT JOIN` 而不是 `JOIN`：曲库行**真的不存在**（历史遗留）时要保留这一条，
+     * 界面才有"条目缺失，下次同步会补回来"的占位；只有"行存在但属于别的账号"
+     * 才被 `t.id IS NULL` 以外的条件排除掉。
+     */
+    @Query(
+        "SELECT pi.* FROM playlist_items pi LEFT JOIN tracks t ON t.id = pi.trackId " +
+            "WHERE pi.playlistId = :playlistId AND (t.id IS NULL OR t.accountKey IS :account) " +
+            "ORDER BY pi.orderIndex",
+    )
+    fun itemsVisible(playlistId: Long, account: String?): Flow<List<PlaylistItemEntity>>
+
     @Query("SELECT COALESCE(MAX(orderIndex), -1) FROM playlist_items WHERE playlistId = :playlistId")
     suspend fun lastOrder(playlistId: Long): Int
 

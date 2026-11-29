@@ -119,7 +119,7 @@ internal class DownloadCenter(
             "repair-", if (kind == MediaKind.VIDEO) ".mp4" else ".audio", app.cacheDir,
         )
         try {
-            val result = DirectExtractor(app).extractTo(url, kind, staged)
+            val result = DirectExtractor(app, row.accountKey).extractTo(url, kind, staged)
             check(result.restoredKey() == expected) {
                 "这次取到的作品、分集或媒体类型与这条不符，已保留原样"
             }

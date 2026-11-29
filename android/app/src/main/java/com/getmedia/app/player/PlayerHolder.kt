@@ -552,6 +552,31 @@ object PlayerHolder {
         applyMode(context)
     }
 
+    /**
+     * 切账号（登录、退出、注销、会话失效）。
+     *
+     * 内存里的队列属于**上一个账号**：里面的行 id 现在含账号、文件路径指向那个账号的目录，
+     * 一条都不能留——否则迷你播放器还挂着别人的条目，点一下就把别人的音频放出来了。
+     * 清空之后按新账号重建：重建出来的是新账号自己的列表成员，没有就停在空队列。
+     */
+    suspend fun onAccountChanged(context: Context) {
+        appendMutex.withLock {
+            stopFollowing()
+            cancelTimer()
+            controller?.takeIf { it.isConnected }?.run {
+                stop()
+                clearMediaItems()
+            }
+            queueState.value = emptyList()
+            indexState.value = 0
+            playingState.value = false
+            waitingForTrackEndState.value = false
+            sourcePlaylistIdState.value = null
+            PlaybackMemory(context).save(null)
+        }
+        restore(context)
+    }
+
     fun savePlayback(context: Context, synchronous: Boolean = false) {
         controller?.takeIf { it.isConnected }?.let { player ->
             playbackSnapshot(player)?.let { PlaybackMemory(context).save(it, synchronous) }

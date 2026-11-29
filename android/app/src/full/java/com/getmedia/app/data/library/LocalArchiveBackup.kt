@@ -49,7 +49,7 @@ class LocalArchiveBackup(
         var reason = ""
 
         val now = nowMs()
-        val batch = dao.allNow().filter { pending(it, now) }.sortedBy { it.addedAtMs }
+        val batch = dao.allVisible(account).filter { pending(it, now) }.sortedBy { it.addedAtMs }
         for (track in batch) {
             val file = track.localPath?.let(::File)?.takeIf { it.isFile && it.length() > 0 } ?: continue
             // 进度条的起止都放在这一条上：批量备份是串行的，同一时刻只有一条在传。
@@ -115,7 +115,7 @@ class LocalArchiveBackup(
     private suspend fun markEvicted(): Int {
         var n = 0
         db.withTransaction {
-            for (row in dao.allNow()) {
+            for (row in dao.allVisible(account)) {
                 if (!row.platform.equals("local", ignoreCase = true)) continue
                 if (ArchiveState.of(row.archiveState) != ArchiveState.DONE) continue
                 if (row.serverStorage == "archive") continue

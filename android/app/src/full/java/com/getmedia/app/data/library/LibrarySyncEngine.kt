@@ -183,7 +183,11 @@ class LibrarySyncEngine(
 
             // 整表读一次建索引：同步只补缺失，靠 id 与 (platform, videoId, page) 双保险判重。
             // 双保险不是多余的——历史行可能用旧规则算过 id，键相同但 id 不同，只查 id 会插出重复。
-            val rows = db.trackDao().allNow()
+            // 判重只在本账号的行里做：别的账号的行既不该影响这一条能不能进来，
+            // 也不该被认成"已经有了"（id 已经含账号，见 `LocalIds`）。
+            // `accountKey == null` 仍然算进来：那是升级后还没被认领的老行，
+            // 漏掉它们会在迁移跑完之前给同一个作品插出第二条。
+            val rows = db.trackDao().allVisible(account)
             val knownIds = rows.mapTo(HashSet()) { it.id }
             val knownKeys = rows.mapTo(HashSet()) { keyOf(it) }
             val normalized = rows.mapNotNullTo(HashSet()) { it.restoredKey() }
@@ -269,7 +273,7 @@ class LibrarySyncEngine(
                     continue
                 }
 
-                val id = LocalIds.localId(item.platform, item.videoId, item.page)
+                val id = LocalIds.localId(account, item.platform, item.videoId, item.page)
                 val identity = item.restoredKey()
                 val existing = byServerId[item.id]?.takeIf {
                     it.accountKey == account && it.restoredKey() == identity

@@ -360,6 +360,53 @@ private fun ConsentPage(action: Action) {
 
 // ------------------------------------------------------------------ 账号与安全
 
+/**
+ * 二次确认。
+ *
+ * 退出登录、注销、让设备退出这类操作**一律先问一句**：它们都是"点了就生效、而且
+ * 影响别的设备"的动作，误触的代价是重新登录/重新配对。以前这几处是点一下直接执行，
+ * 用户反映"手滑就退了"。
+ */
+internal data class ConfirmAsk(
+    val title: String,
+    val text: String,
+    val action: String,
+    val danger: Boolean = false,
+    val run: suspend () -> Unit,
+)
+
+@Composable
+private fun ConfirmDialog(ask: ConfirmAsk, act: Action, close: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    AlertDialog(
+        onDismissRequest = { if (!act.busy) close() },
+        title = { Text(ask.title) },
+        text = {
+            Column {
+                Text(ask.text)
+                // 失败原因就地显示：不然弹窗还开着、错却在背后的页面上
+                ErrorLine(act.error)
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = !act.busy,
+                onClick = {
+                    scope.launch {
+                        if (act.run { ask.run() }) close()
+                    }
+                },
+            ) {
+                Text(
+                    if (act.busy) "处理中…" else ask.action,
+                    color = if (ask.danger) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                )
+            }
+        },
+        dismissButton = { TextButton(onClick = close, enabled = !act.busy) { Text("取消") } },
+    )
+}
+
 @Composable
 internal fun AccountPage(onLoggedOut: () -> Unit) {
     val session by SessionStore.current.collectAsState()
@@ -370,6 +417,7 @@ internal fun AccountPage(onLoggedOut: () -> Unit) {
     var devices by remember { mutableStateOf<List<DeviceInfo>>(emptyList()) }
     var me by remember { mutableStateOf<MeInfo?>(null) }
     var dialog by remember { mutableStateOf<String?>(null) }
+    var confirm by remember { mutableStateOf<ConfirmAsk?>(null) }
     var legal by remember { mutableStateOf<LegalBundle?>(null) }
     var notice by remember { mutableStateOf<String?>(null) }
 
@@ -418,13 +466,26 @@ internal fun AccountPage(onLoggedOut: () -> Unit) {
                             Text("最近使用 ${formatTime(d.lastUsedAt)} · v${d.appVersion}", style = MaterialTheme.typography.labelSmall, color = uiMuted())
                         }
                         if (!d.current) TextButton(enabled = !act.busy, onClick = {
-                            scope.launch { if (act.run { AccountService.authed { AccountService.api.revokeDevice(d.id) } }) reload() }
+                            confirm = ConfirmAsk(
+                                title = "让这台设备退出？",
+                                text = "「${d.device.ifBlank { d.channel }}」会立即失去登录状态，需要重新输入密码才能继续同步。这台手机不受影响。",
+                                action = "让它退出",
+                            ) {
+                                AccountService.authed { AccountService.api.revokeDevice(d.id) }
+                                reload()
+                            }
                         }) { Text("退出") }
                     }
                 }
                 if (devices.count { !it.current } > 0) TextButton(enabled = !act.busy, onClick = {
-                    scope.launch {
-                        if (act.run { AccountService.authed { AccountService.api.revokeOthers() } }) { notice = "已让其他设备退出登录"; reload() }
+                    confirm = ConfirmAsk(
+                        title = "让其他设备全部退出？",
+                        text = "除这台手机以外的 ${devices.count { !it.current }} 台设备会立即失去登录状态，需要重新输入密码才能继续同步。这台手机不受影响。",
+                        action = "全部退出",
+                    ) {
+                        AccountService.authed { AccountService.api.revokeOthers() }
+                        notice = "已让其他设备退出登录"
+                        reload()
                     }
                 }) { Text("让其他设备全部退出") }
             }
@@ -435,12 +496,23 @@ internal fun AccountPage(onLoggedOut: () -> Unit) {
             Column {
                 TextButton(onClick = { act.error = null; dialog = "password" }) { Text("修改密码") }
                 TextButton(onClick = { scope.launch { if (legal == null) legal = AccountService.legal(); dialog = "legal" } }) { Text("用户协议与隐私政策") }
-                TextButton(onClick = { scope.launch { AccountService.logout(); onLoggedOut() } }) { Text("退出登录") }
+                TextButton(onClick = {
+                    confirm = ConfirmAsk(
+                        title = "退出登录？",
+                        text = "退出后本机曲库会切回「未登录」的那一份，这个账号的条目暂时看不到——重新登录就能回来。" +
+                            "云端备份与服务器上的曲库不受影响。",
+                        action = "退出登录",
+                    ) {
+                        AccountService.logout()
+                        onLoggedOut()
+                    }
+                }) { Text("退出登录") }
                 TextButton(onClick = { act.error = null; dialog = "delete" }) { Text("注销账号", color = MaterialTheme.colorScheme.error) }
             }
         }
     }
 
+    confirm?.let { ask -> ConfirmDialog(ask, act) { confirm = null } }
     when (dialog) {
         "password" -> PasswordDialog(s.loginName, act, close = { dialog = null }) { notice = "密码已修改，其他设备已退出登录" }
         "delete" -> DeleteDialog(act, close = { dialog = null }) { onLoggedOut() }
@@ -491,7 +563,7 @@ private fun DeleteDialog(act: Action, close: () -> Unit, onDeleted: () -> Unit) 
         confirmButton = {
             TextButton(enabled = !act.busy && password.isNotEmpty(), onClick = {
                 scope.launch {
-                    if (act.run { AccountService.authed { AccountService.api.deleteAccount(password) } }) { SessionStore.clear(); close(); onDeleted() }
+                    if (act.run { AccountService.authed { AccountService.deleteAccount(password) } }) { close(); onDeleted() }
                 }
             }) { Text("确认注销", color = MaterialTheme.colorScheme.error) }
         },

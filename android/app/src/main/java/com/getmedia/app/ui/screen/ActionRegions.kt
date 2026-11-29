@@ -5,14 +5,20 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import com.getmedia.app.ui.components.uiCardColor
+import com.getmedia.app.ui.components.uiHairline
+import com.getmedia.app.ui.components.uiMuted
 
 internal enum class ActionTone { NORMAL, SYNC, CONFIRM, TIMER, DESTRUCTIVE }
 
@@ -69,4 +75,50 @@ internal fun Modifier.regionFrame(selected: Boolean = false): Modifier {
     return clip(shape)
         .background(if (selected) colors.primaryContainer.copy(alpha = 0.4f) else colors.surface)
         .border(1.dp, if (selected) colors.primary else colors.outline.copy(alpha = 0.7f), shape)
+}
+
+/**
+ * 提取页的「文件命名」框。
+ *
+ * 高度与 [AreaButton] 的 48dp 对齐，才能和"粘贴剪贴板 / 清空"挤在同一行。
+ * 空的时候显示占位文字「文件命名」，一点就开始输入、四个字自动消失——
+ * 这是占位符，不是预填内容，所以不需要用户先删一遍。
+ */
+@Composable
+internal fun NameField(
+    value: String,
+    onChange: (String) -> Unit,
+    enabled: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val shape = RoundedCornerShape(10.dp)
+    BasicTextField(
+        value = value,
+        onValueChange = { if (it.length <= 40) onChange(it) },
+        enabled = enabled,
+        singleLine = true,
+        textStyle = MaterialTheme.typography.bodySmall.copy(color = MaterialTheme.colorScheme.onSurface),
+        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+        modifier = modifier.height(48.dp),
+        decorationBox = { inner ->
+            Box(
+                Modifier.fillMaxSize().clip(shape)
+                    .border(1.dp, uiHairline(), shape)
+                    .background(uiCardColor())
+                    .padding(horizontal = 12.dp),
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                if (value.isEmpty()) {
+                    Text(
+                        "文件命名",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = uiMuted(),
+                        textAlign = TextAlign.Start,
+                        maxLines = 1,
+                    )
+                }
+                inner()
+            }
+        },
+    )
 }

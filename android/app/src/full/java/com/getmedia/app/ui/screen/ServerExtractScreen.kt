@@ -80,6 +80,7 @@ fun interface ServerExtractor {
     suspend fun extract(
         input: String,
         kind: MediaKind,
+        titleOverride: String?,
         onProgress: (ServerExtractClient.Progress) -> Unit,
     ): TrackEntity
 }
@@ -131,6 +132,13 @@ class ServerExtractViewModel(
     var busy by mutableStateOf(false)
         private set
 
+    /**
+     * 「文件命名」框。用户填了就当标题（批量时加序号），**文件一落地就清空**：
+     * 这个名字只属于这一批，留着会让下一次提取莫名继承上一批的名字。
+     */
+    var name by mutableStateOf("")
+        private set
+
     /** 当前这批链接；每次提交整批替换，重试只改其中一条。 */
     var tasks by mutableStateOf<List<ServerTask>>(emptyList())
         private set
@@ -172,6 +180,7 @@ class ServerExtractViewModel(
     fun clear() {
         if (busy) return
         input = ""
+        name = ""
         hint = null
         summary = null
         progress.value = null
@@ -181,8 +190,14 @@ class ServerExtractViewModel(
     fun pasteFromClipboard(context: Context) {
         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
         val text = cm.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
-        if (text.isNotBlank()) input = text
+        if (text.isNotBlank()) {
+            input = text
+            // 换了新内容，上一批起的名字就不该跟着走
+            name = ""
+        }
     }
+
+    fun rename(value: String) { name = value.take(40) }
 
     private fun start(indices: List<Int>) {
         viewModelScope.launch {
@@ -197,7 +212,7 @@ class ServerExtractViewModel(
                 setProgress(ServerExtractClient.Progress(ServerExtractClient.Stage.SUBMITTED))
                 diag.record("---- ${task.label} ${task.url}")
                 val entity = try {
-                    extractor.extract(task.url, kind) { p -> setProgress(p) }
+                    extractor.extract(task.url, kind, titleFor(i)) { p -> setProgress(p) }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Throwable) {
@@ -235,8 +250,21 @@ class ServerExtractViewModel(
             }
             notification.post(summary!!)
             diag.finish(failed == 0)
+            // 文件已经落地：名字的使命结束了，清空（失败的那几条没生成文件，也一起清，
+            // 免得用户以为名字还挂着就能"留给下一次"）。
+            if (done > 0) name = ""
             busy = false
         }
+    }
+
+    /**
+     * 这一条要用的标题。空名字返回 null（用服务器给的原标题）；
+     * 一条就是原名，多条加序号——不然一批作品会全叫同一个名字。
+     */
+    private fun titleFor(index: Int): String? {
+        val base = name.trim()
+        if (base.isEmpty()) return null
+        return if (tasks.size <= 1) base else "$base ${index + 1}"
     }
 
     private fun update(index: Int, block: (ServerTask) -> ServerTask) {
@@ -259,11 +287,12 @@ class ServerExtractViewModel(
                 repository = TrackRepository(app),
                 cacheDir = app.cacheDir,
             )
-            val extractor = ServerExtractor { input, kind, onProgress ->
+            val extractor = ServerExtractor { input, kind, titleOverride, onProgress ->
                 client.extract(
                     input = input,
                     kind = kind,
                     accountKey = SessionStore.current.value?.loginName,
+                    titleOverride = titleOverride,
                     onProgress = onProgress,
                 )
             }
@@ -324,13 +353,27 @@ fun ServerExtractPanel(
                 unfocusedContainerColor = uiAccentContainer(),
             ),
         )
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             AreaButton(onClick = { vm.pasteFromClipboard(context) }, enabled = !vm.busy, tone = ActionTone.SYNC) {
                 Icon(Icons.Default.ContentPaste, null, Modifier.size(15.dp))
                 Spacer(Modifier.width(6.dp))
                 Text("粘贴剪贴板")
             }
-            AreaButton(onClick = { vm.clear() }, enabled = !vm.busy && vm.input.isNotBlank()) { Text("清空") }
+            // 与本机提取同一个「文件命名」框：服务器提取也常要按自己的叫法存
+            NameField(
+                value = vm.name,
+                onChange = vm::rename,
+                enabled = !vm.busy,
+                modifier = Modifier.weight(1f),
+            )
+            AreaButton(
+                onClick = { vm.clear() },
+                enabled = !vm.busy && (vm.input.isNotBlank() || vm.name.isNotBlank()),
+            ) { Text("清空") }
         }
         if (found.size > 1) {
             Row(

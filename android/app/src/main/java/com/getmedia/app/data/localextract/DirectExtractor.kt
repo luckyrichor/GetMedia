@@ -6,6 +6,7 @@ import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
 import android.media.MediaMuxer
+import com.getmedia.app.data.local.AccountScope
 import com.getmedia.app.data.local.LocalIds
 import com.getmedia.app.data.local.MediaKind
 import com.getmedia.app.data.local.TrackEntity
@@ -31,6 +32,8 @@ import kotlin.random.Random
 /** Public-link extraction on the phone. No GetMedia server is involved. */
 class DirectExtractor(
     private val context: Context,
+    /** 这次提取落在哪个账号的库里。默认取当前会话，测试里可以显式指定。 */
+    private val account: String? = AccountScope.current(),
     private val report: suspend (String) -> Unit = {},
 ) {
     // 批量下载共用同一套访客凭证与连接池：每条都新建实例 = 每条都重新注册 ttwid，
@@ -48,9 +51,9 @@ class DirectExtractor(
         report("开始解析分享内容")
         val link = resolve(text)
         report("已识别平台：${if (link.platform == "douyin") "抖音" else "B 站"}")
-        val id = LocalIds.localId(link.platform, link.key)
+        val id = LocalIds.localId(account, link.platform, link.key)
         val video = kind == MediaKind.VIDEO
-        val audioDir = destination?.parentFile ?: File(context.filesDir, if (video) "video" else "audio").apply { mkdirs() }
+        val audioDir = destination?.parentFile ?: AccountScope.mediaDir(context, account, video)
         val dest = destination ?: File(audioDir, if (video) "$id.mp4" else "$id.audio")
         val media = when (link.platform) {
             "douyin" -> douyin(link, kind, verifyIdentity)
@@ -96,6 +99,7 @@ class DirectExtractor(
                 mediaType = kind.name,
                 sourceUrl = link.url,
                 audioSha256 = hash, localPath = dest.absolutePath,
+                accountKey = account,
             )
         } finally {
             work.delete()

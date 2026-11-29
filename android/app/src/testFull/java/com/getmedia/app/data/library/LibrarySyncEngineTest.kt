@@ -88,7 +88,7 @@ class LibrarySyncEngineTest {
     @Test fun playlistPlaceholderIsBoundAndTitledWhenCloudRowArrives() = runBlocking {
         // 顺序：播放列表先到（曲库里还没有这件作品）→ 拉取补了一条占位行，
         // 标题只有作品号、没有 serverId。下一轮曲库行到了，必须**绑到同一行**并换上真标题。
-        val id = LocalIds.localId("bilibili", "BV9", 1)
+        val id = LocalIds.localId(account, "bilibili", "BV9", 1)
         db.trackDao().insertIgnore(
             listOf(
                 TrackEntity(
@@ -119,7 +119,7 @@ class LibrarySyncEngineTest {
      * 永远选不中，于是这条视频一直停在「音频」分类里，标题也一直是作品号。
      */
     @Test fun videoPlaceholderIsBoundEvenThoughItsTypeIsUnknown() = runBlocking {
-        val id = LocalIds.localId("bilibili", "BV9", 1)
+        val id = LocalIds.localId(account, "bilibili", "BV9", 1)
         db.trackDao().insertIgnore(
             listOf(
                 TrackEntity(
@@ -168,7 +168,7 @@ class LibrarySyncEngineTest {
      * 用户看到的是「0 条，点不了」。全量拉完之后必须把它脱钩，重新排成可上传的条目。
      */
     @Test fun orphanRowWhoseCloudRowVanishedIsDetached() = runBlocking {
-        val id = LocalIds.localId("local", "老友记", 1)
+        val id = LocalIds.localId(account, "local", "老友记", 1)
         val file = java.io.File.createTempFile("gm-engine-", ".mp4").apply { writeBytes(ByteArray(64) { 1 }) }
         try {
             db.trackDao().insertIgnore(
@@ -204,7 +204,7 @@ class LibrarySyncEngineTest {
 
     /** 云端写了墓碑的条目证明"知道它存在过"，不能算孤儿（否则会把用户刚删的东西又传上去）。 */
     @Test fun tombstonedRowIsNotDetached() = runBlocking {
-        val id = LocalIds.localId("bilibili", "BV40", 1)
+        val id = LocalIds.localId(account, "bilibili", "BV40", 1)
         db.trackDao().insertIgnore(
             listOf(
                 TrackEntity(
@@ -228,7 +228,7 @@ class LibrarySyncEngineTest {
 
     /** 增量拉取拿不到云端 id 全集，绝不能对账（否则会把云端还有的行误判成孤儿）。 */
     @Test fun incrementalPullNeverReconciles() = runBlocking {
-        val id = LocalIds.localId("bilibili", "BV40", 1)
+        val id = LocalIds.localId(account, "bilibili", "BV40", 1)
         db.trackDao().insertIgnore(
             listOf(
                 TrackEntity(
@@ -258,7 +258,7 @@ class LibrarySyncEngineTest {
         assertEquals(listOf(0L), t.calls)
 
         val rows = rows().associateBy { it.id }
-        val p2 = rows.getValue(LocalIds.localId("bilibili", "BV1", 2))
+        val p2 = rows.getValue(LocalIds.localId(account, "bilibili", "BV1", 2))
         assertEquals(LibraryMark.CLOUD_ONLY, p2.syncState)
         assertEquals("BV1-p2", p2.videoId)
         assertEquals(1L, p2.serverId)
@@ -278,7 +278,7 @@ class LibrarySyncEngineTest {
         val (e, _) = engine(listOf(page(listOf(cloud(5, videoId = "BVxx", page = 3)), hasMore = false)))
         e.pull(account)
         val row = rows().single()
-        assertEquals(LocalIds.localId("bilibili", "BVxx", 3), row.id)
+        assertEquals(LocalIds.localId(account, "bilibili", "BVxx", 3), row.id)
         assertEquals("BVxx-p3", row.videoId)
         assertEquals(3, row.serverPage)
     }
@@ -292,9 +292,9 @@ class LibrarySyncEngineTest {
      * 却永远是"改不动的本机镜像"——改名、删除都传不出去。
      */
     @Test fun existingRowsOnlyGainBindingAndKeepLocalFields() = runBlocking {
-        val restoredId = LocalIds.localId("bilibili", "BV1", 1)
-        val localOnlyId = LocalIds.localId("bilibili", "BV2", 1)
-        val syncedId = LocalIds.localId("bilibili", "BV3", 1)
+        val restoredId = LocalIds.localId(account, "bilibili", "BV1", 1)
+        val localOnlyId = LocalIds.localId(account, "bilibili", "BV2", 1)
+        val syncedId = LocalIds.localId(account, "bilibili", "BV3", 1)
         db.trackDao().upsertAll(
             listOf(
                 TrackEntity(
@@ -367,7 +367,7 @@ class LibrarySyncEngineTest {
         state: String = SyncState.LOCAL_ONLY.name,
         serverId: Long? = null,
     ) = TrackEntity(
-        id = LocalIds.localId("local", videoId, 1), platform = "local", videoId = videoId,
+        id = LocalIds.localId(account, "local", videoId, 1), platform = "local", videoId = videoId,
         title = "望", uploader = null, durationSec = 254.0, audioBytes = 12_345,
         audioFormat = "m4a", sourceUrl = "", localPath = "/files/$videoId.m4a",
         favorite = true, localCategoryId = 3, sortIndex = 2, syncState = state, serverId = serverId,
@@ -449,7 +449,7 @@ class LibrarySyncEngineTest {
     }
 
     @Test fun tombstoneDoesNotRemoveLocalRow() = runBlocking {
-        val id = LocalIds.localId("bilibili", "BV1", 1)
+        val id = LocalIds.localId(account, "bilibili", "BV1", 1)
         db.trackDao().upsertAll(
             listOf(
                 TrackEntity(
@@ -483,7 +483,7 @@ class LibrarySyncEngineTest {
         val file = java.io.File(dir, "loc_1.mp4").apply { writeBytes(ByteArray(1024)) }
         assertTrue("先得有个真文件", file.exists())
 
-        val id = LocalIds.localId("local", "loc_1", 1)
+        val id = LocalIds.localId(account, "local", "loc_1", 1)
         db.trackDao().upsertAll(
             listOf(
                 TrackEntity(
@@ -509,7 +509,7 @@ class LibrarySyncEngineTest {
         assertTrue("临时目录要清掉", dir.delete() || !dir.exists())
     }
     @Test fun tombstoneWithoutFileOrTraceOnlyRemovesTheCloudMirror() = runBlocking {
-        val id = LocalIds.localId("bilibili", "BV1", 1)
+        val id = LocalIds.localId(account, "bilibili", "BV1", 1)
         db.trackDao().upsertAll(listOf(cloudRow(id, deletedMirror = true)))
         val (e, _) = engine(listOf(page(listOf(cloud(1, videoId = "BV1", deleted = true)), hasMore = false)))
         val result = e.pull(account)
@@ -520,7 +520,7 @@ class LibrarySyncEngineTest {
     }
 
     @Test fun newerServerVersionAdoptsCloudOrganizationButKeepsLocalFiles() = runBlocking {
-        val id = LocalIds.localId("bilibili", "BV1", 1)
+        val id = LocalIds.localId(account, "bilibili", "BV1", 1)
         db.trackDao().upsertAll(listOf(
             cloudRow(id, deletedMirror = false).copy(
                 favorite = true, localCategoryId = 3, sortIndex = 7, localPath = "/files/-1.audio",
@@ -542,7 +542,7 @@ class LibrarySyncEngineTest {
     }
 
     @Test fun dirtyOrganizationIsNotOverwrittenByPull() = runBlocking {
-        val id = LocalIds.localId("bilibili", "BV1", 1)
+        val id = LocalIds.localId(account, "bilibili", "BV1", 1)
         db.trackDao().upsertAll(listOf(
             cloudRow(id, deletedMirror = false).copy(
                 favorite = true, localCategoryId = 3, metaDirty = true,
@@ -574,7 +574,7 @@ class LibrarySyncEngineTest {
     }
 
     @Test fun pendingDraftIsNeverOverwrittenByPull() = runBlocking {
-        val id = LocalIds.localId("bilibili", "BV1", 1)
+        val id = LocalIds.localId(account, "bilibili", "BV1", 1)
         db.trackDao().upsertAll(listOf(
             cloudRow(id, deletedMirror = false).copy(
                 title = "我的草稿", localTitleOverride = "我的草稿", confirmedTitle = "服务器旧名",
@@ -596,7 +596,7 @@ class LibrarySyncEngineTest {
     }
 
     @Test fun localRenameSurvivesPullWhenServerRowDidNotChange() = runBlocking {
-        val id = LocalIds.localId("bilibili", "BV1", 1)
+        val id = LocalIds.localId(account, "bilibili", "BV1", 1)
         db.trackDao().upsertAll(listOf(
             cloudRow(id, deletedMirror = false).copy(
                 title = "我以前改的名字", localTitleOverride = "我以前改的名字",
@@ -615,7 +615,7 @@ class LibrarySyncEngineTest {
     }
 
     @Test fun serverRenameWinsOverStaleLocalOverride() = runBlocking {
-        val id = LocalIds.localId("bilibili", "BV1", 1)
+        val id = LocalIds.localId(account, "bilibili", "BV1", 1)
         db.trackDao().upsertAll(listOf(
             cloudRow(id, deletedMirror = false).copy(
                 title = "出山", localTitleOverride = "出山", confirmedTitle = "出山", serverSeq = 1,
@@ -638,7 +638,7 @@ class LibrarySyncEngineTest {
      * 光靠"版本前进才合并"救不回来——必须让标题漂移本身也算一次"服务器动过"。
      */
     @Test fun serverRenameIsAdoptedEvenWhenSeqAlreadyCaughtUp() = runBlocking {
-        val id = LocalIds.localId("bilibili", "BV1", 1)
+        val id = LocalIds.localId(account, "bilibili", "BV1", 1)
         db.trackDao().upsertAll(listOf(
             cloudRow(id, deletedMirror = false).copy(
                 title = "出山", localTitleOverride = "出山", confirmedTitle = "出山",
@@ -654,7 +654,7 @@ class LibrarySyncEngineTest {
     }
 
     @Test fun storageIsWrittenEvenWhenSeqDidNotMove() = runBlocking {
-        val id = LocalIds.localId("bilibili", "BV1", 1)
+        val id = LocalIds.localId(account, "bilibili", "BV1", 1)
         db.trackDao().upsertAll(listOf(
             cloudRow(id, deletedMirror = false).copy(serverStorage = null, serverSeq = 1),
         ))
@@ -667,7 +667,7 @@ class LibrarySyncEngineTest {
     }
 
     @Test fun boundRowWithoutStorageTriggersOneFullBackfill() = runBlocking {
-        val id = LocalIds.localId("bilibili", "BV7", 1)
+        val id = LocalIds.localId(account, "bilibili", "BV7", 1)
         db.trackDao().upsertAll(listOf(
             cloudRow(id, deletedMirror = false).copy(
                 videoId = "BV7", serverId = 7, serverSeq = 7, serverStorage = null,
@@ -704,7 +704,7 @@ class LibrarySyncEngineTest {
      * 因为"版本没前进、标题也没漂移"而跳过——只能就地改。
      */
     @Test fun staleLocalRenameIsAlignedToConfirmedTitle() = runBlocking {
-        val id = LocalIds.localId("douyin", "7664543280277590195", 1)
+        val id = LocalIds.localId(account, "douyin", "7664543280277590195", 1)
         val stale = cloudRow(id, deletedMirror = false).copy(
             title = "出山", localTitleOverride = "出山", confirmedTitle = "出山3",
             serverSeq = 9, serverStorage = "metadata",
@@ -721,7 +721,7 @@ class LibrarySyncEngineTest {
     }
 
     @Test fun pendingDraftIsNeverAligned() = runBlocking {
-        val id = LocalIds.localId("douyin", "1", 1)
+        val id = LocalIds.localId(account, "douyin", "1", 1)
         db.trackDao().upsertAll(listOf(
             cloudRow(id, deletedMirror = false).copy(
                 title = "我的草稿", localTitleOverride = "我的草稿", confirmedTitle = "服务器旧名",
@@ -818,11 +818,13 @@ class LibrarySyncEngineTest {
     }
 
     @Test fun anotherAccountsRowsAreNotAdopted() = runBlocking {
-        val id = LocalIds.localId("bilibili", "BV1", 1)
+        // 0.1.49 起 id 含账号：同一个作品在两个账号里是**两行**。
+        // 前一个账号那一行不能被认领、也不能被改写，当前账号要拿到自己的一行。
+        val otherId = LocalIds.localId("someone-else", "bilibili", "BV1", 1)
         db.trackDao().upsertAll(
             listOf(
                 TrackEntity(
-                    id = id, platform = "bilibili", videoId = "BV1", title = "前一个账号的",
+                    id = otherId, platform = "bilibili", videoId = "BV1", title = "前一个账号的",
                     uploader = null, durationSec = 10.0, audioBytes = 100, audioFormat = "m4a",
                     sourceUrl = "https://b/1", localPath = "/files/-1.audio",
                     syncState = SyncState.SYNCED.name, serverId = 1, serverSeq = 1, accountKey = "someone-else",
@@ -832,9 +834,15 @@ class LibrarySyncEngineTest {
         val (e, _) = engine(listOf(page(listOf(cloud(1, videoId = "BV1")), hasMore = false)))
         val result = e.pull(account)
 
-        assertEquals(0, result.added)
-        assertEquals(1, result.skipped)
-        assertEquals("不许把别人的行认成自己的", "someone-else", rows().single().accountKey)
+        assertEquals("当前账号要新建自己的一行", 1, result.added)
+        assertEquals(0, result.skipped)
+        val all = rows()
+        assertEquals(2, all.size)
+        val other = all.single { it.accountKey == "someone-else" }
+        assertEquals("别人的行一个字段都不许动", otherId, other.id)
+        assertEquals("前一个账号的", other.title)
+        assertEquals("当前账号自己一行", LocalIds.localId(account, "bilibili", "BV1", 1),
+            all.single { it.accountKey == account }.id)
     }
 
     @Test fun emptyLibraryPullsUntilHasMoreIsFalse() = runBlocking {

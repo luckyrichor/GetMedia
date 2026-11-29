@@ -557,9 +557,16 @@ fun LibraryScreenV2(openCategories: Boolean = false, onGoExtract: () -> Unit = {
     val videoDisplayEnabled by com.getmedia.app.data.repo.VideoDisplayPrefs.showVideo.collectAsState()
     val timer = timerStatus()
     LaunchedEffect(Unit) { playlistRepo.ensureDefault() }
-    val allTracks by db.trackDao().allWithTimeRange(query, startMs, endMs).collectAsState(initial = emptyList())
-    val libraryTracks by db.trackDao().observeAll().collectAsState(initial = emptyList())
-    val categoryTracks by db.trackDao().inCategory(categoryId ?: -1L).collectAsState(initial = emptyList())
+    // 曲库按账号隔离（0.1.49）：换账号时这三条查询要重新订阅，否则界面还挂在旧账号的
+    // Flow 上，看起来就是"切了账号还是那一批条目"。
+    val session by com.getmedia.app.account.SessionStore.current.collectAsState()
+    val account = session?.loginName
+    val allTracks by remember(account) { db.trackDao().allWithTimeRange(account, query, startMs, endMs) }
+        .collectAsState(initial = emptyList())
+    val libraryTracks by remember(account) { db.trackDao().observeAll(account) }
+        .collectAsState(initial = emptyList())
+    val categoryTracks by remember(account) { db.trackDao().inCategory(account, categoryId ?: -1L) }
+        .collectAsState(initial = emptyList())
     // 类型筛选：音频 / 视频，二选一且始终有一个被选中（默认音频，记住上次选择）。
     // 只改显示，不改库里顺序；手动排序仍只重排可见槽位。
     var kind by remember { mutableStateOf(LibraryPrefs.kind(context)) }

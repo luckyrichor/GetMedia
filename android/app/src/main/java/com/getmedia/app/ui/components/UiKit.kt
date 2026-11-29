@@ -151,7 +151,12 @@ fun SectionTitle(text: String, modifier: Modifier = Modifier) {
     )
 }
 
-/** 设置项行：左图标 + 标题/副标题 + 右侧说明与箭头。 */
+/**
+ * 设置项行：左图标 + 标题/副标题 + 右侧说明与箭头。
+ *
+ * [onClick] 可以为 null：那样这一行就是**纯展示**（例如「本机存储」直接把条数与占用
+ * 摆在行上，不再点开一个内容相同的弹窗），不加点击涟漪、也不显示箭头。
+ */
 @Composable
 fun SettingRow(
     icon: ImageVector,
@@ -161,12 +166,12 @@ fun SettingRow(
     value: String? = null,
     tone: Color? = null,
     showChevron: Boolean = true,
-    onClick: () -> Unit,
+    onClick: (() -> Unit)? = null,
 ) {
     Row(
         modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
+            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
             .padding(horizontal = 14.dp, vertical = 13.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -190,7 +195,7 @@ fun SettingRow(
         if (value != null) {
             Text(value, style = MaterialTheme.typography.bodyMedium, color = uiMuted())
         }
-        if (showChevron) {
+        if (showChevron && onClick != null) {
             Spacer(Modifier.width(4.dp))
             Icon(
                 Icons.Rounded.ChevronRight,

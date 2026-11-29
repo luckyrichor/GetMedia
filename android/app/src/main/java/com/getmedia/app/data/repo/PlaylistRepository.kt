@@ -18,7 +18,14 @@ class PlaylistRepository(context: Context) {
     private val appContext = context.applicationContext
 
     fun observeAll() = dao.observeAll()
-    fun items(id: Long) = dao.items(id)
+
+    /**
+     * 列表成员，**只取当前账号看得见的**（0.1.49）。
+     *
+     * 列表本身还是全设备共用的，而曲库行已经按账号隔离：不过滤的话，换账号后
+     * 别人的成员会以"条目缺失"的占位露出来，卡片上的条数也跟着虚高。
+     */
+    fun items(id: Long) = dao.itemsVisible(id, account())
 
     /** 当前登录账号；没登录就没有跨设备身份，队列写了也没人重放。 */
     private fun account(): String? = SessionStore.current.value?.loginName
@@ -43,7 +50,11 @@ class PlaylistRepository(context: Context) {
 
     suspend fun defaultId(): Long? = dao.firstId()
 
-    suspend fun tracks(id: Long) = dao.itemsNow(id).mapNotNull { db.trackDao().byId(it.trackId) }
+    suspend fun tracks(id: Long): List<com.getmedia.app.data.local.TrackEntity> {
+        val mine = account()
+        return dao.itemsNow(id).mapNotNull { db.trackDao().byId(it.trackId) }
+            .filter { it.accountKey == mine }
+    }
 
     suspend fun replaceTracks(id: Long, trackIds: List<Long>) = db.withTransaction {
         dao.clear(id)

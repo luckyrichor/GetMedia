@@ -1,6 +1,7 @@
 package com.getmedia.app.data.backup
 
 import androidx.room.withTransaction
+import com.getmedia.app.data.local.AccountScope
 import com.getmedia.app.data.local.AppDatabase
 import com.getmedia.app.data.local.CategoryEntity
 import com.getmedia.app.data.local.LocalIds
@@ -32,9 +33,9 @@ class RestoreService(private val db: AppDatabase) {
 
     data class Preview(val newIds: Int, val verifiablePlatformIds: Int)
 
-    suspend fun preview(snapshot: ParsedSnapshot): Preview = db.withTransaction {
-        val existing = db.trackDao().allNow().mapTo(HashSet()) { it.id }
-        val new = snapshot.tracks.filter { existing.add(LocalIds.localId(it.platform, it.videoId, it.page)) }
+    suspend fun preview(snapshot: ParsedSnapshot, account: String? = AccountScope.current()): Preview = db.withTransaction {
+        val existing = db.trackDao().allOf(account).mapTo(HashSet()) { it.id }
+        val new = snapshot.tracks.filter { existing.add(LocalIds.localId(account, it.platform, it.videoId, it.page)) }
         Preview(
             newIds = new.size,
             verifiablePlatformIds = new.count {
@@ -53,7 +54,7 @@ class RestoreService(private val db: AppDatabase) {
             check(valid()) { "账号已变化，请重新打开备份" }
             val categoryMap = mergeCategories(snapshot.categories, nowMs)
             val playlistMap = mergePlaylists(snapshot.playlists)
-            val existingIds = db.trackDao().allNow().mapTo(HashSet()) { it.id }
+            val existingIds = db.trackDao().allOf(account).mapTo(HashSet()) { it.id }
             val existingItems = db.playlistDao().itemsAll().mapTo(HashSet()) { it.playlistId to it.trackId }
 
             val toInsert = ArrayList<TrackEntity>(snapshot.tracks.size)
@@ -61,7 +62,7 @@ class RestoreService(private val db: AppDatabase) {
             var skipped = 0
 
             for (t in snapshot.tracks) {
-                val id = LocalIds.localId(t.platform, t.videoId, t.page)
+                val id = LocalIds.localId(account, t.platform, t.videoId, t.page)
                 if (!existingIds.add(id)) {
                     skipped++
                     continue

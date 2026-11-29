@@ -38,8 +38,8 @@ class LibraryTitlePush(
         var pushed = 0
         var adopted = 0
         var conflicts = 0
-        val rows = db.trackDao().allNow()
-            .filter { it.accountKey == account && it.pendingTitle != null }
+        val rows = db.trackDao().allVisible(account)
+            .filter { it.pendingTitle != null }
             .sortedBy { it.pendingTitleGen ?: 0L }
         for (row in rows) {
             if (!valid()) return Summary(pushed, adopted, conflicts, LibrarySyncProblem.LOGIN_REQUIRED, "登录已失效")

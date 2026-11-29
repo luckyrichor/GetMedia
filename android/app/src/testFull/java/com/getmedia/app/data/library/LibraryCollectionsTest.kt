@@ -44,7 +44,7 @@ class LibraryCollectionsTest {
 
     private fun track(videoId: String, favorite: Boolean = false, metaDirty: Boolean = false,
                       serverId: Long = 1) = TrackEntity(
-        id = LocalIds.localId("douyin", videoId, 1),
+        id = LocalIds.localId(account, "douyin", videoId, 1),
         platform = "douyin",
         videoId = videoId,
         title = "条目 $videoId",
@@ -329,7 +329,7 @@ class LibraryCollectionsTest {
         assertEquals("成员一个都不能丢：对不上的要补占位行", 2, items.size)
         assertEquals("顺序按云端", listOf(0, 1), items.map { it.orderIndex })
 
-        val missingId = LocalIds.localId("douyin", "not-yet-synced", 1)
+        val missingId = LocalIds.localId(account, "douyin", "not-yet-synced", 1)
         assertEquals("缺的那条要指向确定性 id", missingId, items.first().trackId)
         val placeholder = db.trackDao().byId(missingId)
         assertNotNull("占位行必须落库", placeholder)
@@ -372,6 +372,6 @@ class LibraryCollectionsTest {
 
         val list = db.playlistDao().allNow().single()
         assertTrue("删过的作品不补", db.playlistDao().itemsNow(list.id).isEmpty())
-        assertNull(db.trackDao().byId(LocalIds.localId("douyin", "gone", 1)))
+        assertNull(db.trackDao().byId(LocalIds.localId(account, "douyin", "gone", 1)))
     }
 }
