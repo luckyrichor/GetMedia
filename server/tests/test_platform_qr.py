@@ -242,7 +242,7 @@ def test_poll_rejects_cookie_session(tmp_path):
     assert r.status_code == 409 and r.json()["code"] == "not_qr_session"
 
 
-@pytest.mark.parametrize("method", ["qr", "webview", "cookie"])
+@pytest.mark.parametrize("method", ["qr", "cookie"])
 def test_platforms_advertise_methods(tmp_path, method):
     env = build(tmp_path, FakeQr("waiting"))
     body = env.client.get("/account/platforms", headers=hdr(env.token)).json()

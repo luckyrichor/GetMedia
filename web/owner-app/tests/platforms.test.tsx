@@ -8,8 +8,8 @@ import {
 const PLATFORMS = {
   json: {
     platforms: [
-      { platform: 'bilibili', name: '哔哩哔哩', methods: ['qr', 'webview', 'cookie'], hint: '推荐扫码登录；也可以粘贴 SESSDATA 等登录 Cookie', oauth: 'unconfigured' },
-      { platform: 'douyin', name: '抖音', methods: ['webview', 'cookie'], hint: '需要 sessionid / ttwid 等登录 Cookie（抖音的扫码登录要签名，暂不支持）', oauth: 'unconfigured' },
+      { platform: 'bilibili', name: '哔哩哔哩', methods: ['qr', 'cookie'], hint: '推荐扫码登录；也可以粘贴 SESSDATA 等登录 Cookie', oauth: 'unconfigured' },
+      { platform: 'douyin', name: '抖音', methods: ['cookie'], hint: '需要 sessionid / ttwid 等登录 Cookie（抖音的扫码登录要签名，暂不支持）', oauth: 'unconfigured' },
     ],
     oauth_configured: false,
   },

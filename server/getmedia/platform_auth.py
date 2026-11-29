@@ -6,10 +6,13 @@
 2. 抖音开放平台 OAuth（C 方案）在未配置 ``client_key``/回调时保持禁用，回调接口返回 501。
 3. 解绑只删绑定与凭据文件，不动任何媒体数据。
 
-授权方式三种，落到同一个 ``_save()``：
+授权方式两种，落到同一个 ``_save()``：
 - ``qr``：手机 App 扫服务端给出的二维码，平台把 Cookie 交回服务端（B 站支持，抖音不支持）；
-- ``cookie``：用户自己粘贴 Cookie；
-- ``webview``：手机 App 内的网页登录（只是建会话占位，真正的登录在端上完成）。
+- ``cookie``：用户自己粘贴 Cookie。
+
+曾经的第三种 ``webview``（「手机网页登录授权」）已删除：它只是建一个会话占位，
+服务端不参与任何一步，会话永远不会自己变成 done——管理台上点完只能干等 10 分钟，
+真正能收尾的还是粘贴 Cookie，等于给用户多一个走不通的按钮。
 """
 from __future__ import annotations
 
@@ -29,9 +32,9 @@ from .platform_qr import QrError, QrLogin
 log = logging.getLogger("getmedia.platform_auth")
 
 PLATFORMS = {
-    "bilibili": {"name": "哔哩哔哩", "methods": ["qr", "webview", "cookie"],
+    "bilibili": {"name": "哔哩哔哩", "methods": ["qr", "cookie"],
                  "hint": "推荐扫码登录；也可以粘贴 SESSDATA 等登录 Cookie"},
-    "douyin": {"name": "抖音", "methods": ["webview", "cookie"],
+    "douyin": {"name": "抖音", "methods": ["cookie"],
                "hint": "需要 sessionid / ttwid 等登录 Cookie（抖音的扫码登录要签名，暂不支持）"},
 }
 SESSION_TTL = 600
@@ -103,7 +106,7 @@ class PlatformAuthService:
         return [dict(r._mapping) for r in rows]
 
     # ---------- 授权会话 ----------
-    def start(self, user_id: str, platform: str, method: str = "webview") -> dict:
+    def start(self, user_id: str, platform: str, method: str = "cookie") -> dict:
         if platform not in PLATFORMS:
             raise AuthError("unknown_platform", f"不支持的平台：{platform}")
         if method == "qr" and not self.qr.supports(platform):

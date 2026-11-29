@@ -47,7 +47,7 @@ def _rules_brain(user_id: str, message: str, context: dict) -> tuple[str, dict]:
                 f"其中存储 {stats.get('archive_bytes', 0)} 字节、缓存 {stats.get('cache_bytes', 0)} 字节。"
                 "详细配额见 /v2/maintenance/storage。"), {"engine": "rules"}
     if any(k in message for k in ("授权", "cookie", "登录")):
-        return ("平台授权在 /account/platform-auth/start 发起，支持网页登录取 Cookie 与导入 Cookie 两种方式；"
+        return ("平台授权在 /account/platform-auth/start 发起，支持扫码登录（B 站）与导入 Cookie 两种方式；"
                 "Cookie 用 AES-256-GCM 加密保存，服务端不回显明文。"), {"engine": "rules"}
     if any(k in message for k in ("失败", "报错", "error")):
         return ("提取失败请把平台、作品号、阶段与错误码回传 /v2/diagnostics/extractions，"

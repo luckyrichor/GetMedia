@@ -17,7 +17,7 @@ GOOD_BILI = "SESSDATA=abc123%2Cdef; bili_jct=xyz; DedeUserID=42"
 GOOD_DY = "sessionid=deadbeef; ttwid=tt123; passport_csrf_token=zz"
 
 
-def start(env, token, platform="bilibili", method="webview"):
+def start(env, token, platform="bilibili", method="cookie"):
     return env.client.post("/account/platform-auth/start", headers=hdr(token),
                            json={"platform": platform, "method": method})
 
@@ -42,7 +42,7 @@ def test_import_cookie_binds_and_writes_file(open_reg):
 
     b = open_reg.client.get("/account/platform-bindings", headers=hdr(token)).json()
     assert b["bindings"][0]["platform"] == "bilibili"
-    assert b["bindings"][0]["source"] == "webview"
+    assert b["bindings"][0]["source"] == "cookie"
     assert b["credentials"][0]["decryptable"] is True
 
     # 按用户隔离：写的是 <platform>.<user_id>.txt，不再覆盖全局 <platform>.txt

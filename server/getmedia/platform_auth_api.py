@@ -17,7 +17,7 @@ log = logging.getLogger("getmedia.platform_auth_api")
 class StartBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     platform: Literal["bilibili", "douyin"]
-    method: Literal["qr", "webview", "cookie"] = "webview"
+    method: Literal["qr", "cookie"] = "cookie"
 
 
 class SessionBody(BaseModel):
@@ -103,7 +103,7 @@ def register(app, guard, engine, clock, *, vault, oauth_configured: bool = False
     @app.get("/account/platform-auth/douyin/callback")
     def douyin_callback(request: Request):
         if not oauth_configured:
-            raise ApiError(501, "oauth_unconfigured", "抖音开放平台授权尚未配置，请使用网页登录或导入 Cookie")
+            raise ApiError(501, "oauth_unconfigured", "抖音开放平台授权尚未配置，请使用导入 Cookie")
         return {"detail": "回调已收到，请回到应用查看绑定状态", "state": request.query_params.get("state", "")}
 
     return service

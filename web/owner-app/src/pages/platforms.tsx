@@ -4,8 +4,9 @@
  * 服务端也只回状态与数量（密文在库里，文件是 600 的 Netscape 格式）。
  * 保险箱不可用时整页只读并说明原因——没有密钥，导进来的 Cookie 也解不开。
  *
- * 三种方式里只有「扫码」是自解释的：服务端拿到平台的登录二维码，手机扫完平台把 Cookie
- * 交回服务端，这里每 2 秒问一次状态。另两种（网页登录 / 粘贴 Cookie）都要人自己完成。
+ * 只剩两种方式：扫码（服务端拿平台的登录二维码，手机扫完平台把 Cookie 交回服务端，
+ * 这里每 3 秒问一次状态）和粘贴 Cookie（人自己完成）。原来的「手机网页登录授权」已删除——
+ * 它只是建一个会话占位，服务端不参与任何一步，点完只能干等。
  */
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { messageFor } from '@shared/errors';
@@ -17,6 +18,7 @@ import { ErrorBox, Field, fmtTime, Loading, relTime } from '../ui';
 
 interface Data {
   platforms: PlatformInfo[];
+  // 抖音开放平台 OAuth 是否配好（服务端 /platforms 的 oauth_configured），页面顶部那行提示用
   oauth: boolean;
   bindings: Binding[];
   creds: CredentialState[];
@@ -34,7 +36,8 @@ const QR_STATE_TEXT: Record<string, string> = {
 const SOURCE_TEXT: Record<string, string> = {
   qr: '扫码登录',
   cookie: '导入 Cookie',
-  webview: '网页登录',
+  // 老数据里可能还留着 source=webview 的绑定（这个方式已删），照样给个人话名字
+  webview: '网页登录（旧）',
 };
 
 export function PlatformsPage() {
@@ -63,7 +66,7 @@ export function PlatformsPage() {
 
   const vaultOff = data ? !data.cfg.credential_vault : false;
 
-  async function start(platform: string, method: 'qr' | 'webview' | 'cookie') {
+  async function start(platform: string, method: 'qr' | 'cookie') {
     setBusy(true);
     setErr('');
     setNote('');
@@ -74,9 +77,7 @@ export function PlatformsPage() {
       setNote(
         method === 'qr'
           ? '二维码已生成：用手机 B 站 App 扫一下并在手机上确认，这里会自动刷新状态。'
-          : method === 'webview'
-            ? '会话已建。请到手机 App 里打开该平台的网页登录完成授权，然后回到这里点「检查状态」。'
-            : '会话已建。把该平台的登录 Cookie 粘贴到下面再提交；提交成功后这段文本会立刻从页面清掉。',
+          : '会话已建。把该平台的登录 Cookie 粘贴到下面再提交；提交成功后这段文本会立刻从页面清掉。',
       );
     } catch (e) {
       setErr(messageFor(e));
@@ -202,7 +203,7 @@ export function PlatformsPage() {
       {data && (
         <>
           <div class="alert info small">
-            抖音开放平台 OAuth：{data.oauth ? '已配置' : '未配置（回调用不了，只能走网页登录或导入 Cookie）'}。
+            抖音开放平台 OAuth：{data.oauth ? '已配置' : '未配置（回调用不了，只能导入 Cookie）'}。
           </div>
 
           <ul class="jobs">
@@ -237,10 +238,6 @@ export function PlatformsPage() {
                         扫码登录授权
                       </button>
                     )}
-                    <button type="button" class="btn btn-ghost small" disabled={busy || vaultOff}
-                            onClick={() => void start(p.platform, 'webview')}>
-                      手机网页登录授权
-                    </button>
                     <button type="button" class="btn btn-ghost small" disabled={busy || vaultOff}
                             onClick={() => void start(p.platform, 'cookie')}>
                       粘贴 Cookie 授权
