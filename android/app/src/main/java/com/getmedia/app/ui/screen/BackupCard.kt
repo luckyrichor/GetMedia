@@ -22,6 +22,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -60,6 +61,10 @@ fun BackupSection(injected: BackupManager.UiState? = null) {
     var confirmDelete by remember { mutableStateOf(false) }
     var restoreOpen by remember { mutableStateOf(false) }
     var manageOpen by remember { mutableStateOf(false) }
+
+    // 状态行是本机记录，云端可能已经没有了（别处删掉 / 运营清理）。一进这一页就核一次，
+    // 免得写着「上次备份：4 个 · 某天」而「管理云端备份」里空空如也。
+    LaunchedEffect(Unit) { BackupManager.verifyLastBackup() }
 
     SectionTitle("数据备份")
     SectionCard {

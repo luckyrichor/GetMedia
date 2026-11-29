@@ -119,6 +119,9 @@ object BackupManager {
     /** 上一次发布状态时的账号；换账号要清掉内存里的决策，避免串到别人身上。 */
     private var publishedLogin: String? = null
 
+    /** 本进程里已经核对过的「上次备份」（`账号|id`）：同一个 id 不重复查。 */
+    private var verifiedLastBackup: String? = null
+
     fun initialize(context: Context) {
         if (this.context != null) return
         val app = context.applicationContext
@@ -170,6 +173,7 @@ object BackupManager {
         sessionOverride = null; transportOverride = null
         decisionLogin = null; decisionOutcome = Decision.Allow
         pendingCloudBackup = null; decisionSnoozed = false; publishedLogin = null
+        verifiedLastBackup = null
         _state.value = UiState()
     }
 
@@ -300,7 +304,8 @@ object BackupManager {
      * 删掉云端的一份备份。误传的空清单只能靠这个清掉——
      * 「删除云端备份」是全部删除，代价太大。
      *
-     * 删的若正是"上次备份"（`lastId`），顺手把 id 清空，设置页才不会显示云端还有东西；
+     * 删的若正是"上次备份"（`lastId`），顺手把那条记录清空（id、条数、时间），
+     * 否则卡片会继续写「上次备份：N 个」而云端已经没有这份了；
      * `lastHash` 不动：同 [deleteCloud]，用户刚删掉的东西不该在下一个窗口被自动传回来。
      */
     fun deleteOne(backupId: String, onDone: (Result<Boolean>) -> Unit) {
@@ -311,7 +316,9 @@ object BackupManager {
         scope.launch {
             val result = runCatching { api.delete(backupId) }
             result.onSuccess {
-                p.update(login) { s -> if (s.lastId == backupId) s.copy(lastId = null) else s }
+                p.update(login) { s ->
+                    if (s.lastId == backupId) s.copy(lastId = null, lastTracks = 0, lastAtMs = 0) else s
+                }
                 // 删掉的正是"等用户决定要不要恢复"的那份：弹窗与横幅不能再指着它。
                 if (pendingCloudBackup?.id == backupId) {
                     clearPendingDecision()
@@ -330,8 +337,8 @@ object BackupManager {
         scope.launch {
             val result = runCatching { api.deleteAll() }
             result.onSuccess {
-                // 只清 id，不动 last_hash：用户刚删掉的东西不该在下一个窗口被自动传回来。
-                p.update(login) { s -> s.copy(lastId = null) }
+                // 只清"上次备份"这条记录，不动 last_hash：用户刚删掉的东西不该在下一个窗口被自动传回来。
+                p.update(login) { s -> s.copy(lastId = null, lastTracks = 0, lastAtMs = 0) }
                 // 云端都删空了，"要不要恢复"这个问题也就不存在了；下次检查会自行落成"以本机为准"。
                 clearPendingDecision()
                 decisionLogin = null
@@ -383,6 +390,7 @@ object BackupManager {
 
         return try {
             val items = api.list()
+            reconcileLastBackup(login, items)
             val newest = items.filter { it.tracks > 0 }.maxByOrNull { it.createdAt }
             decisionLogin = login
             if (newest != null) {
@@ -463,8 +471,55 @@ object BackupManager {
     /** 云端有哪些备份。失败直接交给调用方显示，不弹窗、不写状态。 */
     suspend fun listCloud(): Result<List<BackupItem>> {
         val api = api ?: return Result.failure(IllegalStateException("未初始化"))
-        if (sessionNow() == null) return Result.failure(IllegalStateException("未登录"))
-        return runCatching { api.list() }
+        val login = sessionNow()?.loginName ?: return Result.failure(IllegalStateException("未登录"))
+        return runCatching { api.list() }.onSuccess { reconcileLastBackup(login, it) }
+    }
+
+    /**
+     * 一进设置页就核对「上次备份」那行字还在不在云端。
+     *
+     * 这行来自 `BackupPrefs`，云端那份可能在另一台设备 / 网页 / 运营手里被删了，本机不会
+     * 自己知道——没有新内容就不会再传一次来刷新它（0.1.52 真机：luckyrichor 名下三份被
+     * 污染的备份在服务端删掉后，卡片仍写着「上次备份：4 个 · 11月29日 14:11」）。
+     * [listCloud] 里也核对，但那要用户主动点「从云端备份恢复 / 管理云端备份」。
+     *
+     * 只在本机记着 `lastId` 时才发请求，且同一个 id 一个进程只查一次：查完要么记录被清掉、
+     * 要么说明它确实还在，重复查都没有新信息。失败不算查过，下次进页面再试。
+     */
+    fun verifyLastBackup() {
+        val api = api ?: return
+        val session = sessionNow() ?: return
+        if (session.consentRequired) return
+        val id = prefs?.read(session.loginName)?.lastId ?: return
+        val key = "${session.loginName}|$id"
+        if (key == verifiedLastBackup) return
+        // 先记下再发：界面重进时两次调用挨得很近，等请求回来才记会各发一次。
+        verifiedLastBackup = key
+        scope.launch {
+            runCatching { api.list() }
+                .onSuccess { items ->
+                    reconcileLastBackup(session.loginName, items)
+                    publish()
+                }
+                .onFailure { verifiedLastBackup = null }
+        }
+    }
+
+    /**
+     * 本机记着"上次备份"，但云端那份已经不在了（在另一台设备、网页上删了，或运营清理过）：
+     * 这条记录就过期了。不清的话卡片会一直写着「上次备份：4 个 · 某天」，
+     * 而「管理云端备份」里空空如也——用户会以为备份还在。
+     *
+     * **`lastHash` 不动**（同 [deleteOne]/[deleteCloud] 的理由）：用户删掉的东西不该在
+     * 下一个窗口被自动传回来；内容真变了指纹自然会变。
+     */
+    private fun reconcileLastBackup(login: String, items: List<BackupItem>) {
+        val p = prefs ?: return
+        p.update(login) { s ->
+            if (s.lastId != null && items.none { it.id == s.lastId }) {
+                s.copy(lastId = null, lastTracks = 0, lastAtMs = 0)
+            } else s
+        }
     }
 
     /** 只比较备份中的条目主键，不恢复、不改备份决策。 */
