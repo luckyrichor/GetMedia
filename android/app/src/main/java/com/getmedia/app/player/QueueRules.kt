@@ -49,6 +49,21 @@ internal fun splitQueueRepeats(items: List<Long>): Pair<List<Long>, List<Long>> 
 }
 
 /**
+ * 需要从队列里删掉的下标：每个 id 保留**第一次**出现的位置，其余都是重复份。
+ *
+ * 与 [splitQueueRepeats] 同一套判据，区别是这里交回下标而不是 id——启动自检要按位置
+ * 从 Media3 的 timeline 里删，光有 id 不够（同一个 id 有两个位置，得知道删哪个）。
+ * 返回升序；调用方**从后往前删**，否则删前面的项会让后面的下标整体前移。
+ */
+internal fun repeatQueueIndices(ids: List<Long>): List<Int> {
+    if (ids.size < 2) return emptyList()
+    val seen = HashSet<Long>(ids.size)
+    val repeats = ArrayList<Int>()
+    ids.forEachIndexed { index, id -> if (!seen.add(id)) repeats += index }
+    return repeats
+}
+
+/**
  * 从 [from] 往后找第一个**有文件**的条目，找不到再从头绕一圈（默认列表是循环播放）。
  *
  * 返回 null 表示整条队列都没有可播的（例如全都没下载）——调用方应暂停并如实提示，

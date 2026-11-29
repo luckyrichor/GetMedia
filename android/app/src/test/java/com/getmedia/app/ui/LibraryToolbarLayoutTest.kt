@@ -15,10 +15,14 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertWidthIsAtLeast
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -55,15 +59,22 @@ class LibraryToolbarLayoutTest {
     @get:Rule
     val rule = createAndroidComposeRule<ComponentActivity>()
 
-    private fun render(timer: String?, fontScale: Float = 1f, width: Dp = 320.dp, dark: Boolean = false) {
+    private fun render(
+        timer: String?,
+        fontScale: Float = 1f,
+        width: Dp = 320.dp,
+        dark: Boolean = false,
+        sortField: SortField = SortField.MANUAL,
+        sortAsc: Boolean = false,
+    ) {
         rule.setContent {
             MaterialTheme(colorScheme = if (dark) darkColorScheme() else lightColorScheme()) {
                 CompositionLocalProvider(LocalDensity provides Density(2f, fontScale)) {
                     Box(Modifier.width(width).background(MaterialTheme.colorScheme.surface)) {
                         LibraryToolbar(
                             timer = timer,
-                            sortField = SortField.MANUAL,
-                            sortAsc = false,
+                            sortField = sortField,
+                            sortAsc = sortAsc,
                             importing = false,
                             kind = MediaKind.AUDIO,
                             onPickKind = {},
@@ -94,6 +105,30 @@ class LibraryToolbarLayoutTest {
         rule.onNodeWithTag(LibraryToolbarTags.SORT).assertIsDisplayed()
         rule.onNodeWithTag(LibraryToolbarTags.SORT).assertWidthIsAtLeast(80.dp)
         rule.onNodeWithTag(LibraryToolbarTags.SORT).assertHeightIsAtLeast(48.dp)
+    }
+
+    // ---------- 排序按钮上写当前字段，而不是固定的「排序」两个字 ----------
+
+    /** 用户原话：「不管改哪一个显示的都是排序两个字」——按钮要写当前字段名。 */
+    @Test fun sortChipShowsTheCurrentFieldInsteadOfTheWordSort() {
+        render(timer = null, sortField = SortField.NAME, sortAsc = true)
+        rule.onNodeWithText("名称").assertIsDisplayed()
+        rule.onAllNodesWithText("排序").assertCountEquals(0)
+    }
+
+    /** 手动没有方向，按钮上不该出现上下箭头。 */
+    @Test fun manualSortHasNoDirectionArrow() {
+        render(timer = null, sortField = SortField.MANUAL)
+        rule.onNodeWithText("手动").assertIsDisplayed()
+        rule.onAllNodesWithContentDescription("正序").assertCountEquals(0)
+        rule.onAllNodesWithContentDescription("倒序").assertCountEquals(0)
+    }
+
+    /** 其余字段带方向箭头；倒序时是向下的那个。 */
+    @Test fun timeSortShowsTheDescendingArrow() {
+        render(timer = null, sortField = SortField.TIME, sortAsc = false)
+        rule.onNodeWithText("时间").assertIsDisplayed()
+        rule.onNodeWithContentDescription("倒序").assertIsDisplayed()
     }
 
     @Test

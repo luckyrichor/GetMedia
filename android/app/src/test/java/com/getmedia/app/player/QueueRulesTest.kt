@@ -108,4 +108,23 @@ class QueueRulesTest {
     @Test fun multipleRepeatsAreAllReportedInOrder() {
         assertEquals(listOf(1L, 2L, 3L) to listOf(3L, 1L), splitQueueRepeats(listOf(1, 2, 3, 3, 1)))
     }
+
+    // ---------- 启动自检：按位置删重复份 ----------
+
+    @Test fun cleanQueueHasNoIndicesToDrop() {
+        assertEquals(emptyList<Int>(), repeatQueueIndices(listOf(1, 2, 3)))
+        assertEquals(emptyList<Int>(), repeatQueueIndices(listOf(7)))
+        assertEquals(emptyList<Int>(), repeatQueueIndices(emptyList()))
+    }
+
+    /** 保留第一次出现的位置：`1 2 3 2 4` 里要删的是下标 3，不是 1。 */
+    @Test fun repeatedPositionsKeepTheFirstCopy() {
+        assertEquals(listOf(3), repeatQueueIndices(listOf(1, 2, 3, 2, 4)))
+        assertEquals(listOf(3, 4), repeatQueueIndices(listOf(1, 2, 3, 3, 1)))
+    }
+
+    /** 三份同一首：只留第一份，后两个下标都要交回（升序，调用方倒着删）。 */
+    @Test fun tripleOccurrenceDropsTheLaterTwo() {
+        assertEquals(listOf(1, 2), repeatQueueIndices(listOf(9, 9, 9)))
+    }
 }

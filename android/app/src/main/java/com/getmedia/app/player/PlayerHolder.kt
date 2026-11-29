@@ -476,7 +476,12 @@ object PlayerHolder {
 
     /** Cold start: recover cached, currently visible references, without network or autoplay. */
     suspend fun restore(context: Context) {
-        if (hasLiveQueue()) return
+        if (hasLiveQueue()) {
+            // 进程还活着、队列原样在内存里：下面的冷启动分支不会走，历史脏数据（同一个音频两份）
+            // 也不会自己消失，这里顺手清一次。
+            dedupeQueue()
+            return
+        }
         appendMutex.withLock {
             if (hasLiveQueue()) return@withLock
             val memory = PlaybackMemory(context)
@@ -511,6 +516,41 @@ object PlayerHolder {
             player.prepare()
             applyMode(context)
         }
+    }
+
+    /**
+     * 队列自检：同一个音频在队列里只该有一个位置。
+     *
+     * 0.1.55 及以前 `appendLocked` 先写库、后补内存队列，会留下"同一个 id 两份"的脏队列。
+     * 冷启动时 [restore] 会按列表 `distinctBy` 重建，所以重启一次就干净；但进程一直活着
+     * （[hasLiveQueue] 为 true）时那段内存队列原样留着，脏数据不会自己消失——表现就是
+     * 播放列表面板里序号重复、点第 5 首只看到第 3 行。这里把它清干净：保留每个 id 第一次
+     * 出现的位置，其余从 Media3 timeline 与内存队列一起删，正在播的那首按 id 找回位置、进度不变。
+     *
+     * @return 删掉的重复条目数
+     */
+    private suspend fun dedupeQueue(): Int = appendMutex.withLock {
+        val current = queueState.value
+        val drop = repeatQueueIndices(current.map { it.track.id })
+        if (drop.isEmpty()) return@withLock 0
+
+        val player = controller?.takeIf { it.isConnected }
+        val playingId = current.getOrNull(indexState.value)?.track?.id
+        val positionMs = player?.currentPosition ?: 0L
+        val wasPlaying = player?.isPlaying == true
+        // 从后往前删：删前面的项会让后面的下标整体前移。
+        drop.sortedDescending().forEach { player?.removeMediaItem(it) }
+        val dropped = drop.toHashSet()
+        val kept = current.filterIndexed { index, _ -> index !in dropped }
+        queueState.value = kept
+        val index = kept.indexOfFirst { it.track.id == playingId }.coerceAtLeast(0)
+        indexState.value = index
+        if (player != null) {
+            // 正在播的那份若正好是重复份，Media3 已经切到相邻项；按 id 找回保留的那一份。
+            player.seekTo(index, positionMs)
+            if (wasPlaying) player.play()
+        }
+        drop.size
     }
 
     /**

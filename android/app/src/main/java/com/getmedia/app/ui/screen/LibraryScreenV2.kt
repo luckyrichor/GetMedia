@@ -177,11 +177,11 @@ private fun SortChip(
                     tint = MaterialTheme.colorScheme.onSurface,
                 )
                 Spacer(Modifier.width(4.dp))
-                // 按钮上只写「排序」两个字，不带当前字段：
-                // 视频模式下这一行还要放「显示画面」，带上「：手动」会多占约 35dp，
-                // 正好把最后的按钮挤到第二行；当前字段在下拉里用勾标出，
-                // 读屏也会读出完整说法（见外层 contentDescription）。
-                Text("排序", style = MaterialTheme.typography.labelLarge)
+                // 按钮上直接写当前字段（手动 / 文件 / 时间 / 时长 / 名称），不再固定写「排序」：
+                // 固定两个字看不出当前是按什么排的，还得展开下拉才知道。字段名都是两个字，
+                // 与原来的「排序」同宽，不会把视频模式这一行挤到第二行（320dp + 字体 200% 是历史的真实故障）。
+                // 方向箭头只给有方向的字段，手动没有方向，所以不带箭头。
+                Text(field.label, style = MaterialTheme.typography.labelLarge)
                 if (field != SortField.MANUAL) {
                     Spacer(Modifier.width(2.dp))
                     Icon(
