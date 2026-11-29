@@ -15,8 +15,8 @@
 
 | 部分 | 状态 |
 |---|---|
-| Android | free / full 两个包，`0.1.55 / versionCode 56`（tag `v0.1.55`）；**本机数据按账号隔离**（见 §7 第 1 条）；登录页记住账号（密码 Keystore 加密，见 §7） |
-| 服务端 | release `20261129-2`，SQLite schema **22**（v22 = 扫码登录的 `platform_auth_sessions.qr_key`），运行中；平台授权支持 B 站扫码（`platform_qr.py`，依赖 `segno`） |
+| Android | free / full 两个包，`0.1.56 / versionCode 57`（tag `v0.1.56`）；播放列表入队顺序与播放器重连监听已修（见 §7）；**本机数据按账号隔离**（见 §7 第 1 条）；登录页记住账号（密码 Keystore 加密，见 §7） |
+| 服务端 | release `20261129-3`，SQLite schema **22**（v22 = 扫码登录的 `platform_auth_sessions.qr_key`），运行中；平台授权只剩扫码（B 站）与粘贴 Cookie，`webview` 已删除 |
 | 账号等级 | `free` / `full`（可有时效，默认 6 个月）/ `admin`（唯一 `luckyrichor`，永久） |
 | 线上协议 | 隐私说明 **v5**、用户协议 **v2**（2026-11-27 生效） |
 | 线上管理台 | `index-CmvYCVAu.js` / `style-BQGZrI0C.css`（导航顺序：概览、权限管理、邀请码、平台授权、媒体库、单个提取、批量提取、定时任务、Agent、AI 视频、反馈邮件箱、库维护；其中权限管理 / 邀请码 / 反馈邮件箱 / 库维护仅管理员可见，手输地址按「页面不存在」处理，**接口也只认管理员**；平台授权页支持 B 站扫码登录，卡片右上角不再显示平台 id。此前：单个提取页：作品名两行截断 + 点击展开、右击复制、分页 5/10/20、宽屏表头吸顶、作者列收窄；两页的「存放与输出」拆成「存放」+「格式」；媒体库页改版 + 三个列表页的 SWR 缓存（内存 + sessionStorage）+ gate 两个请求并行，`src/swr.ts` 是缓存层，见 STATUS.local 2026-11-28 条目） |

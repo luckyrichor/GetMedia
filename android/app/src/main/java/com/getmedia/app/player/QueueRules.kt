@@ -23,6 +23,32 @@ internal fun queueRemovalIndices(ids: List<Long>, deletedIds: Set<Long>): List<I
     ids.indices.filter { ids[it] in deletedIds }.reversed()
 
 /**
+ * 队列去重：同一个 id 只保留**第一次**出现的那一份，其余按"重复项"交回。
+ *
+ * 队列本来是"一个 id 只该出现一次"的（入队前都过 [newQueueTracks]），但历史上存在
+ * 两条写路会绕过它：① 0.1.5x 之前 `appendLocked` 先把新成员写进 Room、之后才补内存队列，
+ * 这中间若 `QueueBar` 的跟随（`LaunchedEffect` → `follow`）把列表对齐进内存队列，
+ * 新成员就在内存里出现两次、而列表里只有一份；② `align()` 按列表里重复的成员重建队列
+ * （列表本身带唯一主键，但它先被清空再重写时，云端那份若重复就会写进两条）。
+ * 结果就是用户在播放列表面板里看到重复的序号、点第五首却只看到第三行。
+ *
+ * 去重放在**渲染层**而不是写进队列的原因：写进队列要动 Media3 的 timeline，而 Media3 的
+ * 下标与 [com.getmedia.app.player.PlayerHolder] 的 `currentIndex` 是一一对应的，中途裁剪会让
+ * 正在播的那一首发生错位。渲染层裁剪的代价是重复项要先从队列里移除才能调序，所以界面上
+ * 直接把重复项单独列出来让用户删。
+ *
+ * @return 去重后的队列 + 被去掉的那几份（顺序保留）
+ */
+internal fun splitQueueRepeats(items: List<Long>): Pair<List<Long>, List<Long>> {
+    if (items.size == items.toSet().size) return items to emptyList()
+    val seen = HashSet<Long>(items.size)
+    val unique = ArrayList<Long>(items.size)
+    val repeats = ArrayList<Long>()
+    items.forEach { if (seen.add(it)) unique += it else repeats += it }
+    return unique to repeats
+}
+
+/**
  * 从 [from] 往后找第一个**有文件**的条目，找不到再从头绕一圈（默认列表是循环播放）。
  *
  * 返回 null 表示整条队列都没有可播的（例如全都没下载）——调用方应暂停并如实提示，

@@ -79,44 +79,73 @@ object PlayerHolder {
     @Volatile
     private var controller: MediaController? = null
 
+    /** 当前 controller 上挂着的那个监听。换 controller 时要用它摘掉，否则旧闭包一直握着旧 controller。 */
+    private var controllerListener: Player.Listener? = null
+
+    /** `get()` 的并发闸：两个协程同时发现断线会各建一个 controller，多出来的那个永远不会被 release。 */
+    private val connectMutex = Mutex()
+
     suspend fun get(context: Context): MediaController {
         controller?.let { if (it.isConnected) return it }
-        return connect(context).also { connected ->
-            controller = connected
-            connected.addListener(object : Player.Listener {
-                override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
-                    // 占位项（本机没文件）报错是预期内的：跳过它，别把它记成"播放错误"。
-                    if (skipMissing(connected, afterError = true)) return
-                    com.getmedia.app.data.repo.DiagnosticsStore.event("音频播放", "播放器错误：${error.errorCodeName}", false)
-                }
-
-                override fun onIsPlayingChanged(isPlaying: Boolean) {
-                    playingState.value = isPlaying
-                }
-
-                override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
-                    val previousIndex = indexState.value
-                    if (waitingForTrackEndState.value &&
-                        (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO ||
-                            reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT)) {
-                        waitingForTrackEndState.value = false
-                        connected.pause()
-                        if (previousIndex in queueState.value.indices) connected.seekTo(previousIndex, 0)
-                        timerScope.launch { applyMode(context) }
+        return connectMutex.withLock {
+            // 拿到锁后再看一次：等锁期间别的协程可能已经重连好了。
+            controller?.let { if (it.isConnected) return@withLock it }
+            // 旧的 controller 已经断开：**先摘监听、再 release**。监听闭包捕获的是旧 controller
+            // （`skipMissing` / `seekTo` 都通过它操作），不摘就 release，残留回调会打到已释放的 Player 上。
+            detachController()
+            connect(context).also { connected ->
+                controller = connected
+                val listener = object : Player.Listener {
+                    override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+                        // 占位项（本机没文件）报错是预期内的：跳过它，别把它记成"播放错误"。
+                        if (skipMissing(connected, afterError = true)) return
+                        com.getmedia.app.data.repo.DiagnosticsStore.event("音频播放", "播放器错误：${error.errorCodeName}", false)
                     }
-                    indexState.value = connected.currentMediaItemIndex.coerceAtLeast(0)
-                    skipMissing(connected)
-                }
 
-                override fun onPlaybackStateChanged(state: Int) {
-                    if (state == Player.STATE_ENDED && waitingForTrackEndState.value) {
-                        connected.pause()
-                        waitingForTrackEndState.value = false
-                        timerScope.launch { applyMode(context) }
+                    override fun onIsPlayingChanged(isPlaying: Boolean) {
+                        playingState.value = isPlaying
+                    }
+
+                    override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                        val previousIndex = indexState.value
+                        if (waitingForTrackEndState.value &&
+                            (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO ||
+                                reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT)) {
+                            waitingForTrackEndState.value = false
+                            connected.pause()
+                            if (previousIndex in queueState.value.indices) connected.seekTo(previousIndex, 0)
+                            timerScope.launch { applyMode(context) }
+                        }
+                        indexState.value = connected.currentMediaItemIndex.coerceAtLeast(0)
+                        skipMissing(connected)
+                    }
+
+                    override fun onPlaybackStateChanged(state: Int) {
+                        if (state == Player.STATE_ENDED && waitingForTrackEndState.value) {
+                            connected.pause()
+                            waitingForTrackEndState.value = false
+                            timerScope.launch { applyMode(context) }
+                        }
                     }
                 }
-            })
+                controllerListener = listener
+                connected.addListener(listener)
+            }
         }
+    }
+
+    /**
+     * 摘掉监听并释放当前 controller。`get()` 重连与 `release()` 都走这里。
+     *
+     * 顺序不能反：监听闭包捕获的是它自己那个 controller（`skipMissing` / `seekTo` 都通过它操作），
+     * 先 release 再摘，或者干脆不摘，旧控制器断开后残留的回调就会打到已经释放的 Player 上。
+     */
+    private fun detachController() {
+        val old = controller ?: return
+        controllerListener?.let { old.removeListener(it) }
+        controllerListener = null
+        controller = null
+        old.release()
     }
 
     private suspend fun connect(context: Context): MediaController =
@@ -271,22 +300,37 @@ object PlayerHolder {
                 if (item.playable && (item.path.isBlank() || !File(item.path).isFile)) queueItem(context, item.track) else item
             }
         if (additions.isEmpty()) return 0
-        lists.addTracks(sourceId, additions.map { it.track.id })
-        // Recheck after database suspension so rapid repeated taps cannot enqueue duplicates.
-        val finalIds = newQueueTracks(queueState.value.map { it.track }, additions.map { it.track }).map { it.id }.toSet()
-        val finalItems = additions.filter { it.track.id in finalIds }
-        if (finalItems.isEmpty()) return 0
-        val wasEmpty = queueState.value.isEmpty()
         sourcePlaylistIdState.value = sourceId
-        if (wasEmpty) {
+        // **先补内存队列、后写 Room。** 顺序反过来会开一个窗口：Room 里已经有新成员、内存队列里还没有，
+        // 这期间 `QueueBar` 的跟随（`follow` → `align`）一旦被触发，就会按列表把新成员再对齐进来一次，
+        // 于是 queue 里同一个 id 出现两份、媒体项与内存队列脱节（0.1.55 及以前的"播放列表少一条/重复"）。
+        // 内存先行之后，同一次对齐读到的队列里已经有它，`align` 判 `sameQueue` 相等、什么也不做。
+        //
+        // 写入失败要把内存改动回滚，否则界面显示已加入、列表里却没有。
+        val before = queueState.value
+        if (before.isEmpty()) {
             // Media3 1.3.1 addMediaItems after an empty timeline can retain INDEX_UNSET (-1).
             // Explicitly start the first item at zero; append preserves an existing queue's position.
-            player.setMediaItems(finalItems.map(::mediaItem), 0, 0L)
+            player.setMediaItems(additions.map(::mediaItem), 0, 0L)
             player.prepare()
             indexState.value = 0
-        } else player.addMediaItems(finalItems.map(::mediaItem))
-        queueState.value = queueState.value + finalItems
-        return finalItems.size
+        } else player.addMediaItems(additions.map(::mediaItem))
+        queueState.value = before + additions
+        try {
+            lists.addTracks(sourceId, additions.map { it.track.id })
+        } catch (failed: Throwable) {
+            runCatching {
+                if (before.isEmpty()) {
+                    player.clearMediaItems()
+                    indexState.value = 0
+                } else {
+                    repeat(additions.size) { if (player.mediaItemCount > before.size) player.removeMediaItem(player.mediaItemCount - 1) }
+                }
+            }
+            queueState.value = before
+            throw failed
+        }
+        return additions.size
     }
 
     /** Play a library selection inside the current list, keeping all its existing entries. */
@@ -515,9 +559,11 @@ object PlayerHolder {
     }
 
     private suspend fun align(context: Context, trackIds: List<Long>) = appendMutex.withLock {
+        // 列表里同一个成员出现两次（云端那份重复过）也不能让队列跟着重复：队列是"列表的播放视图"，
+        // 每个音频在里面只该有一个位置，否则播放列表面板会出现重复序号、点第 5 首只看到第 3 行。
         if (trackIds.isEmpty()) return@withLock
         val repo = TrackRepository(context)
-        val target = trackIds.mapNotNull { repo.byId(it) }
+        val target = trackIds.distinct().mapNotNull { repo.byId(it) }
         if (target.isEmpty()) return@withLock
         val current = queueState.value
         // 已有条目原样复用（尤其是正在播的那一首），顺序按列表重排。
@@ -625,7 +671,6 @@ object PlayerHolder {
     }
 
     fun release() {
-        controller?.release()
-        controller = null
+        detachController()
     }
 }

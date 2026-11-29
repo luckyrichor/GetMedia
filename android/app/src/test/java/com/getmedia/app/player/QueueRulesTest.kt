@@ -92,4 +92,20 @@ class QueueRulesTest {
         // -1 表示"还没开始播"，用来给新队列挑起点：跳过开头的占位项。
         assertEquals(2, nextPlayableIndex(listOf(false, false, true), -1))
     }
+
+    // ---------- 播放列表面板：重复条目不再冒充正常条目 ----------
+
+    @Test fun queueWithoutRepeatsIsLeftUntouched() {
+        assertEquals(listOf(1L, 2L, 3L, 4L, 5L, 6L) to emptyList<Long>(), splitQueueRepeats(listOf(1, 2, 3, 4, 5, 6)))
+        assertEquals(emptyList<Long>() to emptyList<Long>(), splitQueueRepeats(emptyList()))
+    }
+
+    /** 同一个音频进了两次：面板只该显示一份，"少一条"的错觉来自重复序号。 */
+    @Test fun repeatedIdKeepsFirstOccurrenceOnly() {
+        assertEquals(listOf(1L, 2L, 3L, 4L) to listOf(2L), splitQueueRepeats(listOf(1, 2, 3, 2, 4)))
+    }
+
+    @Test fun multipleRepeatsAreAllReportedInOrder() {
+        assertEquals(listOf(1L, 2L, 3L) to listOf(3L, 1L), splitQueueRepeats(listOf(1, 2, 3, 3, 1)))
+    }
 }
