@@ -77,10 +77,12 @@ class QrLogin:
         self._fetch = fetch or self._http_get
         self.timeout = timeout
 
-    def _http_get(self, url: str, params: dict | None = None) -> dict:
+    def _http_get(self, url: str, params: dict | None = None) -> tuple[dict, dict[str, str]]:
+        """返回 ``(json, cookies)``。cookies 来自 ``Set-Cookie``——扫码成功时的登录凭据
+        有两种给法，见 ``poll()``。"""
         try:
             resp = httpx.get(url, params=params, headers=HEADERS, timeout=self.timeout, follow_redirects=False)
-            return resp.json()
+            return resp.json(), dict(resp.cookies)
         except (httpx.HTTPError, ValueError) as exc:
             log.warning("扫码登录请求失败：%s", exc)
             raise QrError("qr_upstream_failed", "暂时连不上平台的登录服务，请稍后再试或改用导入 Cookie") from exc
@@ -92,7 +94,7 @@ class QrLogin:
     def generate(self, platform: str) -> dict:
         if not self.supports(platform):
             raise QrError("qr_unsupported", "这个平台暂不支持扫码登录，请用导入 Cookie", 400)
-        data = self._fetch(GENERATE_URL)
+        data, _cookies = self._fetch(GENERATE_URL)
         if not isinstance(data, dict) or data.get("code") != 0:
             raise QrError("qr_generate_failed", "平台没有给出登录二维码，请稍后再试")
         d = data.get("data") or {}
@@ -102,19 +104,27 @@ class QrLogin:
         return {"qrcode_key": key, "url": url, "image": qr_png_data_uri(url)}
 
     def poll(self, platform: str, qrcode_key: str) -> dict:
-        """返回 ``{"state": waiting|scanned|expired|done, "cookie": {...}}``。"""
-        data = self._fetch(POLL_URL, {"qrcode_key": qrcode_key})
+        """返回 ``{"state": waiting|scanned|expired|done, "cookie": {...}, "cookie_source": ...}``。
+
+        **登录凭据可能在哪：**B 站的扫码成功响应有两种给法，都要认——
+        ① ``data.url`` 的查询串（``…?SESSDATA=…&bili_jct=…``，老版跨域跳转的写法）；
+        ② ``Set-Cookie`` 响应头（新版直接种 Cookie）。
+        只认 ① 的后果是：拿到成功响应却"没有 SESSDATA"，报错的同时这次二维码已经被平台
+        消费掉了，下一次轮询只会得到"已失效"，用户看到的就是"扫码后显示已过期"。
+        """
+        data, cookies = self._fetch(POLL_URL, {"qrcode_key": qrcode_key})
         if not isinstance(data, dict) or data.get("code") != 0:
             raise QrError("qr_poll_failed", "查询扫码状态失败，请稍后再试")
         d = data.get("data") or {}
         raw = d.get("code")
         state = STATE.get(raw, "waiting")
         if state != "done":
-            return {"state": state, "cookie": {}}
-        jar = cookie_from_redirect(str(d.get("url") or ""))
-        if not jar:
-            raise QrError("qr_no_cookie", "扫码成功但没拿到登录凭据，请重新扫一次")
-        return {"state": "done", "cookie": jar}
+            return {"state": state, "cookie": {}, "cookie_source": None}
+        from_url = cookie_from_redirect(str(d.get("url") or ""))
+        jar = {**cookies, **from_url}          # url 里的优先，Set-Cookie 补缺
+        source = "url" if from_url else ("set-cookie" if cookies else None)
+        log.info("qr done: source=%s url_params=%d set_cookie=%d", source, len(from_url), len(cookies))
+        return {"state": "done", "cookie": jar, "cookie_source": source}
 
 
 __all__ = ["QrLogin", "QrError", "SUPPORTED", "STATE", "qr_png_data_uri", "cookie_from_redirect"]

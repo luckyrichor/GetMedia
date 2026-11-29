@@ -147,6 +147,55 @@ def test_session_timeout_expires_without_upstream(tmp_path):
     assert len(env.app.state.platform_auth.qr.calls) == calls
 
 
+def test_poll_reads_cookie_from_set_cookie_header():
+    """B 站新版把登录凭据放在 Set-Cookie 里、``data.url`` 是空的。
+
+    只认 url 查询串就会「拿到成功却没有 SESSDATA」，而这次二维码已被消费，
+    下一次轮询只剩「已失效」——用户看到的就是"扫码后显示已过期"。
+    """
+    def fetch(url, params=None):
+        return ({"code": 0, "data": {"code": 0, "url": "", "refresh_token": "rt"}},
+                {"SESSDATA": "abc%2Cdef", "bili_jct": "jct", "DedeUserID": "42"})
+
+    out = QrLogin(fetch=fetch).poll("bilibili", "KEY1")
+    assert out["state"] == "done" and out["cookie_source"] == "set-cookie"
+    assert out["cookie"]["SESSDATA"] == "abc%2Cdef"
+
+
+def test_poll_prefers_url_params_and_merges_the_rest():
+    def fetch(url, params=None):
+        return ({"code": 0, "data": {"code": 0, "url": DONE_URL}}, {"SESSDATA": "from-header", "buvid3": "x"})
+
+    out = QrLogin(fetch=fetch).poll("bilibili", "KEY1")
+    assert out["cookie_source"] == "url"
+    assert out["cookie"]["SESSDATA"] == "abc%2Cdef"      # url 里的优先
+    assert out["cookie"]["buvid3"] == "x"                # Set-Cookie 补缺
+
+
+def test_done_without_any_cookie_marks_session_failed(tmp_path):
+    class NoCookie(FakeQr):
+        def poll(self, platform, qrcode_key):
+            return {"state": "done", "cookie": {}, "cookie_source": None}
+
+    env = build(tmp_path, NoCookie())
+    sid = start_qr(env).json()["session_id"]
+    r = poll(env, sid)
+    assert r.status_code == 502 and r.json()["code"] == "qr_no_cookie"
+    with env.app.state.engine.begin() as c:
+        assert c.execute(text("SELECT status FROM platform_auth_sessions WHERE id=:i"),
+                         {"i": sid}).scalar() == "failed"
+    # 失败的会话再轮询不会去打平台，也不会自己变成 done
+    calls = len(env.app.state.platform_auth.qr.calls)
+    assert poll(env, sid).json()["status"] == "failed"
+    assert len(env.app.state.platform_auth.qr.calls) == calls
+
+
+def test_qr_session_lives_three_minutes(tmp_path):
+    env = build(tmp_path, FakeQr("waiting"))
+    body = start_qr(env).json()
+    assert body["expires_at"] - int(1_800_000_000.0) == 180
+
+
 def test_douyin_has_no_qr(tmp_path):
     env = build(tmp_path, FakeQr("waiting"))
     r = start_qr(env, platform="douyin")

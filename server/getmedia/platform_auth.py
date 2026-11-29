@@ -35,6 +35,8 @@ PLATFORMS = {
                "hint": "需要 sessionid / ttwid 等登录 Cookie（抖音的扫码登录要签名，暂不支持）"},
 }
 SESSION_TTL = 600
+# 扫码的有效期跟平台走（B 站登录二维码 3 分钟），别用 10 分钟误导用户
+QR_TTL = 180
 MAX_COOKIE = 16 * 1024
 _PAIR = re.compile(r"^[A-Za-z0-9_\-\.]+=[^;]*$")
 
@@ -120,13 +122,15 @@ class PlatformAuthService:
                 raise AuthError(exc.code, exc.detail, exc.status) from exc
 
         sid, now = "as_" + uuid.uuid4().hex[:20], self.now()
+        # 扫码的有效期跟平台走：B 站的登录二维码只有 3 分钟，写成 10 分钟只会让人以为还能扫
+        ttl = QR_TTL if method == "qr" else SESSION_TTL
         with self.engine.begin() as c:
             c.execute(text("INSERT INTO platform_auth_sessions(id, user_id, platform, method, status,"
                            " qr_key, created_at, expires_at) VALUES(:i,:u,:p,:m,'pending',:k,:n,:e)"),
-                      {"i": sid, "u": user_id, "p": platform, "m": method, "n": now, "e": now + SESSION_TTL,
+                      {"i": sid, "u": user_id, "p": platform, "m": method, "n": now, "e": now + ttl,
                        "k": qr["qrcode_key"] if qr else None})
         out = {"session_id": sid, "platform": platform, "method": method, "status": "pending",
-               "expires_at": now + SESSION_TTL}
+               "expires_at": now + ttl}
         if qr:
             out.update({"qr_url": qr["url"], "qr_image": qr["image"], "qr_state": "waiting"})
         return out
@@ -169,7 +173,7 @@ class PlatformAuthService:
         if s["method"] != "qr":
             raise AuthError("not_qr_session", "这不是扫码会话", 409)
         base = {"session_id": sid, "platform": s["platform"], "method": "qr"}
-        if s["status"] != "pending":  # 已完成 / 已取消：不再打平台，直接回当前状态
+        if s["status"] != "pending":  # 已完成 / 已取消 / 已失败：不再打平台，直接回当前状态
             return {**base, "status": s["status"], "qr_state": s["status"]}
         if not s["qr_key"]:
             raise AuthError("qr_missing_key", "会话里没有二维码，请重新发起", 409)
@@ -184,18 +188,31 @@ class PlatformAuthService:
 
         state = out["state"]
         if state == "expired":
+            # 平台的二维码已经作废。可能是真超时，也可能是"确认那一步的凭据没接住"
+            # （key 被消费后，后续轮询一律是失效）——两种情况都得让人重新生成，不能装作还在等。
             self._set_status(sid, "expired")
             return {**base, "status": "expired", "qr_state": "expired"}
         if state != "done":
             return {**base, "status": "pending", "qr_state": state}
 
-        saved = self._save(user_id, s, out["cookie"])
+        try:
+            saved = self._save(user_id, s, out["cookie"])
+        except AuthError:
+            # 拿到了"成功"却没拿到可用凭据：这次二维码已经作废，如实说清楚并让人重扫。
+            # 状态码用 502（是平台给的东西不可用），不是 400（不是用户填错了什么）。
+            self._set_status(sid, "failed")
+            log.warning("qr done 但没有可用凭据：source=%s keys=%s",
+                        out.get("cookie_source"), sorted(out["cookie"])[:6])
+            raise AuthError("qr_no_cookie",
+                            "扫码成功了，但平台没把登录凭据交回来（这次作废），请重新生成二维码再扫一次", 502) from None
         return {**base, "status": "done", "qr_state": "done", "bound": True,
                 "cookie_count": saved["cookie_count"]}
 
     def _set_status(self, sid: str, status: str) -> None:
+        """只从 pending 迁移一次：并发的两次轮询不会把已完成的会话改回 expired。"""
         with self.engine.begin() as c:
-            c.execute(text("UPDATE platform_auth_sessions SET status=:s WHERE id=:i"), {"s": status, "i": sid})
+            c.execute(text("UPDATE platform_auth_sessions SET status=:s WHERE id=:i AND status='pending'"),
+                      {"s": status, "i": sid})
 
     def _save(self, user_id: str, s: dict, jar: dict[str, str]) -> dict:
         """把 Cookie 加密落库 + 写 Netscape 文件；扫码与导入共用这一段。"""
