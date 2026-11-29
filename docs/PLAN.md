@@ -9,7 +9,7 @@
 > 账号等级已从 `free` / `owner` 改为 **`free` / `full`（可有时效）/ `admin`（唯一、永久）**，
 > 「owner」此后只作通道名（`/getmedia/owner/`、`owner-app`）；
 > 单文件上传上限已从 200 MiB 提到 **1 GiB**（归档池 5 GiB 不变）；
-> 服务端 schema 已到 **21**，Android 已到 **0.1.53 / vc 54**。
+> 服务端 schema 已到 **21**，Android 已到 **0.1.54 / vc 55**。
 
 **方案版本：v4.1（2026-10-31）**　状态：**已生效**（用户 2026-10-31 指示"没有问题就对着这个方案开发"；v3 中未在 v4 变化里列出的部分，用户已确认，保持不变）
 **用途**：多个 Agent 接力开发的唯一依据。开工前依次读：本文 → `docs/STATUS.md` → `docs/DECISIONS.md`。方案有改动，必须先改本文并在 §16 登记，再动手。
@@ -358,7 +358,9 @@ GetMedia/
 
 `full` = `0.1.53 / 54`（2026-11-29 一进「我的」页就核对「上次备份」）：0.1.52 的缺口是"对账点挂错了地方"。这一版把核对挂到卡片本身：`BackupManager.verifyLastBackup()` 由 `BackupCard` 的 `LaunchedEffect(Unit)` 调用，只在本机记着 `lastId` 时才发一次 `list()`，`账号|id` 在**一个进程内只核一次**（先记标记再发请求，失败把标记撤回——等请求回来才记，界面重进时两次调用挨得近就会各发一次，这条是 `theSameRecordIsCheckedOnlyOnce` 抓出来的真实缺陷），成功则 `reconcileLastBackup` + `publish()`，卡片立刻回落到「还没备份过」。失败不算查过，下次进页面再试。**真机验证**：两台手机装 0.1.53 后重启 App 进「我的」，`luckyrichor` 的「上次备份：4 个 · 11月29日 14:11」变成「还没备份过」；owner1 的 prefs 是另一个账号键，一行没动。`BackupStaleRecordTest` 补到 6 例（新增"卡片出现就清、不需要用户任何操作"与"同一条记录只查一次"），并做反向验证：把 `verifyLastBackup` 的函数体掐掉后这两例全红；把 `stale` 的 `restoreDecision` 留在 `UNKNOWN` 时测试会绿得莫名其妙——登录检查的 `resolveRestoreDecision` 顺带查了云端，测的不是 `verifyLastBackup`。基线 full **726** / free **442**、网页 vitest **260**，全 0 failed。SHA-256 `a3bc7e5a2346ad40491b14b3e893dfe8d75524f6aab5ef6c5dd6f5ca3175893d`；`free` 同版本 SHA-256 `762723c19656f48baf4b57a4e3a644b74dd9899073139075f1b5eba2b00ca8cc`；服务端无改动（release 仍 `20261128-2`、schema **21**）；两个包已放 `/var/www/getmedia/download/`（双端 md5+sha256 与本地一致），`release.json` 指向 0.1.53（`/v2/config` 已核对，两条直链 206），GitHub Release `v0.1.53` 只挂免费版；两台手机已 `adb install -r -d` 覆盖安装并复核。
 
-**下一次 `full` 构建 `versionCode` 必须 ≥ 55**；按 §14.1 的约定，`full` 另起 `1.0.0 / 100` 之后各自独立递增。
+`full` = `0.1.54 / 55`（2026-11-29 内容没变就不备份、空库也不备份）：用户原话「如果本次备份和上次完全一样，就不用备份了，空备份也不用备份」。①**内容一样**——`BackupRules.shouldUpload` 原来 `force = true`（用户点「立即备份」）会跳过指纹判断，于是同一个曲库被反复传上去；服务端每账号只留 3 份，多传几份相同的就把更早的、可能有内容的备份挤掉了。改成**指纹相同且 `lastId != null` 一律不传**（手动也一样），`force` 现在只跳过 10 分钟窗口。`lastId` 必须一起看：云端那份被删掉后 `reconcileLastBackup` 只清 `lastId`、保留 `lastHash`，这时"一样"并不代表有备份可用，必须重传——否则用户删完备份再点「立即备份」会什么都不发生。②**空库**——删掉「本地曲库为空 / 仍要上传」确认框整条链路（`emptyConfirmPending`、`cloudCount`、`confirmEmptyBackup`、`cancelEmptyConfirm`、`emptyBackupMessage`），`runCheck` 的 `allowEmpty` 参数一并删除：空清单没有恢复价值，任何路径都不传。③点了要有回应：`UiState.hint` 是一次性提示（空库「本机没有内容，不用备份」、内容没变「内容和上次一样，不用备份」），卡片用 `LaunchedEffect` 弹 Toast 后 `clearHint()`；自动触发时静默（用户没在看这一页）。`publish()` 要带上 `hint`，否则 `runCheck` 的 `finally` 会把刚说的话清掉。④用例：`BackupUnchangedTest` 3 例（一样就不传 + 提示、自动触发静默、云端那份删了要重传）、`BackupRulesTest` 补"云端没了要重传"并把 `forceOnlyBypassesTheWindow` 改准、`BackupEmptyLibraryTest` 重写空库三条、`BackupCardRenderTest` 换成"界面里不该再有『仍要上传』"。反向验证：把 `shouldUpload` 退回旧顺序 → `BackupUnchangedTest.identicalContentIsNotUploadedTwice` 与 `BackupRulesTest` 两例全红。基线 full **727** / free **443**、网页 vitest **260**，全 0 failed。SHA-256 `3f7ece09f291b268b28a1e301ce071360e010de281f646cc74a1220ebed91194`；`free` 同版本 SHA-256 `fca0148123d5e248cf2457a4e3b2ba5f499d6fcfd807ed729f017a936b06f682`；服务端无改动（release 仍 `20261128-2`、schema **21**）；两个包已放 `/var/www/getmedia/download/`（双端 md5+sha256 与本地一致），`release.json` 指向 0.1.54（`/v2/config` 已核对，两条直链 206），GitHub Release `v0.1.54` 只挂免费版；两台手机已 `adb install -r -d` 覆盖安装，手机 `17ead82e` 上点「立即备份」（luckyrichor 本机 0 条）弹的是「本机没有内容，不用备份」，一次上传都没有。
+
+**下一次 `full` 构建 `versionCode` 必须 ≥ 56**；按 §14.1 的约定，`full` 另起 `1.0.0 / 100` 之后各自独立递增。
    - **两个包怎么打**：正式包 `./gradlew :app:assembleFullRelease`；预览包 `./gradlew :app:assembleFullPreview`。`preview` 是独立构建类型（同名源集 `src/preview`），自带 `.preview` 包名与「GetMedia 新版」桌面名，同签名可覆盖安装、与正式包并存。只在预览包出现的代码（如「重置云端恢复决策」诊断入口）必须放 `src/preview`，`main` 里只能留一个由 debug/release 空实现占位的调用点——正式包 APK 里不得出现它的代码或文案。
 8. **续期任务交接（GetMedia 上线后，由用户手动执行）**：
    - 前置：GetMedia 已在真实环境正常运行；新续期任务已安装但**未启用**；用其 dry-run / 测试模式验证通过（不消耗正式额度）。

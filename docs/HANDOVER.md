@@ -1,6 +1,6 @@
 # GetMedia 接手说明（面向下一个 Agent）
 
-写于 2026-11-27，最后更新 2026-11-29，对应 `main`（0.1.53 发版提交）、tag `v0.1.53`。
+写于 2026-11-27，最后更新 2026-11-29，对应 `main`（0.1.54 发版提交）、tag `v0.1.54`。
 
 本文件是**接手入口**，只讲"怎么接着干"。历史流水账在 `docs/STATUS.local.md`（本机，不入库），
 方案与契约在 `docs/PLAN.md` / `docs/contracts/`。**旧文档与本文件冲突时，以本文件为准。**
@@ -15,7 +15,7 @@
 
 | 部分 | 状态 |
 |---|---|
-| Android | free / full 两个包，`0.1.53 / versionCode 54`（tag `v0.1.53`）；**本机数据按账号隔离**（见 §7 第 1 条） |
+| Android | free / full 两个包，`0.1.54 / versionCode 55`（tag `v0.1.54`）；**本机数据按账号隔离**（见 §7 第 1 条） |
 | 服务端 | release `20261127-9`，SQLite schema **21**，运行中 |
 | 账号等级 | `free` / `full`（可有时效，默认 6 个月）/ `admin`（唯一 `luckyrichor`，永久） |
 | 线上协议 | 隐私说明 **v5**、用户协议 **v2**（2026-11-27 生效） |
@@ -57,7 +57,7 @@ python3 tools/scan_forbidden.py legacy server android web
 python3 tools/scan_forbidden.py heavy android/app/src/main android/app/src/free web/public-app web/shared
 
 # Android（构建慢，务必后台跑并用日志文件接退出码）
-# 基线：testFullDebugUnitTest 726 / testFreeDebugUnitTest 442，全 0 failed
+# 基线：testFullDebugUnitTest 727 / testFreeDebugUnitTest 443，全 0 failed
 sh android/gradlew -p android testFullDebugUnitTest testFreeDebugUnitTest assembleFullRelease --console=plain > /tmp/build.log 2>&1; echo exit=$?
 ```
 
@@ -143,7 +143,7 @@ sqlite3 "file:路径.db?mode=ro&immutable=1" "…"
 ### 4.3 Android 发版
 
 1. 改 `android/app/build.gradle.kts` 的 `versionName` / `versionCode`（**必须递增**，否则覆盖安装被系统拒绝）。
-   当前 0.1.53 / 54，**下次 full ≥ 55**。
+   当前 0.1.54 / 55，**下次 full ≥ 56**。
 2. 构建：`assembleFreeRelease` + `assembleFullRelease`。
 3. 把版本、versionCode、两个包的 SHA-256 登记到 `docs/PLAN.md` §15-7。
 4. 归档到 `local-artifacts/getmedia-apk/`，并上传到服务器 `/var/www/getmedia/download/`。
@@ -217,6 +217,10 @@ sqlite3 "file:路径.db?mode=ro&immutable=1" "…"
   `allNow()` 的地方基本只有迁移、对账与「按 id 找一行」。真机踩到过的两个：`MetadataSnapshot.build`
   把别的账号的条目传进了当前账号的云端备份；`CategoryRepository.recursiveTracks`/`delete` 让
   「播放/删除整个类别」跨了账号（删类别会把别人的文件真删掉）。
+- **「内容没变就不传」必须看 `lastId`**：指纹一样只说明"和上次传的内容相同"，不代表云端那份还在
+  （`reconcileLastBackup` 删掉云端那份时只清 `lastId`、保留 `lastHash`）。只看指纹的话，用户删完
+  备份再点「立即备份」会什么都不发生。反过来，`force`（用户手动点）也不能绕过这条——
+  0.1.54 之前它会，于是同一个曲库被反复传，把更早的备份挤掉。
 - **本机记录 ≠ 云端事实**：`BackupPrefs` 里「上次备份」的 id/条数/时间只是本机历史，云端那份可能在
   另一台设备、网页或运营手里删了。这类"显示用的历史字段"要主动对账，且**对账点必须挂在用户能看见
   的地方**（卡片出现时），只挂在手动入口（`listCloud()`）上等于没修——0.1.52 就这么漏过一次，
@@ -236,7 +240,7 @@ sqlite3 "file:路径.db?mode=ro&immutable=1" "…"
 
 接手后第一次动手前：
 
-- [ ] 跑一遍前端 `npm test` 和服务端 `pytest`，确认与 §2 的基线一致（vitest 260 / pytest 544 passed、50 skipped；Android full 726 / free 442）。
+- [ ] 跑一遍前端 `npm test` 和服务端 `pytest`，确认与 §2 的基线一致（vitest 260 / pytest 544 passed、50 skipped；Android full 727 / free 443）。
 - [ ] `git status` 干净、`git log -1` 对得上 §0。
 - [ ] 确认这次改动属于 §4 的哪一类，**按对应流程走完整套**，不要只改代码不部署。
 - [ ] 改完在 `docs/STATUS.local.md` 顶部补一节（起因/改动/部署/验证），并提交。
