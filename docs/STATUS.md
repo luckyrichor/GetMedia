@@ -9,12 +9,18 @@
 
 | 项 | 现状 |
 |---|---|
-| Android | `free` / `full` **0.1.55 / versionCode 56**（tag `v0.1.55`），两台手机已装 |
-| 服务端 | release `20261129-2`，schema **22**，无待部署改动 |
+| Android | `free` / `full` **0.1.57 / versionCode 58**（tag `v0.1.57`），两台手机已装 |
+| 服务端 | release `20261129-4`，schema **23**，无待部署改动 |
 | 线上协议 | 隐私 **v5**、用户协议 **v2** |
-| 测试基线 | Android full **742** / free **458**（0 failed）、vitest **266**、pytest **560 passed / 52 skipped** |
+| 测试基线 | Android full **751** / free **467**（0 failed）、vitest **268**、pytest **560 passed / 52 skipped** |
 
-最近一轮（服务端 + 网页，APK 未动）：`/v2/feedback*`、`/v2/maintenance/*` 与诊断读接口收紧到
+最近一轮（服务端 + 网页，APK 未动）：**定时任务也能选输出格式、也能「指定起点」**。网页端加了
+输出格式多选（跟着音频/视频给候选，与批量提取页同一套规则），选取方式补「指定起点」+ 起点序号 +
+往更久/往最新；服务端 schema 23 给 `schedules` 加了 `formats` / `start_n` / `direction`，
+触发时原样传给新建的批量任务。顺手修了两处 `PATCH /v2/schedules` 的老毛病：改条数不生效（`n`
+与库字段 `limit_n` 没对上）、没传的日期与起点被当成显式置空。
+
+再往前一轮（服务端 + 网页，APK 未动）：`/v2/feedback*`、`/v2/maintenance/*` 与诊断读接口收紧到
 **只认管理员**（诊断上报仍给完整版，读改跨账号口径）；「反馈收件箱」改名「反馈邮件箱」；平台卡片
 不再显示平台 id；**平台授权支持 B 站扫码登录**（服务端 `platform_qr.py` + `qr_key` 列 + 轮询接口，
 抖音因 Argus 签名不支持），owner 页 CSP 放行 `img-src 'self' data:` 让二维码能显示。

@@ -33,9 +33,10 @@ cp android/app-config.properties.example android/app-config.properties
 # 然后编辑 serverBase=https://<地址>/getmedia/api
 # 缺这一步也能编译，但产物连不上服务器，构建日志会警告
 
-sh android/gradlew -p android testDebugUnitTest lintDebug assembleDebug --console=plain
+# Android：只出正式包，永远不打 debug 包
+sh android/gradlew -p android testFullDebugUnitTest testFreeDebugUnitTest assembleFullRelease --console=plain
 
-# 后端开发命令；不是本轮已执行验证
+# 后端开发命令
 python3 -m venv .venv
 .venv/bin/pip install -r server/requirements.txt
 .venv/bin/python -m pytest -q server/tests tools/tests
@@ -46,7 +47,8 @@ python3 tools/scan_forbidden.py legacy server android web
 python3 tools/scan_forbidden.py heavy android/app/src/main android/app/src/free web/public-app web/shared
 ```
 
-本轮未运行后端测试，勿把上述命令视为通过证据。部署前阅读 `deploy/DEPLOY.md`，本机不自动执行生产部署。
+测试基线与构建细节以 [docs/HANDOVER.md](docs/HANDOVER.md) §2 为准（本文不重复，免得两处数字打架）。
+部署前阅读 `deploy/DEPLOY.md`，本机不自动执行生产部署。
 
 ## 目录与核心流程
 
@@ -65,18 +67,18 @@ python3 tools/scan_forbidden.py heavy android/app/src/main android/app/src/free 
 - `deploy/`：生产部署模板；`tools/`：扫描、签名工具及测试。
 - `docs/reports/`：工作包报告；`docs/provenance.md` 与 `docs/reports/wp5-merge-map.md`：上游移植来源。
 
-## 当前进度（2026-11-28）
+## 当前进度（2026-11-29）
 
 **接手先看 [docs/HANDOVER.md](docs/HANDOVER.md)**——那份是唯一跟着版本走的现状说明（版本、基线、
 部署路径、踩坑、待办）。本节只给一个快照，细节与判据一律以 HANDOVER 为准。
 
 | 项 | 现状 |
 |---|---|
-| Android | `free` / `full` 两个包，**0.1.55 / versionCode 56**（tag `v0.1.55`），两台手机已装 |
-| 服务端 | release `20261128-2`，SQLite schema **21**，运行中 |
+| Android | `free` / `full` 两个包，**0.1.57 / versionCode 58**（tag `v0.1.57`），两台手机已装 |
+| 服务端 | release `20261129-4`，SQLite schema **23**，运行中 |
 | 线上协议 | 隐私说明 **v5**、用户协议 **v2**；`LibrarySyncGate.MIN_PRIVACY_FOR_SYNC = 5` |
 | 账号等级 | `free` / `full`（可有时效，默认 6 个月）/ `admin`（唯一 `luckyrichor`，永久） |
-| 测试基线 | Android **full 720 / free 436**（全 0 failed）、网页 vitest **260**、pytest **544 passed / 50 skipped** |
+| 测试基线 | Android **full 751 / free 467**（全 0 failed）、网页 vitest **268**、pytest **560 passed / 52 skipped** |
 
 ### 0.1.48 这一版做了什么
 
