@@ -16,10 +16,10 @@
 | 部分 | 状态 |
 |---|---|
 | Android | free / full 两个包，`0.1.55 / versionCode 56`（tag `v0.1.55`）；**本机数据按账号隔离**（见 §7 第 1 条）；登录页记住账号（密码 Keystore 加密，见 §7） |
-| 服务端 | release `20261129-1`，SQLite schema **22**（v22 = 扫码登录的 `platform_auth_sessions.qr_key`），运行中；平台授权支持 B 站扫码（`platform_qr.py`，依赖 `segno`） |
+| 服务端 | release `20261129-2`，SQLite schema **22**（v22 = 扫码登录的 `platform_auth_sessions.qr_key`），运行中；平台授权支持 B 站扫码（`platform_qr.py`，依赖 `segno`） |
 | 账号等级 | `free` / `full`（可有时效，默认 6 个月）/ `admin`（唯一 `luckyrichor`，永久） |
 | 线上协议 | 隐私说明 **v5**、用户协议 **v2**（2026-11-27 生效） |
-| 线上管理台 | `index-U-mGffFo.js` / `style-4cLZUjcu.css`（导航顺序：概览、权限管理、邀请码、平台授权、媒体库、单个提取、批量提取、定时任务、Agent、AI 视频、反馈邮件箱、库维护；其中权限管理 / 邀请码 / 反馈邮件箱 / 库维护仅管理员可见，手输地址按「页面不存在」处理，**接口也只认管理员**；平台授权页支持 B 站扫码登录，卡片右上角不再显示平台 id。此前：单个提取页：作品名两行截断 + 点击展开、右击复制、分页 5/10/20、宽屏表头吸顶、作者列收窄；两页的「存放与输出」拆成「存放」+「格式」；媒体库页改版 + 三个列表页的 SWR 缓存（内存 + sessionStorage）+ gate 两个请求并行，`src/swr.ts` 是缓存层，见 STATUS.local 2026-11-28 条目） |
+| 线上管理台 | `index-CmvYCVAu.js` / `style-BQGZrI0C.css`（导航顺序：概览、权限管理、邀请码、平台授权、媒体库、单个提取、批量提取、定时任务、Agent、AI 视频、反馈邮件箱、库维护；其中权限管理 / 邀请码 / 反馈邮件箱 / 库维护仅管理员可见，手输地址按「页面不存在」处理，**接口也只认管理员**；平台授权页支持 B 站扫码登录，卡片右上角不再显示平台 id。此前：单个提取页：作品名两行截断 + 点击展开、右击复制、分页 5/10/20、宽屏表头吸顶、作者列收窄；两页的「存放与输出」拆成「存放」+「格式」；媒体库页改版 + 三个列表页的 SWR 缓存（内存 + sessionStorage）+ gate 两个请求并行，`src/swr.ts` 是缓存层，见 STATUS.local 2026-11-28 条目） |
 | 线上公开站 | `index-CHhgq2uv.js` / `style-D1jGOt3t.css` |
 | 用户 | 一个人在用（admin），手机 1 / 手机 2 两台 |
 
@@ -51,7 +51,7 @@ npm test                             # vitest，基线 260 项
 npm run build:owner                  # 产物 web/owner-app/dist/
 
 # 服务端（在仓库根）
-.venv/bin/python -m pytest -q server/tests tools/tests        # 基线 556 passed / 52 skipped
+.venv/bin/python -m pytest -q server/tests tools/tests        # 基线 560 passed / 52 skipped
 python3 tools/scan_leaks.py --all                             # 提交前必跑
 python3 tools/scan_forbidden.py legacy server android web
 python3 tools/scan_forbidden.py heavy android/app/src/main android/app/src/free web/public-app web/shared
@@ -196,6 +196,11 @@ sqlite3 "file:路径.db?mode=ro&immutable=1" "…"
 - 标签要整列对齐：`min-width`（按最长值 em 算，`box-sizing:border-box`，记得加 padding+边框的 16px）
   + `text-align:center` + `font-variant-numeric: tabular-nums`。少一样就差 2~3px。
 - 测试里 `button('删除')` 会同时命中行内和批量条 → 加容器限定（`.selectbar button`）。
+- **B 站扫码成功的登录凭据不只在 `data.url` 的查询串里**：新版把它放在 `Set-Cookie` 响应头。
+  只解析 url 就会"拿到成功却没有 SESSDATA"，而这一次已经把二维码 key 消费掉，下一次轮询
+  必然 `86038 已失效`——表现就是"手机上确认登录了，网页却显示已过期"。`QrLogin.poll` 两处都取
+  （url 优先、Set-Cookie 补缺）并记 `cookie_source`；拿不到凭据时报 502 `qr_no_cookie` 而不是
+  400 `missing_cookie`，否则日志里只剩一个看不出所以然的状态码。
 - **CSP 是 `default-src 'self'`，没有 `img-src` 就等于 `img-src 'self'`**：`data:` 图片一律被挡。
   扫码登录的二维码就是服务端给的 PNG data URI，owner 页的 location 里单独放行 `img-src 'self' data:`；
   新增任何 data URI 资源（图片、字体）前先想这一步，否则本地测试全绿、线上是一块空白。
@@ -259,7 +264,7 @@ sqlite3 "file:路径.db?mode=ro&immutable=1" "…"
 
 接手后第一次动手前：
 
-- [ ] 跑一遍前端 `npm test` 和服务端 `pytest`，确认与 §2 的基线一致（vitest 263 / pytest 556 passed、52 skipped；Android full 742 / free 458）。
+- [ ] 跑一遍前端 `npm test` 和服务端 `pytest`，确认与 §2 的基线一致（vitest 266 / pytest 560 passed、52 skipped；Android full 742 / free 458）。
 - [ ] `git status` 干净、`git log -1` 对得上 §0。
 - [ ] 确认这次改动属于 §4 的哪一类，**按对应流程走完整套**，不要只改代码不部署。
 - [ ] 改完在 `docs/STATUS.local.md` 顶部补一节（起因/改动/部署/验证），并提交。

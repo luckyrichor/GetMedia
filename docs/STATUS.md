@@ -10,9 +10,9 @@
 | 项 | 现状 |
 |---|---|
 | Android | `free` / `full` **0.1.55 / versionCode 56**（tag `v0.1.55`），两台手机已装 |
-| 服务端 | release `20261129-1`，schema **22**，无待部署改动 |
+| 服务端 | release `20261129-2`，schema **22**，无待部署改动 |
 | 线上协议 | 隐私 **v5**、用户协议 **v2** |
-| 测试基线 | Android full **742** / free **458**（0 failed）、vitest **263**、pytest **556 passed / 52 skipped** |
+| 测试基线 | Android full **742** / free **458**（0 failed）、vitest **266**、pytest **560 passed / 52 skipped** |
 
 最近一轮（服务端 + 网页，APK 未动）：`/v2/feedback*`、`/v2/maintenance/*` 与诊断读接口收紧到
 **只认管理员**（诊断上报仍给完整版，读改跨账号口径）；「反馈收件箱」改名「反馈邮件箱」；平台卡片
