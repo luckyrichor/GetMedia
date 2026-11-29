@@ -16,10 +16,10 @@
 | 部分 | 状态 |
 |---|---|
 | Android | free / full 两个包，`0.1.55 / versionCode 56`（tag `v0.1.55`）；**本机数据按账号隔离**（见 §7 第 1 条）；登录页记住账号（密码 Keystore 加密，见 §7） |
-| 服务端 | release `20261127-9`，SQLite schema **21**，运行中 |
+| 服务端 | release `20261129-1`，SQLite schema **22**（v22 = 扫码登录的 `platform_auth_sessions.qr_key`），运行中；平台授权支持 B 站扫码（`platform_qr.py`，依赖 `segno`） |
 | 账号等级 | `free` / `full`（可有时效，默认 6 个月）/ `admin`（唯一 `luckyrichor`，永久） |
 | 线上协议 | 隐私说明 **v5**、用户协议 **v2**（2026-11-27 生效） |
-| 线上管理台 | `index-BOu6gMor.js` / `style-CYrDvtPd.css`（导航顺序：概览、权限管理、邀请码、平台授权、媒体库、单个提取、批量提取、定时任务、Agent、AI 视频、反馈收件箱、库维护；其中权限管理 / 邀请码 / 反馈收件箱 / 库维护仅管理员可见，手输地址按「页面不存在」处理。此前：单个提取页：作品名两行截断 + 点击展开、右击复制、分页 5/10/20、宽屏表头吸顶、作者列收窄；两页的「存放与输出」拆成「存放」+「格式」；媒体库页改版 + 三个列表页的 SWR 缓存（内存 + sessionStorage）+ gate 两个请求并行，`src/swr.ts` 是缓存层，见 STATUS.local 2026-11-28 条目） |
+| 线上管理台 | `index-U-mGffFo.js` / `style-4cLZUjcu.css`（导航顺序：概览、权限管理、邀请码、平台授权、媒体库、单个提取、批量提取、定时任务、Agent、AI 视频、反馈邮件箱、库维护；其中权限管理 / 邀请码 / 反馈邮件箱 / 库维护仅管理员可见，手输地址按「页面不存在」处理，**接口也只认管理员**；平台授权页支持 B 站扫码登录，卡片右上角不再显示平台 id。此前：单个提取页：作品名两行截断 + 点击展开、右击复制、分页 5/10/20、宽屏表头吸顶、作者列收窄；两页的「存放与输出」拆成「存放」+「格式」；媒体库页改版 + 三个列表页的 SWR 缓存（内存 + sessionStorage）+ gate 两个请求并行，`src/swr.ts` 是缓存层，见 STATUS.local 2026-11-28 条目） |
 | 线上公开站 | `index-CHhgq2uv.js` / `style-D1jGOt3t.css` |
 | 用户 | 一个人在用（admin），手机 1 / 手机 2 两台 |
 
@@ -51,7 +51,7 @@ npm test                             # vitest，基线 260 项
 npm run build:owner                  # 产物 web/owner-app/dist/
 
 # 服务端（在仓库根）
-.venv/bin/python -m pytest -q server/tests tools/tests        # 基线 544 passed / 50 skipped
+.venv/bin/python -m pytest -q server/tests tools/tests        # 基线 556 passed / 52 skipped
 python3 tools/scan_leaks.py --all                             # 提交前必跑
 python3 tools/scan_forbidden.py legacy server android web
 python3 tools/scan_forbidden.py heavy android/app/src/main android/app/src/free web/public-app web/shared
@@ -80,6 +80,7 @@ android/                 单 app 工程，free / full 两个 flavor，另有 pre
 server/getmedia/
   api.py                 总装路由；main.py 入口
   media.py / media_api.py  曲库条目、文件归档（archive/cache/metadata 三种存放方式）
+  platform_qr.py         扫码登录客户端（B 站登录二维码 + 轮询状态机，segno 画 PNG）
   ops.py                 删除/淘汰/注销级联
   creator_*.py           博主批量提取（抖音/B站）与任务调度
   legal.py               协议文本热加载（版本号从文首"版本：vN"解析）
@@ -199,8 +200,18 @@ sqlite3 "file:路径.db?mode=ro&immutable=1" "…"
 
 **服务端**
 - release 目录 `chown` 不对 → 服务起不来，报 `PermissionError`。
+- **rsync 多个源文件到同一个目标目录是"平铺"，不保留 `getmedia/` 这一层**：`rsync a/x.py b/y.py dst/`
+  会把两个文件直接放进 `dst/`。新建 release 时正确做法是分两批，或者干脆 `cd server && rsync -R`；
+  平铺之后 `import getmedia.platform_qr` 照样能起（旧模块还在），只有用到新模块时才炸。
+  2026-11-29 就这么错过一次，靠 `ls` 发现后 `mv` 回 `getmedia/` 并逐个 md5 复核。
+- **看线上 schema 别用 `immutable=1`**：`file:...?mode=ro&immutable=1` 会忽略 `-wal`，读到的是上次
+  checkpoint 的快照，刚迁移完也会显示旧版本号（本次 schema 22 就被读成了 21）。要读真实状态用
+  `mode=ro`（可读 WAL），或者把 db/wal/shm 三个文件一起拷走。
 - `ops.run_deletions` 要"先收文件名 → 删记录 → 删盘"，顺序反了文件就再也对不上，永久占盘。
 - 测试里写死协议版本号的断言会随升版失效，改成相对计算。
+- **新增 Python 依赖要同时改 `requirements.txt` 和新 release 的 venv**：release 是 `cp -a` 出来的，
+  venv 跟着一起复制，装包必须用 `releases/<新>/venv/bin/python -m pip install`（直接跑
+  `venv/bin/pip` 会因 shebang 指向旧 release 而装进旧环境）。
 
 **Android**
 - **本机数据按账号隔离（0.1.49 起）**，动任何读曲库的代码前先想清楚该用哪个口径：
@@ -245,7 +256,7 @@ sqlite3 "file:路径.db?mode=ro&immutable=1" "…"
 
 接手后第一次动手前：
 
-- [ ] 跑一遍前端 `npm test` 和服务端 `pytest`，确认与 §2 的基线一致（vitest 260 / pytest 544 passed、50 skipped；Android full 742 / free 458）。
+- [ ] 跑一遍前端 `npm test` 和服务端 `pytest`，确认与 §2 的基线一致（vitest 263 / pytest 556 passed、52 skipped；Android full 742 / free 458）。
 - [ ] `git status` 干净、`git log -1` 对得上 §0。
 - [ ] 确认这次改动属于 §4 的哪一类，**按对应流程走完整套**，不要只改代码不部署。
 - [ ] 改完在 `docs/STATUS.local.md` 顶部补一节（起因/改动/部署/验证），并提交。
