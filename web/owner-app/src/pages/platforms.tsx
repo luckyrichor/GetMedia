@@ -14,7 +14,7 @@ import {
   ownerApi, type AuthSession, type Binding, type CredentialState, type OwnerConfig, type PlatformInfo,
 } from '../api';
 import { platformName } from '../labels';
-import { ErrorBox, Field, fmtTime, Loading, relTime } from '../ui';
+import { ErrorBox, Field, fmtTime, Loading } from '../ui';
 
 interface Data {
   platforms: PlatformInfo[];
@@ -187,10 +187,6 @@ export function PlatformsPage() {
   return (
     <>
       <h1>平台授权</h1>
-      <p class="lead">
-        服务器上的列表抓取与下载靠这里保存的登录态。没有授权时用游客身份，能看的更少、更容易被挡。
-      </p>
-
       {err && <ErrorBox message={err} retry={() => void load()} />}
 
       {vaultOff && (
@@ -221,13 +217,12 @@ export function PlatformsPage() {
                   {b && (
                     <div class="kv-grid">
                       <Field label="绑定来源" value={SOURCE_TEXT[b.source] || b.source || '未知'} />
-                      <Field label="绑定时间" value={`${fmtTime(b.bound_at)}（${relTime(b.bound_at)}）`} />
+                      {/* 只留具体时间：用户不要「（1 分钟前）」这种相对时间 */}
+                      <Field label="绑定时间" value={fmtTime(b.bound_at)} />
                       <Field label="凭据" value={c ? `${c.label} · ${c.status}` : '无记录'} />
-                      <Field
-                        label="能否解密"
-                        value={c ? (c.decryptable ? '可以' : '解不开（密钥变了？需要重新授权）') : '—'}
-                      />
-                      {c && <Field label="凭据更新时间" value={fmtTime(c.updated_at)} />}
+                      {/* 「能否解密」与「凭据更新时间」不再展示：前者是内部状态，后者与绑定时间
+                          永远相同（服务端 _save 用同一个 now 写 platform_credentials.updated_at
+                          与 account_platform_bindings.bound_at，且重新绑定是唯一的写入路径）。 */}
                     </div>
                   )}
 
