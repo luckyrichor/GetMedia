@@ -47,7 +47,7 @@ export ANDROID_HOME=/Users/lc/Library/Android/sdk
 
 # 网页（在 web/ 下，npm 依赖已装好）
 cd web && npm run typecheck          # tsc --noEmit
-npm test                             # vitest，基线 260 项
+npm test                             # vitest，基线 266 项（务必在 web/ 下跑，config 在 web/vitest.config.ts）
 npm run build:owner                  # 产物 web/owner-app/dist/
 
 # 服务端（在仓库根）
