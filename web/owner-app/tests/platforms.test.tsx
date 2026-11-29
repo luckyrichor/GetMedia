@@ -57,17 +57,19 @@ afterEach(() => {
 });
 
 describe('平台授权', () => {
-  test('显示绑定与凭据状态，但不出现任何 Cookie 内容', async () => {
+  test('显示绑定来源与时间，不露出凭据内部状态与任何 Cookie 内容', async () => {
     server(ownerRoutes({ 'GET /account/platforms': PLATFORMS, 'GET /account/platform-bindings': BINDINGS }));
     mount('/platforms');
     await until(() => text().includes('哔哩哔哩'));
 
     expect(text()).toContain('已绑定');
     expect(text()).toContain('未绑定');           // 抖音
-    expect(text()).toContain('3 个 Cookie');
-    expect(text()).toContain('可以');             // 能否解密
     expect(text()).toContain('导入 Cookie');      // 绑定来源
     expect(text()).toContain('OAuth：未配置');
+    // 内部状态一律不展示：凭据条数 + active、能否解密、与绑定时间永远相同的「凭据更新时间」
+    expect(text()).not.toContain('个 Cookie');
+    expect(text()).not.toContain('能否解密');
+    expect(text()).not.toContain('凭据更新时间');
     // 卡片右上角只留中文名，不再露出 bilibili / douyin 这种平台 id
     expect(text()).not.toContain('bilibili');
     expect(text()).not.toContain('douyin');

@@ -205,7 +205,6 @@ export function PlatformsPage() {
           <ul class="jobs">
             {data.platforms.map((p) => {
               const b = data.bindings.find((x) => x.platform === p.platform);
-              const c = data.creds.find((x) => x.platform === p.platform);
               return (
                 <li class="job">
                   <div class="job-head">
@@ -219,10 +218,10 @@ export function PlatformsPage() {
                       <Field label="绑定来源" value={SOURCE_TEXT[b.source] || b.source || '未知'} />
                       {/* 只留具体时间：用户不要「（1 分钟前）」这种相对时间 */}
                       <Field label="绑定时间" value={fmtTime(b.bound_at)} />
-                      <Field label="凭据" value={c ? `${c.label} · ${c.status}` : '无记录'} />
-                      {/* 「能否解密」与「凭据更新时间」不再展示：前者是内部状态，后者与绑定时间
-                          永远相同（服务端 _save 用同一个 now 写 platform_credentials.updated_at
-                          与 account_platform_bindings.bound_at，且重新绑定是唯一的写入路径）。 */}
+                      {/* 这里只展示"从哪来、什么时候绑的"。「凭据 N 个 Cookie · active」是内部状态
+                          （active 只表示服务器上有这份记录且没解绑，不代表平台那边还有效），
+                          「能否解密」是故障诊断位，「凭据更新时间」与绑定时间永远相同
+                          （服务端 _save 用同一个 now 写两张表，重新绑定是唯一写入路径）——都不展示。 */}
                     </div>
                   )}
 
