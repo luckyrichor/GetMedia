@@ -1,6 +1,7 @@
 package com.getmedia.app.data.backup
 
 import androidx.room.withTransaction
+import com.getmedia.app.account.SessionStore
 import com.getmedia.app.data.local.AppDatabase
 import com.getmedia.app.data.local.MediaKind
 import com.getmedia.app.data.local.TrackEntity
@@ -172,7 +173,11 @@ class RedownloadRunner(
 
     /** 恢复后统计"待下载"用：本地没有文件、且能从链接重新取的那些。 */
     suspend fun pendingIds(): List<Long> = db.withTransaction {
-        db.trackDao().allNow().filter { it.localPath == null && it.sourceUrl.isNotBlank() && canRedownload(it) }.map { it.id }
+        // 只数当前账号的行：别的账号没下载的文件不归这个账号处理。
+        val account = SessionStore.current.value?.loginName
+        db.trackDao().allOf(account)
+            .filter { it.localPath == null && it.sourceUrl.isNotBlank() && canRedownload(it) }
+            .map { it.id }
     }
 
     companion object {

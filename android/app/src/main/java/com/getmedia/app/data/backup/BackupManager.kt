@@ -286,10 +286,13 @@ object BackupManager {
      */
     private suspend fun localContentCount(): Int {
         val c = context ?: return 0
+        // 按账号数：库是"一台手机一个库"的年代已经过去了（0.1.49），别人的条目不该算进
+        // "我这份备份有多少内容"，更不该被写进我的快照。口径与快照本身一致（见 runCheck）。
+        val account = sessionNow()?.loginName
         return runCatching {
             val db = AppDatabase.get(c)
             val items = db.playlistDao().itemsAll()
-            db.trackDao().allNow().count { MetadataSnapshot.keepInSnapshot(it, items) }
+            db.trackDao().allVisible(account).count { MetadataSnapshot.keepInSnapshot(it, items) }
         }.getOrDefault(0)
     }
 
@@ -583,7 +586,10 @@ object BackupManager {
 
             val db = AppDatabase.get(c)
             val snapshot = MetadataSnapshot.build(
-                tracks = db.trackDao().allNow(),
+                // 只装这个账号的条目（外加还没归属的老行，与同步判重一个口径）。
+                // 用 allNow() 会把别的账号的行一起传上去——0.1.50 真机实测到过：
+                // 登录着 luckyrichor 触发自动备份，luckyrichor 的云端备份里出现了 owner1 的 4 条。
+                tracks = db.trackDao().allVisible(session.loginName),
                 categories = db.categoryDao().allNow(),
                 playlists = db.playlistDao().allNow(),
                 items = db.playlistDao().itemsAll(),

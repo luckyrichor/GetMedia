@@ -4,7 +4,9 @@ import android.content.Context
 import androidx.room.withTransaction
 import com.getmedia.app.account.SessionStore
 import com.getmedia.app.data.backup.BackupManager
+import com.getmedia.app.data.backup.MetadataSnapshot
 import com.getmedia.app.data.cloud.cloudSync
+import com.getmedia.app.data.local.AccountScope
 import com.getmedia.app.data.local.AppDatabase
 import com.getmedia.app.data.local.CategoryEntity
 import com.getmedia.app.data.local.TrackEntity
@@ -73,7 +75,9 @@ class CategoryRepository(private val context: Context) {
 
     suspend fun recursiveTracks(id: Long): List<TrackEntity> {
         val ids = descendants(id, categories.allNow())
-        return tracks.allNow().filter { it.localCategoryId in ids }
+        // 类别是整台设备共用的（没有账号列），但"这个类别里有哪些条目"必须按账号回答：
+        // 不然在 A 账号里点"播放整个类别"会把 B 的条目一起播了。
+        return tracks.allOf(AccountScope.current()).filter { it.localCategoryId in ids }
     }
 
     suspend fun delete(id: Long, cloudIds: Set<Long> = emptySet()): Int {
@@ -84,8 +88,13 @@ class CategoryRepository(private val context: Context) {
             val all = categories.allNow()
             require(all.any { it.id == id }) { "类别不存在" }
             val ids = descendants(id, all)
-            val affected = tracks.allNow().filter { it.localCategoryId in ids }
+            val mine = AccountScope.current()
+            val affected = tracks.allOf(mine).filter { it.localCategoryId in ids }
             deletedIds.addAll(affected.map { it.id })
+            // 别的账号在这个类别下的行**不能删**（它们的文件是别人导入的），
+            // 但类别要没了，只能把它们放回「未分类」——只改归属，不动文件与其它字段。
+            val stranded = tracks.allNow().filter { it.localCategoryId in ids && it.id !in deletedIds }
+            stranded.forEach { tracks.moveDirty(it.id, MetadataSnapshot.DEFAULT_CATEGORY_ID, System.currentTimeMillis()) }
             // 条目被删掉后，含它的播放列表内容也变了：这些列表要重推一次，
             // 否则云端的成员里会留着一串对不上任何条目的引用。
             val touchedLists = playlists.itemsAll()

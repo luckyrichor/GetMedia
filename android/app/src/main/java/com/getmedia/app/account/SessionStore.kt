@@ -91,6 +91,17 @@ object SessionStore {
         state.value = session
     }
 
+    /**
+     * 仅供测试：直接换掉内存里的会话，不落盘。
+     *
+     * 真实路径要走 Keystore 加密（Robolectric 里没有），而一堆"按账号取数"的逻辑
+     * 只关心 `current` 是什么。给一个明确的测试入口，好过让测试去伪造加密文件。
+     */
+    @androidx.annotation.VisibleForTesting
+    internal fun setForTest(session: Session?) {
+        state.value = session
+    }
+
     /** 在现有会话上改几个字段（同意状态、恢复码确认等）；没有会话时什么也不做。 */
     @Synchronized
     fun update(change: (Session) -> Session) {
