@@ -196,6 +196,9 @@ sqlite3 "file:路径.db?mode=ro&immutable=1" "…"
 - 标签要整列对齐：`min-width`（按最长值 em 算，`box-sizing:border-box`，记得加 padding+边框的 16px）
   + `text-align:center` + `font-variant-numeric: tabular-nums`。少一样就差 2~3px。
 - 测试里 `button('删除')` 会同时命中行内和批量条 → 加容器限定（`.selectbar button`）。
+- **CSP 是 `default-src 'self'`，没有 `img-src` 就等于 `img-src 'self'`**：`data:` 图片一律被挡。
+  扫码登录的二维码就是服务端给的 PNG data URI，owner 页的 location 里单独放行 `img-src 'self' data:`；
+  新增任何 data URI 资源（图片、字体）前先想这一步，否则本地测试全绿、线上是一块空白。
 - 核对排版用 puppeteer-core + 本机 Chrome 无头渲染 dist，截图放 `local-artifacts/tmp/preview/`（不入库）。
 
 **服务端**
