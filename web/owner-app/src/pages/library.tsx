@@ -73,6 +73,15 @@ const PLATFORMS = [
   { value: 'douyin', label: '抖音' },
 ];
 
+/** 存放方式（与 `server/getmedia/media.py` 顶部的三种口径一致）。
+ *  「仅元数据」= 服务器只有这一行记录，文件没落盘；另两种是文件真在服务器上。 */
+const STORAGES = [
+  { value: 'all', label: '全部存放方式' },
+  { value: 'metadata', label: '仅元数据' },
+  { value: 'cache', label: '服务器缓存' },
+  { value: 'archive', label: '服务器存储' },
+];
+
 /** 服务器给 owner 通道的请求体上限是 1024 MiB（nginx `client_max_body_size 1024m`）。
  *  以前这里按 200 MiB 挡，是因为更早的 nginx 只有 210m——0.1.44 提到 1024m 之后这道
  *  限制就没必要了，网页端跟着手机端一起放到 1 GB。
@@ -141,6 +150,8 @@ export function LibraryPage() {
   const [kind, setKind] = useState<MediaType>('audio');
   const [q, setQ] = useState('');
   const [platform, setPlatform] = useState('all');
+  /** 存放方式：all / metadata（仅元数据）/ cache / archive */
+  const [storage, setStorage] = useState('all');
   const [onlyFile, setOnlyFile] = useState(false);
   const [from, setFrom] = useState('');
   const [to, setTo] = useState('');
@@ -236,11 +247,11 @@ export function LibraryPage() {
    *  `prev.length ? [] : prev` 是为了空选中时不触发一次多余的重渲染。 */
   useEffect(() => {
     setPage(1);
-  }, [kind, q, platform, onlyFile, from, to, sortField, sortDir, pageSize]);
+  }, [kind, q, platform, storage, onlyFile, from, to, sortField, sortDir, pageSize]);
 
   useEffect(() => {
     setPicked((prev) => (prev.length ? [] : prev));
-  }, [kind, q, platform, onlyFile, from, to, sortField, sortDir, page, pageSize]);
+  }, [kind, q, platform, storage, onlyFile, from, to, sortField, sortDir, page, pageSize]);
 
   const audioN = items.filter((t) => t.media_type === 'audio').length;
   const videoN = items.length - audioN;
@@ -253,6 +264,7 @@ export function LibraryPage() {
     const rows = items.filter((t) => {
       if (t.media_type !== kind) return false;
       if (platform !== 'all' && t.platform !== platform) return false;
+      if (storage !== 'all' && t.storage !== storage) return false;
       if (onlyFile && !t.has_file) return false;
       const ms = t.created_at * 1000;
       if (startMs != null && ms < startMs) return false;
@@ -274,7 +286,7 @@ export function LibraryPage() {
           return dir * (a.created_at - b.created_at) || (a.id - b.id);
       }
     });
-  }, [items, kind, q, platform, onlyFile, from, to, sortField, sortDir]);
+  }, [items, kind, q, platform, storage, onlyFile, from, to, sortField, sortDir]);
 
   const pages = Math.max(1, Math.ceil(filtered.length / pageSize));
   /** 删到只剩一页时页码可能越界，渲染与翻页都按夹住后的页码来，免得出现空页 */
@@ -509,13 +521,24 @@ export function LibraryPage() {
             <div class="filter-select">
               <Select value={platform} options={PLATFORMS} onChange={setPlatform} ariaLabel="按平台筛选" />
             </div>
+            <div class="filter-select">
+              {/* 选了具体存放方式之后，「只看有文件」就是多余（缓存/存储都有文件、仅元数据必然没有），
+                  一并取消勾选并置灰，免得两个条件互相打架筛出空列表。 */}
+              <Select value={storage} options={STORAGES} ariaLabel="按存放方式筛选"
+                      onChange={(v) => {
+                        setStorage(v);
+                        if (v !== 'all') setOnlyFile(false);
+                      }} />
+            </div>
             <span class="date-range-inline">
               <DateInput class="search date" label="起始日期" placeholder="开始" value={from} onInput={setFrom} />
               <span class="sep" aria-hidden="true">至</span>
               <DateInput class="search date" label="结束日期" placeholder="结束" value={to} onInput={setTo} />
             </span>
-            <label class="small muted check-field">
-              <input type="checkbox" checked={onlyFile} aria-label="只看服务器有文件的"
+            <label class={`small muted check-field${storage === 'all' ? '' : ' is-off'}`}
+                   title={storage === 'all' ? undefined : '已按存放方式筛选，这个勾选不再需要'}>
+              <input type="checkbox" checked={onlyFile} disabled={storage !== 'all'}
+                     aria-label="只看服务器有文件的"
                      onChange={(e) => setOnlyFile((e.target as HTMLInputElement).checked)} />
               只看有文件
             </label>
@@ -565,7 +588,9 @@ export function LibraryPage() {
           {shown.length === 0 ? (
             <Empty>
               <strong>没有匹配的条目</strong>
-              <p class="small muted">换个关键词，或放宽时间范围。</p>
+              <p class="small muted">
+                {storage === 'all' ? '换个关键词，或放宽时间范围。' : '换个关键词，或把存放方式切回「全部存放方式」。'}
+              </p>
             </Empty>
           ) : (
             <ul class="tracks">

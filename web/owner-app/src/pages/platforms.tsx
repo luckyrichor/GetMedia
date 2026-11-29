@@ -27,7 +27,8 @@ const QR_STATE_TEXT: Record<string, string> = {
   waiting: '等待扫码：用手机 B 站 App 扫上面的二维码',
   scanned: '已扫码，请在手机上点「确认登录」',
   done: '扫码确认完成，授权已保存',
-  expired: '二维码已过期，请重新发起',
+  expired: '二维码已失效（3 分钟有效），请点「重新生成二维码」',
+  failed: '扫码成功了，但平台没把登录凭据交回来，这次作废——请点「重新生成二维码」再扫一次',
 };
 
 const SOURCE_TEXT: Record<string, string> = {
@@ -43,6 +44,8 @@ export function PlatformsPage() {
   const [session, setSession] = useState<AuthSession | null>(null);
   const [cookie, setCookie] = useState('');
   const [note, setNote] = useState('');
+  const pollTimer = useRef<number | null>(null);
+  const polling = useRef(false);          // 一次只允许一个轮询在飞（定时器与手动点击不并发）
 
   async function load() {
     setErr('');
@@ -83,7 +86,8 @@ export function PlatformsPage() {
   }
 
   async function check(silent = false) {
-    if (!session) return;
+    if (!session || polling.current) return;
+    polling.current = true;
     if (!silent) {
       setBusy(true);
       setErr('');
@@ -100,24 +104,26 @@ export function PlatformsPage() {
             ? session.method === 'qr'
               ? QR_STATE_TEXT[s.qr_state || 'waiting'] || '等待扫码'
               : '还在等待（会话 10 分钟内有效）。'
-            : s.status === 'expired'
-              ? '会话已过期，请重新发起。'
+            : s.status === 'expired' || s.status === 'failed'
+              ? QR_STATE_TEXT[s.status] || '这次授权没完成，请重新发起。'
               : `当前状态：${s.status}`,
       );
       if (s.status === 'done') await load();
     } catch (e) {
-      if (!silent) setErr(messageFor(e));
+      // 自动轮询失败不弹红框（大多是网络抖动），但也不能一声不响——写在提示行里
+      if (silent) setNote(`查询扫码状态失败，正在重试…（${messageFor(e)}）`);
+      else setErr(messageFor(e));
     } finally {
+      polling.current = false;
       if (!silent) setBusy(false);
     }
   }
 
-  // 扫码时自动问状态：2 秒一次，到点就停（done/expired/取消都算结束）
-  const pollTimer = useRef<number | null>(null);
+  // 扫码时自动问状态：3 秒一次（B 站二维码 3 分钟有效，约 60 次足够），到点就停
   const qrLive = session?.method === 'qr' && session.status === 'pending';
   useEffect(() => {
     if (!qrLive) return;
-    pollTimer.current = window.setInterval(() => void check(true), 2000);
+    pollTimer.current = window.setInterval(() => void check(true), 3000);
     return () => {
       if (pollTimer.current) window.clearInterval(pollTimer.current);
       pollTimer.current = null;
@@ -258,17 +264,19 @@ export function PlatformsPage() {
                 <span class="small muted">{session.session_id}</span>
               </div>
               <p class="small muted">
-                会话 10 分钟内有效，到 {fmtTime(session.expires_at)} 失效。方式：
-                {session.method === 'qr' ? '扫码登录' : session.method === 'cookie' ? '导入 Cookie' : '网页登录'}。
+                {session.method === 'qr'
+                  ? `二维码 3 分钟内有效（到 ${fmtTime(session.expires_at)} 失效）。方式：扫码登录。`
+                  : `会话 10 分钟内有效，到 ${fmtTime(session.expires_at)} 失效。方式：${
+                      session.method === 'cookie' ? '导入 Cookie' : '网页登录'}。`}
               </p>
 
               {session.method === 'qr' && (
                 <>
                   <div class="qr-wrap">
-                    {session.qr_image ? (
+                    {session.status === 'pending' && session.qr_image ? (
                       <img class="qr-img" src={session.qr_image} alt="扫码登录二维码" width={192} height={192} />
                     ) : (
-                      <span class="small muted">二维码已失效，请重新发起。</span>
+                      <span class="small muted">二维码已不可用，点「重新生成二维码」再试。</span>
                     )}
                     <div class="small">
                       <div>{QR_STATE_TEXT[session.qr_state || session.status] || session.status}</div>
@@ -276,6 +284,14 @@ export function PlatformsPage() {
                         手机 B 站 App → 我的 → 扫一扫。扫完在手机上点「确认登录」，这页会自动变成「已绑定」。
                       </div>
                       <div class="muted">二维码由服务器向 B 站申请，登录凭据直接落到服务器，不经过这台浏览器。</div>
+                      {session.status !== 'pending' && (
+                        <div class="row-actions">
+                          <button type="button" class="btn small" disabled={busy || vaultOff}
+                                  onClick={() => void start(session.platform, 'qr')}>
+                            重新生成二维码
+                          </button>
+                        </div>
+                      )}
                     </div>
                   </div>
                 </>

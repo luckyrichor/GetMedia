@@ -708,8 +708,8 @@ describe('媒体库', () => {
     // 不再人为拆成两个 .filter-row
     expect(filters.querySelectorAll('.filter-row')).toHaveLength(0);
     expect(filters.querySelector('input[type="search"]')).not.toBeNull();
-    // 平台是自绘下拉，排序是自己的拆分控件（左翻方向 + 右选字段）
-    expect(filters.querySelectorAll('.select')).toHaveLength(1);
+    // 平台与存放方式都是自绘下拉，排序是自己的拆分控件（左翻方向 + 右选字段）
+    expect(filters.querySelectorAll('.select')).toHaveLength(2);
     expect(filters.querySelectorAll('input[type="date"]')).toHaveLength(2);
     expect(filters.querySelector('input[type="checkbox"]')).not.toBeNull();
     expect(filters.querySelector('.sort-split')).not.toBeNull();
@@ -721,6 +721,47 @@ describe('媒体库', () => {
     expect(text()).not.toContain('列表最多取 10000 条');
     // 但"双击标题可改名"这条提示要看得见
     expect(text()).toContain('双击标题可改名');
+  });
+
+  test('按存放方式筛选：仅元数据 / 服务器缓存 / 服务器存储，选了之后「只看有文件」自动取消并置灰', async () => {
+    server(ownerRoutes({
+      [LIST]: {
+        json: {
+          items: [
+            track(1, { storage: 'archive' }),
+            track(2, { storage: 'cache' }),
+            track(3, { storage: 'metadata', has_file: false, bytes: 0 }),
+          ],
+          count: 3,
+        },
+      },
+    }));
+    mount('/library');
+    await until(() => text().includes('曲目 3'));
+
+    const check = () => document.querySelector('.filters input[type="checkbox"]') as HTMLInputElement;
+    const titles = () => Array.from(document.querySelectorAll('.track-title')).map((e) => e.textContent);
+
+    // 先勾「只看有文件」：仅元数据那条被藏起来
+    await click(check());
+    await until(() => !text().includes('曲目 3'));
+    expect(check().checked).toBe(true);
+
+    // 选「仅元数据」：勾选自动取消并置灰，列表只剩那一条
+    await chooseSelect('按存放方式筛选', '仅元数据');
+    await until(() => titles().length === 1 && titles()[0] === '曲目 3');
+    expect(check().checked).toBe(false);
+    expect(check().disabled).toBe(true);
+
+    await chooseSelect('按存放方式筛选', '服务器缓存');
+    await until(() => titles().length === 1 && titles()[0] === '曲目 2');
+
+    await chooseSelect('按存放方式筛选', '服务器存储');
+    await until(() => titles().length === 1 && titles()[0] === '曲目 1');
+
+    await chooseSelect('按存放方式筛选', '全部存放方式');
+    await until(() => titles().length === 3);
+    expect(check().disabled).toBe(false);
   });
 
   test('空库与读取失败两种状态', async () => {

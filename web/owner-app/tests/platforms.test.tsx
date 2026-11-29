@@ -196,7 +196,7 @@ describe('平台授权', () => {
     expect(text()).toContain('已绑定');
   });
 
-  test('扫码：二维码过期就说过期，不假装还在等', async () => {
+  test('扫码：二维码失效就如实说失效，并给「重新生成」', async () => {
     server(ownerRoutes({
       'GET /account/platforms': PLATFORMS,
       'GET /account/platform-bindings': { json: { bindings: [], credentials: [] } },
@@ -211,7 +211,45 @@ describe('平台授权', () => {
     await click(button('扫码登录授权'));
     await until(() => text().includes('等待扫码'));
     await click(button('检查状态'));
-    await until(() => text().includes('会话已过期'));
-    expect(text()).toContain('二维码已过期');
+    await until(() => text().includes('二维码已失效'));
+    expect(buttonsWith('重新生成二维码')).toHaveLength(1);
+    // 失效后二维码图不再展示（避免又去扫一张死码）
+    expect(document.querySelector('.qr-img')).toBeNull();
+  });
+
+  test('扫码：平台没交回凭据时说明这次作废，不假装还在等', async () => {
+    server(ownerRoutes({
+      'GET /account/platforms': PLATFORMS,
+      'GET /account/platform-bindings': { json: { bindings: [], credentials: [] } },
+      'POST /account/platform-auth/start': QR_SESSION,
+      'POST /account/platform-auth/qr/poll': {
+        status: 502,
+        json: { detail: '扫码成功了，但平台没把登录凭据交回来（这次作废），请重新生成二维码再扫一次', code: 'qr_no_cookie' },
+      },
+    }));
+    mount('/platforms');
+    await until(() => text().includes('哔哩哔哩'));
+    await click(button('扫码登录授权'));
+    await until(() => text().includes('等待扫码'));
+    await click(button('检查状态'));
+    await until(() => text().includes('没把登录凭据交回来'));
+    expect(text()).not.toContain('授权完成');
+  });
+
+  test('扫码：自动轮询失败时写在提示行里，不静默', async () => {
+    server(ownerRoutes({
+      'GET /account/platforms': PLATFORMS,
+      'GET /account/platform-bindings': { json: { bindings: [], credentials: [] } },
+      'POST /account/platform-auth/start': QR_SESSION,
+      'POST /account/platform-auth/qr/poll': {
+        status: 502, json: { detail: '查询扫码状态失败，请稍后再试', code: 'qr_poll_failed' },
+      },
+    }));
+    mount('/platforms');
+    await until(() => text().includes('哔哩哔哩'));
+    await click(button('扫码登录授权'));
+    await until(() => text().includes('等待扫码'));
+    // 不点「检查状态」，等自动轮询（3 秒一次）
+    await until(() => text().includes('查询扫码状态失败，正在重试'), 6000);
   });
 });

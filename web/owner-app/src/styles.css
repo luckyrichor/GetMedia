@@ -444,6 +444,9 @@ audio.player-media { background: none; }
 .sort-menu { left: auto; right: 0; min-width: 11rem; }
 .date-field, .check-field { display: flex; align-items: center; gap: 6px; flex: none; }
 .check-field { margin-left: 4px; }
+/* 被别的筛选取代的勾选项：留着位置但不给点，避免两个条件互相打架 */
+.check-field.is-off { opacity: 0.55; }
+.check-field.is-off input { cursor: not-allowed; }
 /* 选择栏：**常驻**一行，高度固定 40px。
    勾选后这一行的内容从「全选 / 本页 N 项」换成「已选 N 项 + 批量动作 + 取消选择」，
    高度不变 → 下面的列表不会被顶下去（这正是"出现/消失不能让列表跳"的做法：
