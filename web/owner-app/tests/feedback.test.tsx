@@ -1,8 +1,12 @@
 /** 5c：反馈收件箱。 */
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import {
-  button, calls, callKeys, cleanup, click, mount, ownerRoutes, server, text, until,
+  ADMIN_ME, button, calls, callKeys, cleanup, click, mount, ownerRoutes, server, text, until,
 } from './harness';
+
+/** 反馈收件箱自 0.1.55 起只有管理员可见，所以这一页的用例都以管理员身份跑。 */
+const adminRoutes = (extra: Parameters<typeof ownerRoutes>[0] = {}) =>
+  ownerRoutes({ 'GET /account/me': { json: ADMIN_ME }, ...extra });
 
 const COUNTS = { new: 2, handled: 1, ignored: 0, all: 3 };
 
@@ -40,7 +44,7 @@ afterEach(() => {
 
 describe('反馈收件箱', () => {
   test('列表：按状态给计数，正文可见，联系方式先不出现', async () => {
-    server(ownerRoutes({
+    server(adminRoutes({
       [LIST]: page([
         item(1, { contact: true }),
         item(2, { status: 'handled', category: 'suggestion', image_count: 2, mail_state: 'pending' }),
@@ -61,7 +65,7 @@ describe('反馈收件箱', () => {
 
   test('详情：点开才请求单条，显示正文、诊断与图片序号地址', async () => {
     const it = item(1, { contact: true, image_count: 1, image_bytes: 2048 });
-    server(ownerRoutes({
+    server(adminRoutes({
       [LIST]: page([it]),
       [`GET /v2/feedback/${it.id}`]: {
         json: {
@@ -90,7 +94,7 @@ describe('反馈收件箱', () => {
   test('改状态：提交 handled，然后从服务端重取列表（不本地猜计数）', async () => {
     const it = item(1);
     let round = 0;
-    server(ownerRoutes({
+    server(adminRoutes({
       [LIST]: () => (round++ === 0 ? page([it]) : page([{ ...it, status: 'handled' }], { counts: { new: 1, handled: 1, ignored: 0, all: 2 } })),
       [`GET /v2/feedback/${it.id}`]: { json: { ...it, contact: '', images: [], diag: {} } },
       [`POST /v2/feedback/${it.id}/status`]: { json: { id: it.id, status: 'handled' } },
@@ -112,7 +116,7 @@ describe('反馈收件箱', () => {
   });
 
   test('空收件箱：说清楚是"没人提交"，不装成加载失败', async () => {
-    server(ownerRoutes({ [LIST]: page([]) }));
+    server(adminRoutes({ [LIST]: page([]) }));
     mount('/feedback');
     await until(() => text().includes('这个筛选下没有反馈'));
     expect(text()).toContain('还没有人提交过反馈');
@@ -120,7 +124,7 @@ describe('反馈收件箱', () => {
 
   test('读取失败：给原因与重试，重试成功后正常渲染', async () => {
     let n = 0;
-    server(ownerRoutes({
+    server(adminRoutes({
       [LIST]: () => (n++ === 0
         ? { status: 503, json: { detail: '服务暂时不可用', code: 'unavailable' } }
         : page([item(1)])),
@@ -132,7 +136,7 @@ describe('反馈收件箱', () => {
   });
 
   test('分页：加载更多带 offset，并显示剩余条数', async () => {
-    server(ownerRoutes({
+    server(adminRoutes({
       [LIST]: page([item(1)], { total: 30, has_more: true }),
       'GET /v2/feedback?status=all&limit=20&offset=1': page([item(2)], { total: 30, offset: 1, has_more: false }),
     }));
@@ -147,7 +151,7 @@ describe('反馈收件箱', () => {
 
   test('筛选：类别与邮件状态等条件拼进请求参数', async () => {
     const filtered = 'GET /v2/feedback?status=all&limit=20&offset=0&category=suggestion&mail_state=pending';
-    server(ownerRoutes({
+    server(adminRoutes({
       [LIST]: page([item(1)]),
       [filtered]: page([item(2, { category: 'suggestion', mail_state: 'pending' })]),
     }));
@@ -168,7 +172,7 @@ describe('反馈收件箱', () => {
     let release!: (v: unknown) => void;
     const gate = new Promise((r) => { release = r; });
     let first = true;
-    server(ownerRoutes({
+    server(adminRoutes({
       'GET /v2/feedback': () => {
         if (first) { first = false; return page([item(1)]); }
         return gate as never;

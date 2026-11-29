@@ -233,8 +233,12 @@ function Shell({ cfg, me }: { cfg: OwnerConfig; me: Me }) {
   const path = useRoute();
   const section = sectionFor(path);
   const Page = PAGES[path];
-  const body =
-    path === '/' ? <Overview cfg={cfg} tier={me.tier} /> : Page ? <Page /> : section ? <Placeholder section={section} /> : <Missing />;
+  // 管理员专属的栏目（权限管理 / 邀请码 / 反馈收件箱 / 库维护）：导航里不显示，
+  // 手输地址也不给看——一律按「页面不存在」处理，与边缘对匿名返回 404 的做法一致。
+  const hidden = section?.adminOnly === true && !isAdmin(me.tier);
+  const body = hidden
+    ? <Missing />
+    : path === '/' ? <Overview cfg={cfg} tier={me.tier} /> : Page ? <Page /> : section ? <Placeholder section={section} /> : <Missing />;
   return (
     <>
       <Header me={me} />

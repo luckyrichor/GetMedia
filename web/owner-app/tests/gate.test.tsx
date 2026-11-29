@@ -24,12 +24,13 @@ describe('owner 认证壳', () => {
     expect(text()).toContain('1 天');
     expect(text()).toContain('200');
     // 导航齐全，且每个栏目都标了交付阶段
-    for (const label of ['反馈收件箱', '媒体库', '单个提取', '批量提取', '定时任务', 'Agent', '平台授权', '库维护', 'AI 视频']) {
+    for (const label of ['平台授权', '媒体库', '单个提取', '批量提取', '定时任务', 'Agent', 'AI 视频']) {
       expect(text()).toContain(label);
     }
-    // 完整版看不到管理员专属的两栏，页头也不加绿色标识
-    expect(text()).not.toContain('权限管理');
-    expect(text()).not.toContain('邀请码');
+    // 完整版看不到四栏管理员专属页，页头也不加绿色标识
+    for (const label of ['权限管理', '邀请码', '反馈收件箱', '库维护']) {
+      expect(text()).not.toContain(label);
+    }
     expect(document.querySelector('.tag.admin')).toBeNull();
   });
 
@@ -115,18 +116,17 @@ describe('owner 认证壳', () => {
       'GET /v2/recreations/capabilities': { json: { available: false, reason: '未配置模型', max_upload_bytes: 209715200, modes: [], retention_days: 14, storage: { quota: 1, used: 0, ai_bytes: 0, ai_files: 0 } } },
       'GET /v2/recreations': { json: { recreations: [] } },
     });
-    // 完整版能看到的九栏，每个栏目都注册了真实页面，所以"还没实现"这句话不该再出现在任何一栏
+    // 完整版能看到的七栏（0.1.55 起反馈收件箱与库维护只给管理员），每个栏目都注册了真实页面，
+    // 所以"还没实现"这句话不该再出现在任何一栏
     const sections = visibleSections(ME.tier);
-    expect(sections.length).toBe(9);
+    expect(sections.length).toBe(7);
     const markers: Record<string, string> = {
-      '/feedback': '这个筛选下没有反馈',
       '/library': '媒体库里还没有内容',
       '/extract': '还没有提取任务',
       '/creators': '还没有批量任务',
       '/schedules': '还没有定时任务',
       '/agent': '还没有会话',
       '/platforms': '哔哩哔哩',
-      '/maintenance': '提取失败上报',
       '/ai': '还没有重建项目',
     };
     for (const s of sections) {
@@ -144,10 +144,15 @@ describe('owner 认证壳', () => {
     server({ 'GET /v2/config/owner': { json: CONFIG }, 'GET /account/me': { json: ADMIN_ME } });
     mount();
     await until(() => text().includes('概览'));
-    // 十一个栏目：九栏 + 两个管理员专属页，且「权限管理」排在「概览」之后
+    // 十一个栏目：七栏通用 + 四个管理员专属页
     expect(SECTIONS.length).toBe(11);
     const nav = Array.from(document.querySelectorAll('nav.side a')).map((a) => a.textContent);
-    expect(nav.slice(0, 3)).toEqual(['概览', '权限管理', '邀请码']);
+    // 用户定的顺序：概览 → 权限管理 → 邀请码 → 平台授权 → 媒体库 → 单个提取 → 批量提取 →
+    // 定时任务 → Agent → AI 视频 → 反馈收件箱 → 库维护
+    expect(nav).toEqual([
+      '概览', '权限管理', '邀请码', '平台授权', '媒体库', '单个提取', '批量提取',
+      '定时任务', 'Agent', 'AI 视频', '反馈收件箱', '库维护',
+    ]);
     expect(document.querySelector('.top .tag.admin')?.textContent).toBe('管理员');
   });
 
@@ -180,7 +185,7 @@ describe('owner 认证壳', () => {
       visibleSections(ME.tier).map((s) => s.label),
     );
     const first = cards[0] as HTMLAnchorElement;
-    expect(first.getAttribute('href')).toContain('/feedback');
+    expect(first.getAttribute('href')).toContain('/platforms');
     expect(first.querySelector('.sec-desc')?.getAttribute('title')).toBe(visibleSections(ME.tier)[0]!.blurb);
     // 图标是内联 SVG，不带任何文字（读屏只念栏目名）
     expect(first.querySelector('.sec-ico svg')).not.toBeNull();
@@ -193,7 +198,7 @@ describe('owner 认证壳', () => {
     await until(() => text().includes('概览'));
     const current = () => Array.from(document.querySelectorAll('nav.side a[aria-current="page"]')).map((a) => a.textContent);
     expect(current()).toEqual(['概览']);
-    expect(document.querySelectorAll('nav.side a')).toHaveLength(10);
+    expect(document.querySelectorAll('nav.side a')).toHaveLength(8);
 
     cleanup();
     mount('/library');

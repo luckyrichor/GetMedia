@@ -72,17 +72,20 @@ afterEach(() => {
 });
 
 describe('权限管理', () => {
-  test('完整版账号：导航里没有这一栏，直接输地址也只给「无权访问」', async () => {
+  test('完整版账号：导航里没有这一栏，直接输地址也只给「页面不存在」', async () => {
     server(ownerRoutes({
       'GET /v2/admin/accounts': { status: 403, json: { detail: '需要管理员权限', code: 'forbidden_tier' } },
     }));
     mount('/accounts');
-    await until(() => text().includes('无权访问'));
-    // 导航里看不到这两栏
+    // 0.1.55 起管理员专属栏目在手输地址时按「页面不存在」处理（与边缘对匿名回 404 一致），
+    // 不再先把页面渲染出来、再由接口 403 说「无权访问」——连这个页面存在都不承认。
+    await until(() => text().includes('页面不存在'));
     const nav = Array.from(document.querySelectorAll('nav.side a')).map((a) => a.textContent);
     expect(nav).not.toContain('权限管理');
     expect(nav).not.toContain('邀请码');
     expect(text()).not.toContain('账号总数');
+    // 一个请求都不该发出去（页面根本没渲染）
+    expect(callKeys().some((k) => k.includes('/v2/admin/accounts'))).toBe(false);
   });
 
   test('列表：统计条、等级徽章、待注销的「还剩 N 天」都渲染出来（整行单行）', async () => {

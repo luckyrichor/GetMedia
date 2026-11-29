@@ -1,6 +1,10 @@
 /** 5e：库维护。 */
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
-import { button, calls, cleanup, click, mount, ownerRoutes, server, text, until } from './harness';
+import { ADMIN_ME, button, calls, cleanup, click, mount, ownerRoutes, server, text, until } from './harness';
+
+/** 库维护自 0.1.55 起只有管理员可见，所以这一页的用例都以管理员身份跑。 */
+const adminRoutes = (extra: Parameters<typeof ownerRoutes>[0] = {}) =>
+  ownerRoutes({ 'GET /account/me': { json: ADMIN_ME }, ...extra });
 
 const STORAGE = {
   json: {
@@ -35,7 +39,7 @@ afterEach(() => {
 
 describe('库维护', () => {
   test('占用：归档/缓存 对配额，按存放方式列出条目', async () => {
-    server(ownerRoutes({
+    server(adminRoutes({
       'GET /v2/maintenance/storage': STORAGE,
       'GET /v2/diagnostics/extractions?limit=50': REPORTS,
     }));
@@ -53,7 +57,7 @@ describe('库维护', () => {
 
   test('清理缓存：确认后提交并显示释放量，然后刷新占用', async () => {
     let round = 0;
-    server(ownerRoutes({
+    server(adminRoutes({
       'GET /v2/maintenance/storage': () => (round++ === 0 ? STORAGE
         : { json: { ...STORAGE.json, used: { archive: 300 * 1024 * 1024, cache: 0 } } }),
       'GET /v2/diagnostics/extractions?limit=50': REPORTS,
@@ -75,7 +79,7 @@ describe('库维护', () => {
   });
 
   test('孤儿文件：显示删除个数', async () => {
-    server(ownerRoutes({
+    server(adminRoutes({
       'GET /v2/maintenance/storage': STORAGE,
       'GET /v2/diagnostics/extractions?limit=50': REPORTS,
       'POST /v2/maintenance/orphans': { json: { removed: 3 } },
@@ -90,7 +94,7 @@ describe('库维护', () => {
   });
 
   test('失败上报：列出阶段、错误码与说明；空时说清楚', async () => {
-    server(ownerRoutes({
+    server(adminRoutes({
       'GET /v2/maintenance/storage': STORAGE,
       'GET /v2/diagnostics/extractions?limit=50': REPORTS,
     }));
@@ -101,7 +105,7 @@ describe('库维护', () => {
     expect(text()).toContain('阶段：download');
     cleanup();
 
-    server(ownerRoutes({
+    server(adminRoutes({
       'GET /v2/maintenance/storage': STORAGE,
       'GET /v2/diagnostics/extractions?limit=50': { json: { reports: [] } },
     }));
@@ -111,7 +115,7 @@ describe('库维护', () => {
 
   test('读取失败：给原因与重试', async () => {
     let round = 0;
-    server(ownerRoutes({
+    server(adminRoutes({
       'GET /v2/maintenance/storage': () => (round++ === 0
         ? { status: 500, json: { detail: '统计失败', code: 'storage_error' } }
         : STORAGE),
@@ -131,7 +135,7 @@ describe('库维护', () => {
         used: { archive: 500 * 1024 * 1024, cache: 1024 ** 3 },
       },
     };
-    server(ownerRoutes({
+    server(adminRoutes({
       'GET /v2/maintenance/storage': withAi,
       'GET /v2/diagnostics/extractions?limit=50': { json: { reports: [] } },
       'POST /v2/recreations/gc': { json: { projects: 2, freed_bytes: 200 * 1024 * 1024, days: 14, dry_run: false } },

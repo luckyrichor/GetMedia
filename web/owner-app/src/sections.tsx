@@ -4,8 +4,9 @@
  * `app.tsx` 的 `PAGES` 里注册页面时，会落到占位页并把**后端接口**与**还差什么**写清楚，
  * 而不是渲染一片空白。`endpoints` / `missing` 也只被占位页消费，真实页面上不显示。
  *
- * 后两栏（权限管理、邀请码）带 `adminOnly`：`full` 账号能进管理台，但看不到、也进不去这两页；
- * 服务端同样按 `require_tier("admin")` 拒掉，界面只是不给人点。
+ * 权限管理、邀请码、反馈收件箱、库维护四栏带 `adminOnly`：`full` 账号能进管理台，
+ * 但看不到、手输地址也进不去（`app.tsx` 的 Shell 直接按「页面不存在」处理）；
+ * 前两栏服务端另有 `require_tier("admin")` 兜底。
  */
 import { isAdmin } from '@shared/api';
 import type { OwnerConfig } from './api';
@@ -60,18 +61,19 @@ export const SECTIONS: Section[] = [
     missing: '明文只出现一次，关掉面板就查不回来；不能手工作废未使用的码；码固定 1 天有效、一码一人；已使用的码 1 天后与过期未用的码一起被物理删除，所以没有长期追溯。',
   },
   {
-    path: '/feedback',
-    label: '反馈收件箱',
-    phase: '5c',
+    path: '/platforms',
+    label: '平台授权',
+    phase: '5e',
     done: true,
-    blurb: '查看用户提交的问题与图片，标记处理状态。',
+    blurb: '查看各平台凭据状态，重新授权或解绑。',
     endpoints: [
-      { method: 'GET', path: '/v2/feedback', note: '分页 + 状态筛选 + 各状态计数' },
-      { method: 'GET', path: '/v2/feedback/{id}', note: '正文、诊断、图片清单' },
-      { method: 'GET', path: '/v2/feedback/{id}/images/{n}', note: '按序号取图，不接受文件名' },
-      { method: 'POST', path: '/v2/feedback/{id}/status', note: 'new / handled / ignored，同值幂等' },
+      { method: 'GET', path: '/account/platforms', note: '平台、可用授权方式、OAuth 是否配置' },
+      { method: 'GET', path: '/account/platform-bindings', note: '绑定状态 + 凭据状态（不含 Cookie）' },
+      { method: 'POST', path: '/account/platform-auth/start', note: '建授权会话（10 分钟）' },
+      { method: 'POST', path: '/account/platform-auth/cookie', note: '导入 Cookie，加密入库 + 写 600 权限文件' },
+      { method: 'POST', path: '/account/platform-bindings/{platform}/unbind', note: '解绑，不动媒体数据' },
     ],
-    missing: '不能回复用户（反馈没有回信通道）、不能搜索正文、不能批量处理；保留期清理仍由后台任务按 90/180 天执行。',
+    missing: '抖音开放平台 OAuth 未配置时只能走网页登录或导入 Cookie；网页不显示、也取不到任何 Cookie 明文（服务端本来就不返回）。',
   },
   {
     path: '/library',
@@ -145,35 +147,6 @@ export const SECTIONS: Section[] = [
     missing: '网页**不领取动作**（claim 由手机端做，代领会把状态推到进行中却没人执行），也不做流式输出；模型未配置时只有规则应答。',
   },
   {
-    path: '/platforms',
-    label: '平台授权',
-    phase: '5e',
-    done: true,
-    blurb: '查看各平台凭据状态，重新授权或解绑。',
-    endpoints: [
-      { method: 'GET', path: '/account/platforms', note: '平台、可用授权方式、OAuth 是否配置' },
-      { method: 'GET', path: '/account/platform-bindings', note: '绑定状态 + 凭据状态（不含 Cookie）' },
-      { method: 'POST', path: '/account/platform-auth/start', note: '建授权会话（10 分钟）' },
-      { method: 'POST', path: '/account/platform-auth/cookie', note: '导入 Cookie，加密入库 + 写 600 权限文件' },
-      { method: 'POST', path: '/account/platform-bindings/{platform}/unbind', note: '解绑，不动媒体数据' },
-    ],
-    missing: '抖音开放平台 OAuth 未配置时只能走网页登录或导入 Cookie；网页不显示、也取不到任何 Cookie 明文（服务端本来就不返回）。',
-  },
-  {
-    path: '/maintenance',
-    label: '库维护',
-    phase: '5e',
-    done: true,
-    blurb: '看存储水位、清理缓存与孤儿文件、看提取失败上报。',
-    endpoints: [
-      { method: 'GET', path: '/v2/maintenance/storage', note: '按存放方式的条目与字节、配额与已用' },
-      { method: 'POST', path: '/v2/maintenance/prune-cache', note: '删过期缓存，顺手退回"元数据"' },
-      { method: 'POST', path: '/v2/maintenance/orphans', note: '删没有记录指向的文件' },
-      { method: 'GET', path: '/v2/diagnostics/extractions', note: '最近 50 条失败上报' },
-    ],
-    missing: '清理没有 dry-run（只有执行前的说明与二次确认）；上报列表只有 50 条、不能按平台筛；不能手动改配额（配额在服务端配置里）。',
-  },
-  {
     path: '/ai',
     label: 'AI 视频',
     phase: '5f',
@@ -191,6 +164,35 @@ export const SECTIONS: Section[] = [
       { method: 'POST', path: '/v2/recreations/gc', note: '清理到期项目文件（保留记录）' },
     ],
     missing: '不能删除项目、不能下载产物（只给播放与"标记已保存"）；进度是 worker 自己写的百分比，没有分阶段说明；服务端默认关闭（`GETMEDIA_AI_ENABLED=false`），关闭时整页只读。',
+  },  {
+    path: '/feedback',
+    label: '反馈收件箱',
+    phase: '5c',
+    done: true,
+    adminOnly: true,
+    blurb: '查看用户提交的问题与图片，标记处理状态。',
+    endpoints: [
+      { method: 'GET', path: '/v2/feedback', note: '分页 + 状态筛选 + 各状态计数' },
+      { method: 'GET', path: '/v2/feedback/{id}', note: '正文、诊断、图片清单' },
+      { method: 'GET', path: '/v2/feedback/{id}/images/{n}', note: '按序号取图，不接受文件名' },
+      { method: 'POST', path: '/v2/feedback/{id}/status', note: 'new / handled / ignored，同值幂等' },
+    ],
+    missing: '不能回复用户（反馈没有回信通道）、不能搜索正文、不能批量处理；保留期清理仍由后台任务按 90/180 天执行。',
+  },
+  {
+    path: '/maintenance',
+    label: '库维护',
+    phase: '5e',
+    done: true,
+    adminOnly: true,
+    blurb: '看存储水位、清理缓存与孤儿文件、看提取失败上报。',
+    endpoints: [
+      { method: 'GET', path: '/v2/maintenance/storage', note: '按存放方式的条目与字节、配额与已用' },
+      { method: 'POST', path: '/v2/maintenance/prune-cache', note: '删过期缓存，顺手退回"元数据"' },
+      { method: 'POST', path: '/v2/maintenance/orphans', note: '删没有记录指向的文件' },
+      { method: 'GET', path: '/v2/diagnostics/extractions', note: '最近 50 条失败上报' },
+    ],
+    missing: '清理没有 dry-run（只有执行前的说明与二次确认）；上报列表只有 50 条、不能按平台筛；不能手动改配额（配额在服务端配置里）。',
   },
 ];
 
