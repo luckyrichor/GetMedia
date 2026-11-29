@@ -17,7 +17,7 @@ log = logging.getLogger("getmedia.platform_auth_api")
 class StartBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     platform: Literal["bilibili", "douyin"]
-    method: Literal["webview", "cookie"] = "webview"
+    method: Literal["qr", "webview", "cookie"] = "webview"
 
 
 class SessionBody(BaseModel):
@@ -31,8 +31,9 @@ class CookieBody(BaseModel):
     cookie: str = Field(min_length=1, max_length=16384)
 
 
-def register(app, guard, engine, clock, *, vault, oauth_configured: bool = False) -> PlatformAuthService:
-    service = PlatformAuthService(engine, app.state.settings, clock, vault)
+def register(app, guard, engine, clock, *, vault, oauth_configured: bool = False,
+             qr=None) -> PlatformAuthService:
+    service = PlatformAuthService(engine, app.state.settings, clock, vault, qr=qr)
     app.state.platform_auth = service
 
     def _err(exc: AuthError) -> None:
@@ -58,6 +59,14 @@ def register(app, guard, engine, clock, *, vault, oauth_configured: bool = False
     def status(body: SessionBody, ctx: AuthCtx = Depends(guard)):
         try:
             return service.status(ctx.user_id, body.session_id)
+        except AuthError as exc:
+            _err(exc)
+
+    @app.post("/account/platform-auth/qr/poll")
+    def qr_poll(body: SessionBody, ctx: AuthCtx = Depends(guard)):
+        """扫了吗 / 扫了还没确认 / 确认了（这时候 Cookie 已经落库）。"""
+        try:
+            return service.poll_qr(ctx.user_id, body.session_id)
         except AuthError as exc:
             _err(exc)
 

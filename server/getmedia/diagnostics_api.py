@@ -20,8 +20,14 @@ class ReportBody(BaseModel):
     track_id: int | None = None
 
 
-def register(app, guard, engine, clock) -> DiagnosticsService:
+def register(app, guard, engine, clock, *, admin_guard=None) -> DiagnosticsService:
+    """上报给完整版（手机端要能回传）；查询只给管理员，且是跨账号口径。
+
+    查询侧传 ``user_id=None``：运营打开库维护页要看的是"全站失败长什么样"，
+    只筛自己那份等于什么都看不见。普通账号根本进不来（403），所以不存在越权读。
+    """
     service = DiagnosticsService(engine, app.state.settings, clock)
+    admin = admin_guard or guard
     app.state.diagnostics = service
 
     @app.post("/v2/diagnostics/extractions", status_code=201)
@@ -32,21 +38,21 @@ def register(app, guard, engine, clock) -> DiagnosticsService:
 
     @app.get("/v2/diagnostics/extractions")
     def list_reports(limit: int = Query(100, ge=1, le=500), platform: str | None = None,
-                     ctx: AuthCtx = Depends(guard)):
-        return {"reports": service.list(ctx.user_id, limit=limit, platform=platform)}
+                     _ctx: AuthCtx = Depends(admin)):
+        return {"reports": service.list(None, limit=limit, platform=platform)}
 
     @app.get("/v2/diagnostics/extractions/{report_id}")
-    def get_report(report_id: str, ctx: AuthCtx = Depends(guard)):
+    def get_report(report_id: str, _ctx: AuthCtx = Depends(admin)):
         try:
-            return service.get(ctx.user_id, int(report_id))
+            return service.get(None, int(report_id))
         except (ValueError, ReportError) as exc:
             if isinstance(exc, ReportError):
                 raise ApiError(exc.status, exc.code, exc.detail) from exc
             raise ApiError(404, "report_not_found", "上报记录不存在") from None
 
     @app.get("/v2/diagnostics/summary")
-    def summary(days: int = Query(7, ge=1, le=90), ctx: AuthCtx = Depends(guard)):
-        return {"days": days, "groups": service.summary(ctx.user_id, days)}
+    def summary(days: int = Query(7, ge=1, le=90), _ctx: AuthCtx = Depends(admin)):
+        return {"days": days, "groups": service.summary(None, days)}
 
     return service
 

@@ -1,7 +1,7 @@
 """P2f：提取失败上报。"""
 from __future__ import annotations
 
-from conftest import hdr, make_owner
+from conftest import admin_token, hdr, make_owner
 
 
 def report(env, token, **body):
@@ -18,25 +18,42 @@ def test_report_and_list(open_reg):
     rid = r.json()["id"]
     assert r.json()["error_code"] == "http_412"
 
-    listed = open_reg.client.get("/v2/diagnostics/extractions", headers=hdr(token)).json()["reports"]
+    admin = admin_token(open_reg)
+    listed = open_reg.client.get("/v2/diagnostics/extractions", headers=hdr(admin)).json()["reports"]
     assert [x["id"] for x in listed] == [rid]
-    assert open_reg.client.get(f"/v2/diagnostics/extractions/{rid}", headers=hdr(token)).json()["platform"] == "bilibili"
+    assert open_reg.client.get(f"/v2/diagnostics/extractions/{rid}",
+                               headers=hdr(admin)).json()["platform"] == "bilibili"
 
     report(open_reg, token, platform="douyin", error_code="captcha")
-    summary = open_reg.client.get("/v2/diagnostics/summary?days=7", headers=hdr(token)).json()["groups"]
+    summary = open_reg.client.get("/v2/diagnostics/summary?days=7", headers=hdr(admin)).json()["groups"]
     assert {(g["platform"], g["error_code"], g["n"]) for g in summary} == {("bilibili", "http_412", 1),
                                                                           ("douyin", "captcha", 1)}
 
 
-def test_report_is_isolated(open_reg):
+def test_reads_are_admin_only_and_cover_all_accounts(open_reg):
+    """上报照旧给完整版；读是运营看板，只给管理员，且是跨账号口径。"""
     ta = make_owner(open_reg, name="owner_a")
     tb = make_owner(open_reg, name="owner_b")
     rid = report(open_reg, ta).json()["id"]
-    assert open_reg.client.get(f"/v2/diagnostics/extractions/{rid}", headers=hdr(tb)).status_code == 404
-    assert open_reg.client.get("/v2/diagnostics/extractions", headers=hdr(tb)).json()["reports"] == []
+    report(open_reg, tb, platform="douyin")
+
+    # 完整版自己读不了（哪怕是自己上报的）
+    assert open_reg.client.get("/v2/diagnostics/extractions", headers=hdr(ta)).status_code == 403
+    assert open_reg.client.get(f"/v2/diagnostics/extractions/{rid}", headers=hdr(ta)).status_code == 403
+    assert open_reg.client.get("/v2/diagnostics/summary", headers=hdr(ta)).status_code == 403
+    # 匿名更不行
+    assert open_reg.client.get("/v2/diagnostics/extractions").status_code == 401
+
+    admin = admin_token(open_reg)
+    ids = [x["id"] for x in open_reg.client.get("/v2/diagnostics/extractions",
+                                                headers=hdr(admin)).json()["reports"]]
+    assert sorted(ids) == [rid, rid + 1]          # 两个账号的都看得见
+    assert open_reg.client.get(f"/v2/diagnostics/extractions/{rid}",
+                               headers=hdr(admin)).json()["platform"] == "bilibili"
 
 
 def test_report_validation(open_reg):
     token = make_owner(open_reg, name="boss")
     assert report(open_reg, token, detail="x" * 2001).status_code == 422
-    assert open_reg.client.get("/v2/diagnostics/extractions/999", headers=hdr(token)).status_code == 404
+    admin = admin_token(open_reg)
+    assert open_reg.client.get("/v2/diagnostics/extractions/999", headers=hdr(admin)).status_code == 404

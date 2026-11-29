@@ -8,7 +8,7 @@ from urllib.parse import quote
 import pytest
 from fastapi.testclient import TestClient
 
-from conftest import Clock, hdr, make_owner  # noqa: F401  (Clock 仅用于类型参考)
+from conftest import Clock, hdr, make_admin, make_owner, register  # noqa: F401  (Clock 仅用于类型参考)
 from getmedia.alerts import RecordingAlertSink
 from getmedia.api import create_app
 from getmedia.config import testing_settings as make_settings
@@ -55,6 +55,8 @@ def menv(tmp_path):
     env = build(tmp_path)
     env.app.state.runtime.write(registration_open=True)
     env.token = make_owner(env, name="boss")
+    # 库维护（/v2/maintenance/*）只认管理员：完整版账号进不去
+    env.admin = make_admin(env, name="root")
     return env
 
 
@@ -155,7 +157,7 @@ def test_cache_expiry_and_prune(menv):
     assert (menv.tmp / "cache").is_dir()
 
     menv.clock.advance(menv.settings.cache_ttl_seconds + 1)
-    out = menv.client.post("/v2/maintenance/prune-cache", headers=hdr(menv.token)).json()
+    out = menv.client.post("/v2/maintenance/prune-cache", headers=hdr(menv.admin)).json()
     assert out["rows"] == 1
     assert list((menv.tmp / "cache").iterdir()) == []
     after = menv.client.get(f"/v2/tracks/{tid}", headers=hdr(menv.token)).json()
@@ -245,7 +247,7 @@ def test_other_user_cannot_read_track(tmp_path):
 
 def test_storage_report(menv):
     extract(menv, storage="archive")
-    body = menv.client.get("/v2/maintenance/storage", headers=hdr(menv.token)).json()
+    body = menv.client.get("/v2/maintenance/storage", headers=hdr(menv.admin)).json()
     assert body["by_storage"]["archive"]["tracks"] == 1
     assert body["used"]["archive"] == len(PAYLOAD)
     assert body["quota"]["archive"] == menv.settings.archive_quota_bytes
@@ -253,9 +255,21 @@ def test_storage_report(menv):
 
 def test_all_media_routes_are_owner_only(menv):
     for method, path in [("GET", "/v2/tracks"), ("POST", "/v2/tracks"), ("GET", "/v2/sync"),
-                         ("GET", "/v2/media/1"), ("POST", "/v2/resolve"), ("POST", "/v2/extract"),
-                         ("GET", "/v2/maintenance/storage")]:
+                         ("GET", "/v2/media/1"), ("POST", "/v2/resolve"), ("POST", "/v2/extract")]:
         assert menv.client.request(method, path, json={} if method == "POST" else None).status_code == 401
+    # 免费账号（已登录）也一样进不去
+    free = register(menv, name="free_guy").json()["session"]["token"]
+    assert menv.client.get("/v2/tracks", headers=hdr(free)).status_code == 403
+
+
+def test_maintenance_routes_are_admin_only(menv):
+    """库维护是运营动作（清缓存、清孤儿），完整版也不行；匿名 401、完整版 403、管理员 200。"""
+    for method, path in [("GET", "/v2/maintenance/storage"), ("POST", "/v2/maintenance/prune-cache"),
+                         ("POST", "/v2/maintenance/orphans")]:
+        kw = {"json": {}} if method == "POST" else {}
+        assert menv.client.request(method, path, **kw).status_code == 401
+        assert menv.client.request(method, path, headers=hdr(menv.token), **kw).status_code == 403
+        assert menv.client.request(method, path, headers=hdr(menv.admin), **kw).status_code == 200
 
 
 # ---------- 下载到本机（?download=1） ----------
@@ -767,7 +781,7 @@ def test_delete_local_removes_bytes_and_keeps_tombstone(menv):
     assert row["deleted"] is True and row["has_file"] is False
     assert row["storage"] == "metadata" and row["bytes"] == 0
     # 归档池的占用跟着归零
-    used = menv.client.get("/v2/maintenance/storage", headers=hdr(menv.token)).json()["used"]
+    used = menv.client.get("/v2/maintenance/storage", headers=hdr(menv.admin)).json()["used"]
     assert used["archive"] == 0
 
 

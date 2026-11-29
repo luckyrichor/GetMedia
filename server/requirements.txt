@@ -6,6 +6,8 @@ cryptography==50.0.1
 Pillow==12.3.0
 python-multipart==0.0.32
 httpx==0.28.1
+# 扫码登录：把平台的登录二维码画成 PNG（纯 Python，无额外依赖，服务端直接给 data URI）
+segno==1.6.6
 uvicorn==0.54.0
 # 抖音浏览器桥接：让页面自己生成 uifid/msToken/a_bogus 并签名（直连缺这几个参数会被 Argus 拦）。
 # pip 只装 Python 包；Chromium 需要另外 `playwright install chromium`，且路径由

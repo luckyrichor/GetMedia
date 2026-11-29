@@ -1,8 +1,8 @@
-"""反馈收件箱（owner 侧读接口，P5c）。
+"""反馈邮件箱（管理员侧读接口，P5c）。
 
 与 ``POST /v2/feedback`` 相反方向：这条通道**跨账号**读所有人的反馈，所以：
 
-- 全部路由都挂 ``require_tier("owner")``，再由 nginx 的 owner 通道挡一层；
+- 全部路由都挂 ``require_tier("admin")``（曾经是完整版级，已按"四栏只给管理员"收紧）；
 - 列表不返回提交者的登录名，只给账号编号前 8 位（与反馈邮件"只发编号"的口径一致）；
 - 图片按条目 + 序号取，路径只从库里的白名单取，不接受调用方传文件名（避免目录穿越）；
 - 改状态写审计（``feedback_status``），审计里只记编号与目标状态。
@@ -218,7 +218,7 @@ class FeedbackAdmin:
 
 
 def register(app, guard, engine, clock=time.time, *, audit) -> FeedbackAdmin:
-    """挂载反馈收件箱路由（全部 owner 级）。"""
+    """挂载反馈邮件箱路由（全部管理员级）。"""
     admin = FeedbackAdmin(engine, app.state.settings, clock)
     app.state.feedback_admin = admin
 

@@ -94,3 +94,11 @@ def make_admin(env, name="root", password="correct horse 1"):
     with env.app.state.engine.begin() as c:
         c.execute(text("UPDATE users SET tier='admin' WHERE id=:u"), {"u": uid})
     return token
+
+
+def admin_token(env):
+    """同一个 env 里只要一个管理员（登录名唯一），重复调用返回同一令牌。"""
+    tok = getattr(env, "_admin_token", None)
+    if tok is None:
+        tok = env._admin_token = make_admin(env)
+    return tok

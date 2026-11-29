@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from conftest import hdr, make_owner
+from conftest import hdr, make_admin, make_owner
 from getmedia.alerts import RecordingAlertSink
 from getmedia.api import create_app
 from getmedia.config import testing_settings as make_settings
@@ -43,6 +43,8 @@ def build(tmp_path, *, ai_enabled=False, **settings_kw):
 
     e = E()
     e.app, e.client, e.token, e.clock, e.tmp, e.settings = app, client, token, clock, tmp_path, settings
+    # 库维护（/v2/maintenance/*）只认管理员，测试里另开一个管理员账号
+    e.admin = make_admin(_EnvProxy(app, client), name="root")
     return e
 
 

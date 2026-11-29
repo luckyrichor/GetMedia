@@ -5,6 +5,11 @@
    数据库里存的是 ``CredentialVault.seal()`` 的密文，接口从不回显明文。
 2. 抖音开放平台 OAuth（C 方案）在未配置 ``client_key``/回调时保持禁用，回调接口返回 501。
 3. 解绑只删绑定与凭据文件，不动任何媒体数据。
+
+授权方式三种，落到同一个 ``_save()``：
+- ``qr``：手机 App 扫服务端给出的二维码，平台把 Cookie 交回服务端（B 站支持，抖音不支持）；
+- ``cookie``：用户自己粘贴 Cookie；
+- ``webview``：手机 App 内的网页登录（只是建会话占位，真正的登录在端上完成）。
 """
 from __future__ import annotations
 
@@ -19,12 +24,15 @@ from sqlalchemy.engine import Engine
 
 from .config import Settings
 from .credentials import CredentialError, CredentialVault
+from .platform_qr import QrError, QrLogin
 
 log = logging.getLogger("getmedia.platform_auth")
 
 PLATFORMS = {
-    "bilibili": {"name": "哔哩哔哩", "methods": ["webview", "cookie"], "hint": "需要 SESSDATA 等登录 Cookie"},
-    "douyin": {"name": "抖音", "methods": ["webview", "cookie"], "hint": "需要 sessionid / ttwid 等登录 Cookie"},
+    "bilibili": {"name": "哔哩哔哩", "methods": ["qr", "webview", "cookie"],
+                 "hint": "推荐扫码登录；也可以粘贴 SESSDATA 等登录 Cookie"},
+    "douyin": {"name": "抖音", "methods": ["webview", "cookie"],
+               "hint": "需要 sessionid / ttwid 等登录 Cookie（抖音的扫码登录要签名，暂不支持）"},
 }
 SESSION_TTL = 600
 MAX_COOKIE = 16 * 1024
@@ -71,15 +79,15 @@ def netscape(jar: dict[str, str], platform: str) -> str:
 
 
 class PlatformAuthService:
-    def __init__(self, engine: Engine, settings: Settings, clock, vault: CredentialVault):
+    def __init__(self, engine: Engine, settings: Settings, clock, vault: CredentialVault, qr: QrLogin | None = None):
         self.engine, self.s, self.clock, self.vault = engine, settings, clock, vault
+        self.qr = qr or QrLogin()
 
     def now(self) -> int:
         return int(self.clock())
 
     # ---------- 平台与绑定 ----------
-    @staticmethod
-    def platforms() -> list[dict]:
+    def platforms(self) -> list[dict]:
         return [{"platform": k, "name": v["name"], "methods": v["methods"], "hint": v["hint"],
                  "oauth": "unconfigured"} for k, v in PLATFORMS.items()]
 
@@ -96,19 +104,37 @@ class PlatformAuthService:
     def start(self, user_id: str, platform: str, method: str = "webview") -> dict:
         if platform not in PLATFORMS:
             raise AuthError("unknown_platform", f"不支持的平台：{platform}")
+        if method == "qr" and not self.qr.supports(platform):
+            raise AuthError("qr_unsupported", "这个平台暂不支持扫码登录，请用导入 Cookie", 400)
         if method not in PLATFORMS[platform]["methods"]:
             raise AuthError("unknown_method", f"{platform} 不支持该授权方式")
+
+        qr = None
+        if method == "qr":
+            if not self.vault.available:  # 存不进去就别让用户白扫一次
+                raise AuthError("vault_unavailable", "服务端未配置凭据密钥，无法保存平台凭据", 503)
+            # 先问平台要二维码，再落会话：拿不到二维码就没有会话可建，不留半截记录
+            try:
+                qr = self.qr.generate(platform)
+            except QrError as exc:
+                raise AuthError(exc.code, exc.detail, exc.status) from exc
+
         sid, now = "as_" + uuid.uuid4().hex[:20], self.now()
         with self.engine.begin() as c:
             c.execute(text("INSERT INTO platform_auth_sessions(id, user_id, platform, method, status,"
-                           " created_at, expires_at) VALUES(:i,:u,:p,:m,'pending',:n,:e)"),
-                      {"i": sid, "u": user_id, "p": platform, "m": method, "n": now, "e": now + SESSION_TTL})
-        return {"session_id": sid, "platform": platform, "method": method, "status": "pending",
-                "expires_at": now + SESSION_TTL}
+                           " qr_key, created_at, expires_at) VALUES(:i,:u,:p,:m,'pending',:k,:n,:e)"),
+                      {"i": sid, "u": user_id, "p": platform, "m": method, "n": now, "e": now + SESSION_TTL,
+                       "k": qr["qrcode_key"] if qr else None})
+        out = {"session_id": sid, "platform": platform, "method": method, "status": "pending",
+               "expires_at": now + SESSION_TTL}
+        if qr:
+            out.update({"qr_url": qr["url"], "qr_image": qr["image"], "qr_state": "waiting"})
+        return out
 
     def _session(self, user_id: str, sid: str) -> dict:
         with self.engine.begin() as c:
-            row = c.execute(text("SELECT id, user_id, platform, method, status, message, created_at, expires_at"
+            row = c.execute(text("SELECT id, user_id, platform, method, status, message, qr_key,"
+                                 " created_at, expires_at"
                                  " FROM platform_auth_sessions WHERE id=:i AND user_id=:u"),
                             {"i": sid, "u": user_id}).first()
         if row is None:
@@ -135,8 +161,44 @@ class PlatformAuthService:
             raise AuthError("session_cancelled", "授权已取消", 409)
         if not self.vault.available:
             raise AuthError("vault_unavailable", "服务端未配置凭据密钥，无法保存平台凭据", 503)
-        jar = parse_cookie_text(cookie_text)
+        return self._save(user_id, s, parse_cookie_text(cookie_text))
 
+    def poll_qr(self, user_id: str, sid: str) -> dict:
+        """轮询扫码状态；扫完确认了就把 Cookie 落库（与导入 Cookie 走同一条保存路径）。"""
+        s = self._session(user_id, sid)
+        if s["method"] != "qr":
+            raise AuthError("not_qr_session", "这不是扫码会话", 409)
+        base = {"session_id": sid, "platform": s["platform"], "method": "qr"}
+        if s["status"] != "pending":  # 已完成 / 已取消：不再打平台，直接回当前状态
+            return {**base, "status": s["status"], "qr_state": s["status"]}
+        if not s["qr_key"]:
+            raise AuthError("qr_missing_key", "会话里没有二维码，请重新发起", 409)
+        if s["expires_at"] < self.now():
+            self._set_status(sid, "expired")
+            return {**base, "status": "expired", "qr_state": "expired"}
+
+        try:
+            out = self.qr.poll(s["platform"], s["qr_key"])
+        except QrError as exc:
+            raise AuthError(exc.code, exc.detail, exc.status) from exc
+
+        state = out["state"]
+        if state == "expired":
+            self._set_status(sid, "expired")
+            return {**base, "status": "expired", "qr_state": "expired"}
+        if state != "done":
+            return {**base, "status": "pending", "qr_state": state}
+
+        saved = self._save(user_id, s, out["cookie"])
+        return {**base, "status": "done", "qr_state": "done", "bound": True,
+                "cookie_count": saved["cookie_count"]}
+
+    def _set_status(self, sid: str, status: str) -> None:
+        with self.engine.begin() as c:
+            c.execute(text("UPDATE platform_auth_sessions SET status=:s WHERE id=:i"), {"s": status, "i": sid})
+
+    def _save(self, user_id: str, s: dict, jar: dict[str, str]) -> dict:
+        """把 Cookie 加密落库 + 写 Netscape 文件；扫码与导入共用这一段。"""
         platform = s["platform"]
         if platform == "bilibili" and "SESSDATA" not in jar:
             raise AuthError("missing_cookie", "B 站 Cookie 里没有 SESSDATA，请重新登录后再复制")
@@ -158,9 +220,9 @@ class PlatformAuthService:
                 " ON CONFLICT(user_id,platform) DO UPDATE SET bound_at=excluded.bound_at,"
                 " source=excluded.source, status='active'"),
                 {"u": user_id, "p": platform, "n": now, "src": s["method"]})
-            c.execute(text("UPDATE platform_auth_sessions SET status='done' WHERE id=:i"), {"i": sid})
+            c.execute(text("UPDATE platform_auth_sessions SET status='done' WHERE id=:i"), {"i": s["id"]})
         self._write_cookie_file(platform, jar, user_id)
-        return {"session_id": sid, "status": "done", "platform": platform, "bound": True,
+        return {"session_id": s["id"], "status": "done", "platform": platform, "bound": True,
                 "cookie_count": len(jar)}
 
     def unbind(self, user_id: str, platform: str) -> dict:

@@ -30,7 +30,7 @@ def test_upload_counts_into_archive_quota(tmp_path):
     env = build(tmp_path, archive_quota_bytes=1000)
     assert upload(env, data=b"x" * 600).status_code == 201
 
-    body = env.client.get("/v2/maintenance/storage", headers=hdr(env.token)).json()
+    body = env.client.get("/v2/maintenance/storage", headers=hdr(env.admin)).json()
     assert body["ai"] == {"files": 1, "bytes": 600}
     # 没有任何 tracks，used.archive 全部来自 AI —— 说明确实计入了同一个 3 GiB
     assert body["used"]["archive"] == 600
@@ -87,7 +87,7 @@ def test_gc_dry_run_then_apply(tmp_path):
     assert p["status"] == "expired" and p["source_path"] is None and p["days_left"] == 0
     # 记录还在（历史可查），源视频接口如实说"没有源文件"，配额归零
     assert env.client.get(f"/v2/recreations/{pid}/source", headers=hdr(env.token)).status_code == 409
-    body = env.client.get("/v2/maintenance/storage", headers=hdr(env.token)).json()
+    body = env.client.get("/v2/maintenance/storage", headers=hdr(env.admin)).json()
     assert body["ai"] == {"files": 0, "bytes": 0} and body["used"]["archive"] == 0
 
 

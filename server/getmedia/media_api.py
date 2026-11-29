@@ -267,11 +267,17 @@ def _read_file(path: Path, start: int, end: int, chunk: int = 256 * 1024):
             yield data
 
 
-def register(app, guard, engine, clock, *, resolver=None, store: MediaStore | None = None) -> MediaStore:
-    """挂载 P2a 路由；返回 MediaStore 供后台任务与其他模块复用。"""
+def register(app, guard, engine, clock, *, resolver=None, store: MediaStore | None = None,
+             admin_guard=None) -> MediaStore:
+    """挂载 P2a 路由；返回 MediaStore 供后台任务与其他模块复用。
+
+    ``guard`` 管完整版能力（曲库、提取、取流），``admin_guard`` 只给 /v2/maintenance/*：
+    库维护是运营动作（清缓存、清孤儿文件），与"用户自己的库"不是一回事，只认管理员。
+    """
     store = store or MediaStore(engine, app.state.settings, clock)
     resolver = resolver or MediaResolver()
     collections = CollectionStore(engine, clock)
+    admin = admin_guard or guard
     app.state.media, app.state.extractor = store, resolver
 
     def _tid(raw: str) -> int:
@@ -684,9 +690,9 @@ def register(app, guard, engine, clock, *, resolver=None, store: MediaStore | No
         store.touch(tid)
         return StreamingResponse(_body(), status_code=status, headers=headers)
 
-    # ---------- 维护 ----------
+    # ---------- 维护（仅管理员） ----------
     @app.get("/v2/maintenance/storage")
-    def storage_report(_ctx: AuthCtx = Depends(guard)):
+    def storage_report(_ctx: AuthCtx = Depends(admin)):
         # used.archive 已包含 AI 素材与产物（它们计入服务器库配额），另外单列 ai 便于看清构成：
         # by_storage 只来自 tracks 表，ai 是目录求和，两者不可相加（ai 已算在 used.archive 里）。
         return {"by_storage": store.stats(),
@@ -696,11 +702,11 @@ def register(app, guard, engine, clock, *, resolver=None, store: MediaStore | No
                 "used": {"archive": store.storage_used("archive"), "cache": store.storage_used("cache")}}
 
     @app.post("/v2/maintenance/prune-cache")
-    def prune_cache(_ctx: AuthCtx = Depends(guard)):
+    def prune_cache(_ctx: AuthCtx = Depends(admin)):
         return store.prune_cache()
 
     @app.post("/v2/maintenance/orphans")
-    def purge_orphans(_ctx: AuthCtx = Depends(guard)):
+    def purge_orphans(_ctx: AuthCtx = Depends(admin)):
         return {"removed": store.purge_orphans()}
 
     return store

@@ -544,6 +544,11 @@ MIGRATIONS: list[tuple[int, list[str]]] = [
         "ALTER TABLE extract_jobs ADD COLUMN bytes INTEGER NOT NULL DEFAULT 0",
         "ALTER TABLE extract_jobs ADD COLUMN formats TEXT",
     ]),
+    # v22 扫码登录：授权会话要记住平台的 qrcode_key，轮询时拿它去问平台"扫了没有"。
+    # 只对 method='qr' 的会话有值；Cookie 导入 / 网页登录的会话留 NULL。
+    (22, [
+        "ALTER TABLE platform_auth_sessions ADD COLUMN qr_key TEXT",
+    ]),
 ]
 
 

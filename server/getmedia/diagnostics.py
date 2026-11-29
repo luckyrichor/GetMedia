@@ -39,10 +39,14 @@ class DiagnosticsService:
             rid = int(c.execute(text("SELECT last_insert_rowid()")).scalar_one())
         return self.get(user_id, rid)
 
-    def list(self, user_id: str, *, limit: int = 100, platform: str | None = None) -> list[dict]:
+    def list(self, user_id: str | None, *, limit: int = 100, platform: str | None = None) -> list[dict]:
+        """``user_id=None`` 表示跨账号（只给管理员的库维护页用）。"""
         sql = ("SELECT id, platform, video_id, track_id, stage, error_code, detail, client_version, created_at"
-               " FROM extraction_failures WHERE user_id=:u")
-        params: dict = {"u": user_id, "l": limit}
+               " FROM extraction_failures WHERE 1=1")
+        params: dict = {"l": limit}
+        if user_id is not None:
+            sql += " AND user_id=:u"
+            params["u"] = user_id
         if platform:
             sql += " AND platform=:p"
             params["p"] = platform
@@ -50,22 +54,30 @@ class DiagnosticsService:
         with self.engine.begin() as c:
             return [dict(r._mapping) for r in c.execute(text(sql), params).all()]
 
-    def get(self, user_id: str, report_id: int) -> dict:
+    def get(self, user_id: str | None, report_id: int) -> dict:
+        sql = ("SELECT id, platform, video_id, track_id, stage, error_code, detail, client_version, created_at"
+               " FROM extraction_failures WHERE id=:i")
+        params: dict = {"i": report_id}
+        if user_id is not None:
+            sql += " AND user_id=:u"
+            params["u"] = user_id
         with self.engine.begin() as c:
-            row = c.execute(text(
-                "SELECT id, platform, video_id, track_id, stage, error_code, detail, client_version, created_at"
-                " FROM extraction_failures WHERE id=:i AND user_id=:u"), {"i": report_id, "u": user_id}).first()
+            row = c.execute(text(sql), params).first()
         if row is None:
             raise ReportError("report_not_found", "上报记录不存在", 404)
         return dict(row._mapping)
 
-    def summary(self, user_id: str, days: int = 7) -> list[dict]:
+    def summary(self, user_id: str | None, days: int = 7) -> list[dict]:
         cut = self.now() - days * 86400
+        sql = ("SELECT platform, error_code, COUNT(*) n FROM extraction_failures"
+               " WHERE created_at>=:c")
+        params: dict = {"c": cut}
+        if user_id is not None:
+            sql += " AND user_id=:u"
+            params["u"] = user_id
+        sql += " GROUP BY platform, error_code ORDER BY n DESC"
         with self.engine.begin() as c:
-            rows = c.execute(text(
-                "SELECT platform, error_code, COUNT(*) n FROM extraction_failures"
-                " WHERE user_id=:u AND created_at>=:c GROUP BY platform, error_code ORDER BY n DESC"),
-                {"u": user_id, "c": cut}).all()
+            rows = c.execute(text(sql), params).all()
         return [dict(r._mapping) for r in rows]
 
 

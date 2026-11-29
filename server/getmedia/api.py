@@ -117,7 +117,8 @@ def client_ip(request: Request, trusted: tuple[str, ...]) -> str:
 
 def create_app(settings: Settings, *, clock=time.time, alerts: AlertSink | None = None,
                start_workers: bool = False, media_resolver=None, creator_lister=None,
-               creator_resolver=None, creator_cookies=None, creator_pinned=None) -> FastAPI:
+               creator_resolver=None, creator_cookies=None, creator_pinned=None,
+               qr_login=None) -> FastAPI:
     engine = make_engine(settings.database_path)
     alerts = alerts or MailAlertSink(engine, settings, clock)
     migrate(engine, settings.database_path, settings.backup_dir, clock())
@@ -317,7 +318,8 @@ def create_app(settings: Settings, *, clock=time.time, alerts: AlertSink | None 
     # 媒体库 / 提取 / 媒体流（P2a）：全部 owner 级。
     # 先注册它：批量任务落盘要用这里的配额账本与媒体解析器（app.state.media/extractor）。
     from .media_api import register as register_media_routes
-    media_store = register_media_routes(app, require_tier(*FULL_TIERS), engine, clock, resolver=media_resolver)
+    media_store = register_media_routes(app, require_tier(*FULL_TIERS), engine, clock, resolver=media_resolver,
+                                        admin_guard=require_tier("admin"))
 
     # 博主批量：只取列表，媒体仍由手机端提取，因此不需要任务表
     from . import creator_rt
@@ -332,9 +334,9 @@ def create_app(settings: Settings, *, clock=time.time, alerts: AlertSink | None 
                                         store=media_store, media_resolver=app.state.extractor)
     register_creator_routes(app, require_tier(*FULL_TIERS), engine, clock, jobs=creator_jobs)
 
-    # 反馈收件箱（P5c）：唯一一条"跨账号读"的通道，仍然只在 owner 级
+    # 反馈邮件箱（P5c）：唯一一条"跨账号读"的通道，只给管理员
     from .feedback_admin import register as register_feedback_admin
-    register_feedback_admin(app, require_tier(*FULL_TIERS), engine, clock, audit=svc.audit)
+    register_feedback_admin(app, require_tier("admin"), engine, clock, audit=svc.audit)
 
     # 管理员后台（权限管理 / 邀请码）：全站唯一 admin 才能进
     from .admin_api import register as register_admin_routes
@@ -355,13 +357,13 @@ def create_app(settings: Settings, *, clock=time.time, alerts: AlertSink | None 
     register_agent_routes(app, require_tier(*FULL_TIERS), engine, clock, media=media_store,
                           creator_jobs=creator_jobs, brain=agent_model, model=agent_model)
 
-    # 平台授权（P2e）：Cookie 加密入库 + Netscape 文件供平台适配器使用
+    # 平台授权（P2e）：Cookie 加密入库 + Netscape 文件供平台适配器使用；扫码走平台登录二维码
     from .platform_auth_api import register as register_platform_auth
-    register_platform_auth(app, require_tier(*FULL_TIERS), engine, clock, vault=vault)
+    register_platform_auth(app, require_tier(*FULL_TIERS), engine, clock, vault=vault, qr=qr_login)
 
-    # 失败上报（P2f）
+    # 失败上报（P2f）：上报给完整版，查询只给管理员（库维护页看板）
     from .diagnostics_api import register as register_diagnostics
-    register_diagnostics(app, require_tier(*FULL_TIERS), engine, clock)
+    register_diagnostics(app, require_tier(*FULL_TIERS), engine, clock, admin_guard=require_tier("admin"))
 
     # AI 重建（P2g）：只入队，执行在 getmedia-ai-worker
     from .recreations_api import register as register_recreations
