@@ -13,11 +13,15 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.getmedia.app.account.*
 import com.getmedia.app.ui.components.InlineBanner
 import com.getmedia.app.ui.components.SectionCard
@@ -81,6 +85,74 @@ private fun Field(
         } else null,
         modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
     )
+}
+
+/**
+ * 登录名输入框 + 「这台设备用过的账号」下拉（0.1.55）。
+ *
+ * 规则（用户要的）：点一下输入框就把记住的账号列出来；开始打字后按**前缀**筛
+ * （不分大小写）；点某一条直接把登录名和密码填进去。列表来自 [CredentialStore]，
+ * 密码是 Keystore 加密存的，这里只负责填。
+ *
+ * 为什么不用 `ExposedDropdownMenuBox`：那个组件的锚点语义跟着 Material3 版本变过，
+ * 而这里只需要"在输入框正下方弹一个列表"，`DropdownMenu` 够用且宽度能跟着输入框走。
+ */
+@Composable
+internal fun AccountNameField(
+    value: String,
+    onChange: (String) -> Unit,
+    enabled: Boolean,
+    saved: List<CredentialStore.SavedAccount>,
+    onPick: (CredentialStore.SavedAccount) -> Unit,
+) {
+    var focused by remember { mutableStateOf(false) }
+    // 用户按了返回键/点了别处把菜单收起来后，不要因为还在输入就立刻又弹出来。
+    var dismissed by remember { mutableStateOf(false) }
+    var widthPx by remember { mutableIntStateOf(0) }
+    val density = LocalDensity.current
+    val matches = CredentialStore.matches(value, saved)
+    val expanded = focused && !dismissed && matches.isNotEmpty() && enabled
+
+    Box(Modifier.fillMaxWidth()) {
+        OutlinedTextField(
+            value = value,
+            onValueChange = { onChange(it); dismissed = false },
+            label = { Text("登录名") },
+            singleLine = true,
+            enabled = enabled,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 4.dp)
+                .onSizeChanged { widthPx = it.width }
+                .onFocusChanged {
+                    focused = it.isFocused
+                    if (it.isFocused) dismissed = false
+                },
+        )
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { dismissed = true },
+            modifier = if (widthPx > 0) Modifier.width(with(density) { widthPx.toDp() }) else Modifier,
+        ) {
+            matches.forEach { account ->
+                DropdownMenuItem(
+                    text = {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(account.loginName, style = MaterialTheme.typography.bodyMedium)
+                            if (account.password != null) {
+                                Spacer(Modifier.width(8.dp))
+                                Text("已存密码", fontSize = 11.sp, color = uiMuted())
+                            }
+                        }
+                    },
+                    onClick = {
+                        dismissed = true
+                        onPick(account)
+                    },
+                )
+            }
+        }
+    }
 }
 
 @Composable
@@ -180,6 +252,9 @@ internal fun AuthPage(onDone: () -> Unit) {
     var showLegal by remember { mutableStateOf(false) }
     var devices by remember { mutableStateOf<List<DeviceInfo>?>(null) }
     var newRecoveryCode by remember { mutableStateOf<String?>(null) }
+    // 「记住密码」默认勾上（用户要的就是这个便利），取消勾选后本次登录会顺手把旧密码清掉。
+    var rememberPassword by rememberSaveable { mutableStateOf(true) }
+    val savedAccounts by CredentialStore.accounts.collectAsState()
 
     LaunchedEffect(Unit) {
         legal = AccountService.legal()
@@ -207,6 +282,15 @@ internal fun AuthPage(onDone: () -> Unit) {
                     AuthMode.RECOVER -> newRecoveryCode = AccountService.recover(name.trim(), recoveryCode, password)
                 }
             }
+            if (ok) {
+                when (mode) {
+                    AuthMode.LOGIN -> CredentialStore.remember(name.trim(), password, rememberPassword)
+                    // 注册完不替用户存密码（他刚设完，记得住）；只把登录名留下，
+                    // 免得下次还得从头打一遍。
+                    AuthMode.REGISTER -> CredentialStore.remember(name.trim(), password, keepPassword = false)
+                    AuthMode.RECOVER -> Unit   // AccountService.recover 里已经清掉旧密码
+                }
+            }
             if (ok && mode != AuthMode.RECOVER) onDone()
             if (!ok) devices = action.failure?.let(AccountErrors::deviceLimit)
         }
@@ -220,9 +304,35 @@ internal fun AuthPage(onDone: () -> Unit) {
         }
         Spacer(Modifier.height(12.dp))
         config?.maintenance?.let { InlineBanner(it) }
-        Field(name, { name = it }, "登录名", enabled = !action.busy)
+        AccountNameField(
+            value = name,
+            onChange = { name = it },
+            enabled = !action.busy,
+            saved = savedAccounts,
+            onPick = { account ->
+                name = account.loginName
+                // 只记住登录名的那条不覆盖已输入的密码：用户可能是想换账号再手打密码。
+                if (account.password != null) {
+                    password = account.password
+                    rememberPassword = true
+                } else {
+                    rememberPassword = false
+                }
+                action.error = null
+            },
+        )
         if (mode == AuthMode.RECOVER) Field(recoveryCode, { recoveryCode = it }, "恢复码", enabled = !action.busy)
         Field(password, { password = it }, if (mode == AuthMode.RECOVER) "新密码" else "密码", secret = true, enabled = !action.busy)
+        if (mode == AuthMode.LOGIN) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(rememberPassword, { rememberPassword = it }, enabled = !action.busy)
+                Text(
+                    "记住密码（下次点登录名就能自动填充）",
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
         if (mode == AuthMode.REGISTER) {
             if (config?.registrationOpen == false) Text("当前暂停注册。", color = MaterialTheme.colorScheme.error)
             // 注册关闭时：邀请码是准入门槛；注册开放时：可不填，填了建号即完整版 6 个月
@@ -539,7 +649,7 @@ private fun PasswordDialog(loginName: String, act: Action, close: () -> Unit, on
             TextButton(enabled = !act.busy && old.isNotEmpty() && new.isNotEmpty(), onClick = {
                 val local = AccountRules.checkPassword(new, loginName)
                 if (local != null) { act.error = local; return@TextButton }
-                scope.launch { if (act.run { AccountService.authed { AccountService.api.changePassword(old, new) } }) { onDone(); close() } }
+                scope.launch { if (act.run { AccountService.authed { AccountService.changePassword(old, new) } }) { onDone(); close() } }
             }) { Text("确认") }
         },
         dismissButton = { TextButton(onClick = close, enabled = !act.busy) { Text("取消") } },

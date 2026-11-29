@@ -15,8 +15,11 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 /**
- * 会话令牌用 Android Keystore 里不可导出的 AES 密钥加密后存文件；密码永远不落盘。
+ * 会话令牌用 Android Keystore 里不可导出的 AES 密钥加密后存文件。
  * 解密失败（密钥丢失、文件损坏）一律当作未登录，不崩溃。
+ *
+ * 密码只在用户勾了「记住密码」时才存，而且**同样走 Keystore 加密**、另存一个文件
+ * （见 [CredentialStore]），不在这里、也不进备份快照。
  */
 object SessionStore {
     /**

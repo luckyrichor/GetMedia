@@ -16,6 +16,8 @@ object AccountService {
     fun initialize(context: Context) {
         appContext = context.applicationContext
         SessionStore.initialize(appContext)
+        // 登录页要显示"这台设备用过哪些账号"，必须在首帧之前读出来。
+        CredentialStore.initialize(appContext)
         api = AccountApi(BuildConfig.SERVER_BASE, token = SessionStore::token)
     }
 
@@ -64,6 +66,8 @@ object AccountService {
     suspend fun recover(loginName: String, recoveryCode: String, newPassword: String): String =
         api.recover(loginName, AccountRules.cleanRecoveryCode(recoveryCode), newPassword).also {
             SessionStore.clear()
+            // 旧密码已经作废：记住的那份必须清掉，否则下拉一填就是个错密码。
+            CredentialStore.forgetPassword(loginName)
             switchPlayerAccount()
         }
 
@@ -135,11 +139,24 @@ object AccountService {
      * 注销账号：成功后立刻清会话（服务端已经把该账号的所有设备踢下线）。
      * 返回物理删除时间（秒）。
      */
-    suspend fun deleteAccount(password: String): Long =
-        api.deleteAccount(password).also {
+    suspend fun deleteAccount(password: String): Long {
+        // 注销前先拿到登录名：清完会话就不知道该忘掉哪一条了。
+        val login = SessionStore.current.value?.loginName
+        return api.deleteAccount(password).also {
             SessionStore.clear()
+            if (login != null) CredentialStore.forget(login)
             switchPlayerAccount()
         }
+    }
+
+    /**
+     * 改密码。会话接口本身不带这个动作（`AccountApi.changePassword`），这里包一层是为了
+     * 顺手把「记住的密码」换掉——否则下次从下拉里自动填充的是旧密码，登录直接失败。
+     */
+    suspend fun changePassword(old: String, new: String) {
+        api.changePassword(old, new)
+        SessionStore.current.value?.loginName?.let { CredentialStore.updatePassword(it, new) }
+    }
 
     /** 调用需要登录的接口时统一处理会话失效。 */
     suspend fun <T> authed(block: suspend () -> T): T = try { block() } catch (e: ApiException) {
