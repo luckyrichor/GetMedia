@@ -1,0 +1,26 @@
+[Unit]
+Description=GetMedia TTS Windows worker transport
+After=network-online.target tailscaled.service getmedia-api.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=getmedia
+Group=getmedia
+WorkingDirectory=/opt/getmedia/current/server
+EnvironmentFile=/etc/getmedia/getmedia.env
+EnvironmentFile=/etc/getmedia/tts.env
+ExecStart=/opt/getmedia/current/venv/bin/python -m uvicorn getmedia.tts_worker_app:create --factory --host ${GETMEDIA_TTS_BIND_HOST} --port ${GETMEDIA_TTS_BIND_PORT} --no-proxy-headers --no-access-log --no-server-header
+Restart=on-failure
+RestartSec=5
+UMask=0077
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ReadWritePaths=/var/lib/getmedia/tts
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

@@ -46,7 +46,15 @@ class Upstream:
                 while got < n:
                     got += len(self.rfile.read(min(65536, n - got)))
                 outer.seen.append({"method": self.command, "path": self.path, "headers": {k.lower(): v for k, v in self.headers.items()}, "body": got})
-                if self.path.split("?")[0] == "/v2/config/owner":
+                path = self.path.split("?")[0]
+                if path == "/v2/tts/access":
+                    cookie = self.headers.get("Cookie") or ""
+                    code = {"gm_tier=admin": 204, "gm_tier=owner": 403, "gm_tier=other-admin": 403}.get(cookie, 401)
+                    self.send_response(code)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                if path == "/v2/config/owner":
                     cookie = self.headers.get("Cookie") or ""
                     if "gm_tier=owner" in cookie:
                         code, body = 200, b'{"cache_ttl_seconds":86400}'
@@ -98,6 +106,12 @@ class Site:
         prefix = (deploy / "getmedia-prefix.conf").read_text()
         prefix = (prefix.replace("/var/www/getmedia/", f"{self.www}/").replace("/var/log/nginx/", f"{self.logs}/")
                   .replace("127.0.0.1:8700", f"127.0.0.1:{upstream.port}"))
+        tts_page = tmp / "getmedia-tts-page.conf"
+        tts_page.write_text((deploy / tts_page.name).read_text()
+                            .replace("root /var/www;", f"root {self.www};")
+                            .replace("/getmedia/owner/index.html", "/owner/index.html")
+                            .replace("/var/log/nginx/", f"{self.logs}/"))
+        prefix = prefix.replace(f"/etc/nginx/snippets/{tts_page.name}", str(tts_page))
         (tmp / "getmedia-http.conf").write_text((deploy / "getmedia-http.conf").read_text())
         (tmp / "getmedia-prefix.conf").write_text(prefix)
         self.port = free_port()
@@ -173,6 +187,27 @@ def site(tmp_path):
     yield s
     s.stop()
     up.stop()
+
+
+@pytest.mark.parametrize("path", ["/getmedia/owner/tts", "/getmedia/owner/tts/", "/getmedia/owner/tts?task=1"])
+def test_tts_deep_link_requires_designated_admin(site, path):
+    for cookie, expected in (("gm_tier=admin", 200), ("gm_tier=owner", 404),
+                             ("gm_tier=other-admin", 404), ("", 404)):
+        status, _, body = site.req("GET", path, headers={"Cookie": cookie})
+        assert status == expected
+        assert (b"GM-OWNER" in body) == (expected == 200)
+        assert site.hits()[-1]["path"] == "/v2/tts/access"
+
+
+def test_tts_upload_uses_admin_probe_and_streaming_owner_path(site):
+    path = "/getmedia/owner/api/v2/tts/tasks/abc/files?name=test.wav"
+    payload = b"x" * (2 * 1024**2)
+    assert site.req("PUT", path, payload, {"Cookie": "gm_tier=owner"})[0] == 404
+    assert site.hits()[-1]["path"] == "/v2/tts/access"
+    assert site.hits()[-1]["body"] == 0
+    assert site.req("PUT", path, payload, {"Cookie": "gm_tier=admin"})[0] == 200
+    assert site.hits()[-1]["path"] == "/v2/tts/tasks/abc/files?name=test.wav"
+    assert site.hits()[-1]["body"] == len(payload)
 
 
 def test_nginx_config_is_valid_inside_a_shared_443_style_block(tmp_path):

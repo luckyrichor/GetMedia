@@ -369,6 +369,10 @@ def create_app(settings: Settings, *, clock=time.time, alerts: AlertSink | None 
     from .recreations_api import register as register_recreations
     register_recreations(app, require_tier(*FULL_TIERS), engine, clock, media=media_store, audit=svc.audit)
 
+    # Windows TTS：等级仍是 admin，另加登录名白名单；工作机接口不挂在这里（独立工厂）。
+    from .tts_api import register as register_tts
+    tts = register_tts(app, require_tier("admin"), clock)
+
     ops = Ops(engine, settings, fb, alerts, clock, media=media_store)
     app.state.ops = ops
     if start_workers:
@@ -396,6 +400,11 @@ def create_app(settings: Settings, *, clock=time.time, alerts: AlertSink | None 
                     svc.sweep_invites()
                 except Exception as e:  # noqa: BLE001
                     log.error("tier sweep error: %s", type(e).__name__)
+                try:
+                    # TTS：租约超时和到期暂存
+                    tts.sweep()
+                except Exception as e:  # noqa: BLE001
+                    log.error("tts sweep error: %s", type(e).__name__)
                 time.sleep(3600)
         threading.Thread(target=_ops_loop, name="ops", daemon=True).start()
 

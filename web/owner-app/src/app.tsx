@@ -26,11 +26,13 @@ import { AgentPage } from './pages/agent';
 import { PlatformsPage } from './pages/platforms';
 import { MaintenancePage } from './pages/maintenance';
 import { AiPage } from './pages/ai';
+import { TtsPage } from './pages/tts';
 import { AccountsPage } from './pages/accounts';
 import { InvitesPage } from './pages/invites';
 
-/** 栏目路径 → 真实页面。十一个栏目都已接完；漏注册的栏目会落到 `Placeholder`（列出接口与"还差什么"）。
- *  `/accounts` 与 `/invites` 只有 admin 能看到导航，但页面本身在非 admin 直接输 URL 时也会自己拦一道。 */
+/** 栏目路径 → 真实页面。十二个栏目都已接完；漏注册的栏目会落到 `Placeholder`（列出接口与"还差什么"）。
+ *  `/accounts`、`/invites`、`/feedback`、`/maintenance` 只有 admin 能看到导航；
+ *  `/tts` 更进一步，只对 admin 且 login_name=luckyrichor 开放。页面本身也会再拦一道。 */
 const PAGES: Record<string, () => JSX.Element> = {
   '/accounts': AccountsPage,
   '/invites': InvitesPage,
@@ -43,6 +45,7 @@ const PAGES: Record<string, () => JSX.Element> = {
   '/platforms': PlatformsPage,
   '/maintenance': MaintenancePage,
   '/ai': AiPage,
+  '/tts': TtsPage,
 };
 
 type Gate =
@@ -199,8 +202,11 @@ function Header({ me }: { me: Me }) {
 
 /** 左侧导航：图标 + 文字，选中项淡蓝底 + 主色字（不再用左边那条 3px 色条）。
  *  高度撑满视口、内部滚动，内容再长也不会在中间断开（见 styles.css 的 .side）。 */
-function Nav({ path, tier }: { path: string; tier: string }) {
-  const items = [{ path: '/', label: '概览' }, ...visibleSections(tier).map((s) => ({ path: s.path, label: s.label }))];
+function Nav({ path, tier, loginName }: { path: string; tier: string; loginName: string }) {
+  const items = [
+    { path: '/', label: '概览' },
+    ...visibleSections(tier, loginName).map((s) => ({ path: s.path, label: s.label })),
+  ];
   return (
     <nav class="side" aria-label="管理台导航">
       <ul class="nav-list">
@@ -235,15 +241,17 @@ function Shell({ cfg, me }: { cfg: OwnerConfig; me: Me }) {
   const Page = PAGES[path];
   // 管理员专属的栏目（权限管理 / 邀请码 / 反馈邮件箱 / 库维护）：导航里不显示，
   // 手输地址也不给看——一律按「页面不存在」处理，与边缘对匿名返回 404 的做法一致。
-  const hidden = section?.adminOnly === true && !isAdmin(me.tier);
+  // 语音合成再收紧一层：只有 admin 且 login_name=luckyrichor 才放行。
+  const lockedLogin = section?.adminLogin != null && section.adminLogin !== me.login_name;
+  const hidden = (section?.adminOnly === true && !isAdmin(me.tier)) || lockedLogin;
   const body = hidden
     ? <Missing />
-    : path === '/' ? <Overview cfg={cfg} tier={me.tier} /> : Page ? <Page /> : section ? <Placeholder section={section} /> : <Missing />;
+    : path === '/' ? <Overview cfg={cfg} tier={me.tier} loginName={me.login_name} /> : Page ? <Page /> : section ? <Placeholder section={section} /> : <Missing />;
   return (
     <>
       <Header me={me} />
       <div class="layout">
-        <Nav path={path} tier={me.tier} />
+        <Nav path={path} tier={me.tier} loginName={me.login_name} />
         <main class={COMPACT[path] ?? 'content'}>{body}</main>
       </div>
     </>
