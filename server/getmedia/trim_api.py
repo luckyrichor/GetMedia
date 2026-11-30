@@ -1,0 +1,531 @@
+"""网页端裁剪（trim）的 HTTP 层与任务执行（schema v25）。
+
+为什么裁剪在服务端做：浏览器里剪 1 GB 视频只有 ffmpeg.wasm（core 约 30 MB、首次加载
+十几秒、内存顶到 GB 级）或自己写 WebCodecs 封装两条路，都比服务端差；而服务端
+ffmpeg 6.1 已在、``ensure_room`` 配额、异步任务 + 前端轮询这套模式都是现成的。
+
+三条硬规则（都是用户明确要求的）：
+
+1. **段是"保留"的**：``segments`` 是留下来拼成新文件的那几段，不是要删的。
+2. **"仅元数据"的条目只能另存**：服务器上没有文件时，裁剪前要按 ``source_url``
+   现解析、把原件下到**临时目录**——它既不是 cache 也不是 archive，不进配额账本，
+   任务结束就删。既然没有"服务器那份"可以覆盖，覆盖模式对它就没有意义（提交时 409）。
+3. **覆盖只改服务器这份**：手机端的 ``archiveState`` 变 DONE 后不再重传，所以覆盖后
+   手机本地还是旧内容。这条写在界面上，不在这里偷偷处理。
+
+任务表 ``trim_jobs`` 只记"谁、剪什么、怎么剪、结果如何"；文件本身仍走
+``MediaStore`` 的配额与原子写盘，不另起一套存储。
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import shutil
+import threading
+import uuid
+from pathlib import Path
+from typing import Annotated, Literal
+
+from fastapi import BackgroundTasks, Depends, Query
+from fastapi.responses import FileResponse
+from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import text
+
+from . import trim as ff
+from .errors import ApiError
+from .extractor import ResolveError, iter_source
+from .media import MediaError, MediaStore
+from .service import AuthCtx
+
+log = logging.getLogger("getmedia.trim_api")
+
+# ffmpeg 并发上限：一台 2 核机器同时跑 4 个重编码会把 API 拖到无响应。
+# 单进程（uvicorn --workers 1），所以进程内信号量就够，不需要跨进程锁。
+_SEM = threading.BoundedSemaphore(2)
+# 派生数据（波形 / 雪碧图）缓存在这个子目录下，键里带文件大小与 mtime，文件一变自然失效
+_DERIVED = "derived"
+# 波形桶数上限：再多浏览器画不动，再少看不清形状
+_BUCKETS_MAX = 4000
+
+
+# ---------------------------------------------------------------- 请求 / 响应
+
+class TrackSource(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    kind: Literal["track"]
+    track_id: int = Field(gt=0)
+
+
+class CreatorSource(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    kind: Literal["creator"]
+    job_id: int = Field(gt=0)
+    video_id: str = Field(min_length=1, max_length=128)
+    # 批量条目可能存了多个格式（mp4 / m4a …），剪哪一份由前端指定；不传就用主格式
+    format: str | None = Field(default=None, max_length=8)
+
+
+Source = Annotated[TrackSource | CreatorSource, Field(discriminator="kind")]
+
+
+class TrimBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    source: Source
+    segments: list[list[float]] = Field(min_length=1, max_length=ff.MAX_SEGMENTS)
+    precise: bool = False
+    mode: Literal["copy", "overwrite"] = "copy"
+    title: str = Field(default="", max_length=200)
+
+
+class TrimOut(BaseModel):
+    id: int
+    status: str
+    stage: str = ""
+    mode: str
+    media_type: str
+    title: str
+    bytes: int = 0
+    duration_sec: float | None = None
+    result_track_id: int | None = None
+    error_code: str | None = None
+    error_detail: str | None = None
+    created_at: int
+    started_at: int | None = None
+    finished_at: int | None = None
+
+
+_COLS = ("id, user_id, source_kind, source_ref, media_type, segments_json, precise, mode, title,"
+         " status, stage, bytes, duration_sec, result_track_id, error_code, error_detail,"
+         " cancelled, created_at, started_at, finished_at")
+
+
+def _row_to_dict(row) -> dict:
+    m = row._mapping
+    return {
+        "id": m["id"],
+        "source_kind": m["source_kind"],
+        "source_ref": m["source_ref"],
+        "media_type": m["media_type"],
+        "segments": ff.loads(m["segments_json"]),
+        "precise": bool(m["precise"]),
+        "mode": m["mode"],
+        "title": m["title"],
+        "status": m["status"],
+        "stage": m["stage"] or "",
+        "bytes": int(m["bytes"] or 0),
+        "duration_sec": m["duration_sec"],
+        "result_track_id": m["result_track_id"],
+        "error_code": m["error_code"],
+        "error_detail": m["error_detail"],
+        "cancelled": bool(m["cancelled"]),
+        "created_at": m["created_at"],
+        "started_at": m["started_at"],
+        "finished_at": m["finished_at"],
+    }
+
+
+class TrimStore:
+    """``trim_jobs`` 的读写。刻意不塞进 ``MediaStore``：那张表跟曲库无关。"""
+
+    def __init__(self, engine, clock):
+        self.engine, self.now = engine, clock
+
+    def create(self, user_id: str, *, source_kind: str, source_ref: str, media_type: str,
+               segments, precise: bool, mode: str, title: str) -> dict:
+        now = int(self.now())
+        with self.engine.begin() as c:
+            c.execute(text(
+                "INSERT INTO trim_jobs(user_id, source_kind, source_ref, media_type, segments_json,"
+                " precise, mode, title, status, created_at)"
+                " VALUES(:u,:k,:r,:mt,:seg,:p,:m,:t,'queued',:n)"),
+                {"u": user_id, "k": source_kind, "r": source_ref, "mt": media_type,
+                 "seg": ff.dumps(segments), "p": 1 if precise else 0, "m": mode,
+                 "t": title, "n": now})
+            job_id = int(c.execute(text("SELECT last_insert_rowid()")).scalar_one())
+            row = c.execute(text(f"SELECT {_COLS} FROM trim_jobs WHERE id=:i"), {"i": job_id}).first()
+        return _row_to_dict(row)
+
+    def get(self, user_id: str, job_id: int) -> dict:
+        with self.engine.begin() as c:
+            row = c.execute(text(f"SELECT {_COLS} FROM trim_jobs WHERE id=:i AND user_id=:u"),
+                            {"i": job_id, "u": user_id}).first()
+        if row is None:
+            raise ApiError(404, "trim_not_found", "没有这个裁剪任务")
+        return _row_to_dict(row)
+
+    def get_any(self, job_id: int) -> dict:
+        """后台任务用：不按账号过滤（任务自己就是按账号建的，执行时只认 id）。"""
+        with self.engine.begin() as c:
+            row = c.execute(text(f"SELECT {_COLS} FROM trim_jobs WHERE id=:i"), {"i": job_id}).first()
+        if row is None:
+            raise ApiError(404, "trim_not_found", "没有这个裁剪任务")
+        return _row_to_dict(row)
+
+    def list(self, user_id: str, limit: int) -> list[dict]:
+        with self.engine.begin() as c:
+            rows = c.execute(text(f"SELECT {_COLS} FROM trim_jobs WHERE user_id=:u"
+                                  " ORDER BY id DESC LIMIT :n"), {"u": user_id, "n": limit}).fetchall()
+        return [_row_to_dict(r) for r in rows]
+
+    def update(self, job_id: int, **fields) -> None:
+        if not fields:
+            return
+        sets = ", ".join(f"{k}=:{k}" for k in fields)
+        with self.engine.begin() as c:
+            c.execute(text(f"UPDATE trim_jobs SET {sets} WHERE id=:i"), {**fields, "i": job_id})
+
+    def cancel(self, user_id: str, job_id: int) -> dict:
+        job = self.get(user_id, job_id)
+        if job["status"] in ("done", "failed", "cancelled"):
+            return job
+        # 只置标志，不在这里改状态：执行线程会在段与段之间看到它并收尾，
+        # 直接改状态会让"文件还在写"和"任务已取消"同时成立。
+        self.update(job_id, cancelled=1)
+        return self.get(user_id, job_id)
+
+    def is_cancelled(self, job_id: int) -> bool:
+        with self.engine.begin() as c:
+            value = c.execute(text("SELECT cancelled FROM trim_jobs WHERE id=:i"),
+                              {"i": job_id}).scalar_one_or_none()
+        return bool(value)
+
+
+def _sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _derived_key(path: Path, tag: str) -> str:
+    """派生数据的缓存键：文件名 + 大小 + mtime。文件被覆盖（裁剪/重下）后自动失效。"""
+    try:
+        st = path.stat()
+        return f"{tag}-{st.st_size}-{st.st_mtime_ns}"
+    except OSError:
+        return f"{tag}-missing"
+
+
+def register(app, guard, engine, clock, *, store: MediaStore, items=None, resolver=None):
+    """挂载裁剪相关路由；返回 ``TrimStore``（测试里直接读任务行用）。"""
+    ts = TrimStore(engine, clock)
+    settings = store.s
+    derived_root = Path(getattr(settings, "derived_dir", None) or (settings.data_dir / _DERIVED))
+    tmp_root = Path(settings.cache_dir) / "trim-tmp"
+
+    # ------------------------------------------------------------ 来源解析
+
+    def _track_source(user_id: str, source: TrackSource) -> dict:
+        try:
+            track = store.get(user_id, source.track_id)
+        except MediaError as exc:
+            raise ApiError(exc.status, exc.code, exc.detail) from None
+        tf = store.file_for(user_id, source.track_id)
+        return {"track": track, "file": tf.path if tf else None,
+                "media_type": track["media_type"], "title": track["title"],
+                "duration": track["duration_sec"], "storage": track["storage"]}
+
+    def _creator_source(user_id: str, source: CreatorSource) -> dict:
+        if items is None:
+            raise ApiError(503, "trim_unavailable", "批量任务不可用")
+        try:
+            job = items.get(user_id, source.job_id)
+            item = items.item(user_id, source.job_id, source.video_id)
+        except Exception as exc:  # noqa: BLE001 - JobError 带 status/code，统一翻译
+            status = getattr(exc, "status", 404)
+            raise ApiError(status, getattr(exc, "code", "item_not_found"),
+                           getattr(exc, "detail", "任务里没有这条作品")) from None
+        files = item.get("files") or {}
+        fmt = _pick_format(files, source.format, job)
+        meta = files.get(fmt) if fmt else None
+        path = None
+        if meta and meta.get("path"):
+            candidate = store.dir_for(job["storage"]) / meta["path"]
+            if candidate.is_file():
+                path = candidate
+        return {"job": job, "item": item, "format": fmt, "file": path,
+                "media_type": job.get("media_type") or "video",
+                "title": item.get("title") or "", "duration": item.get("duration_sec"),
+                "storage": job["storage"]}
+
+    def _resolve_source(user_id: str, source) -> dict:
+        if isinstance(source, TrackSource):
+            return _track_source(user_id, source)
+        return _creator_source(user_id, source)
+
+    def _pick_format(files: dict, requested: str | None, job: dict) -> str | None:
+        if not files:
+            return None
+        if requested and requested in files:
+            return requested
+        for candidate in (job.get("formats") or []):
+            if candidate in files:
+                return candidate
+        return next(iter(files))
+
+    def _materialize(user_id: str, source, info: dict, tmpdir: Path) -> tuple[Path, Path]:
+        """确保拿到一个本地可读文件；返回（文件, 需要清理的临时目录）。
+
+        服务器上已有文件就直接用；没有就现取一份到 ``tmpdir``（**不进配额账本**，
+        任务结束由调用方删掉）。
+        """
+        if info["file"] is not None:
+            return info["file"], tmpdir
+        if isinstance(source, TrackSource):
+            track = info["track"]
+            if not track.get("source_url"):
+                raise ApiError(409, "media_unavailable", "这条没有可用的来源地址，无法裁剪")
+            if resolver is None:
+                raise ApiError(503, "trim_unavailable", "媒体解析器不可用")
+            try:
+                media = resolver.resolve(track["source_url"], media_type=info["media_type"],
+                                         user_id=user_id)
+            except Exception as exc:  # noqa: BLE001 - 上游问题统一说人话
+                raise ApiError(502, "media_upstream_failed", _upstream_hint(exc)) from None
+            if not media.sources:
+                raise ApiError(409, "media_unavailable", "平台没有返回可播放地址")
+            ext = (media.ext or ("m4a" if info["media_type"] == "audio" else "mp4")).lstrip(".")
+            path, size, _sha = store.write_atomic(tmpdir, f"src.{ext}",
+                                                  iter_source(resolver, media.sources[0]))
+            if size <= 0:
+                raise ApiError(502, "download_failed", "取回的文件是空的，请稍后重试")
+            return path, tmpdir
+        # 批量条目：走批量服务自己的取流逻辑（含地址过期重扫的兜底）
+        if items is None:
+            raise ApiError(503, "trim_unavailable", "批量任务不可用")
+        try:
+            src, _ext = items.fetch_source_to(user_id, source.job_id, source.video_id, tmpdir)
+        except Exception as exc:  # noqa: BLE001
+            raise ApiError(409, "media_link_expired", _upstream_hint(exc)) from None
+        return src, tmpdir
+
+    def _upstream_hint(exc: Exception) -> str:
+        detail = getattr(exc, "detail", None)
+        if isinstance(exc, ResolveError):
+            return detail or "取流失败，请稍后重试"
+        return detail or "这条的地址可能已过期，请稍后重试"
+
+    # ------------------------------------------------------------ 保存
+
+    def _save_copy(user_id: str, info: dict, out: Path, out_duration: float,
+                   title: str) -> tuple[int, int]:
+        size = out.stat().st_size
+        store.ensure_room("archive", size)
+        final_title = (title or "").strip() or f"{info['title']}（剪辑）"
+        video_id = f"local-{int(clock() * 1000)}-{uuid.uuid4().hex[:8]}"
+        try:
+            track, _created = store.create_metadata(
+                user_id, media_type=info["media_type"], platform="local", video_id=video_id,
+                page=1, title=final_title, duration_sec=out_duration)
+        except MediaError as exc:
+            raise ApiError(exc.status, exc.code, exc.detail) from None
+        ext = out.suffix.lstrip(".") or "mp4"
+        filename = f"{track['id']}-{uuid.uuid4().hex}.{ext}"
+        dest_dir = store.dir_for("archive")
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(out), str(dest_dir / filename))
+        store.attach_file(user_id, track["id"], storage="archive", filename=filename,
+                          nbytes=size, sha256=_sha256(dest_dir / filename))
+        return track["id"], size
+
+    def _save_overwrite_track(user_id: str, info: dict, out: Path, title: str,
+                              duration: float) -> tuple[int, int]:
+        track = info["track"]
+        if info["file"] is None:
+            raise ApiError(409, "overwrite_needs_file", "这条在服务器上没有文件，只能另存为新条目")
+        old = info["file"]
+        size, old_size = out.stat().st_size, old.stat().st_size
+        storage = info["storage"]
+        # 覆盖是"换掉同一个位置"，净增量才是真正要腾的空间
+        if size > old_size:
+            store.ensure_room(storage, size - old_size)
+        ext = out.suffix.lstrip(".") or "mp4"
+        filename = f"{track['id']}-{uuid.uuid4().hex}.{ext}"
+        dest_dir = store.dir_for(storage)
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(out), str(dest_dir / filename))
+        store.attach_file(user_id, track["id"], storage=storage, filename=filename,
+                          nbytes=size, sha256=_sha256(dest_dir / filename), duration_sec=duration)
+        old.unlink(missing_ok=True)
+        # 改了名字才写标题：`patch` 会推进 `updated_seq`，同名的空写只会让所有设备白拉一遍
+        if title and title.strip() and title.strip() != track["title"]:
+            store.patch(user_id, track["id"], title=title.strip()[:200])
+        return track["id"], size
+
+    def _save_overwrite_creator(user_id: str, info: dict, out: Path, title: str,
+                                duration: float) -> tuple[int | None, int]:
+        item, job, fmt = info["item"], info["job"], info["format"]
+        if info["file"] is None or not fmt:
+            raise ApiError(409, "overwrite_needs_file", "这条在服务器上没有文件，只能另存为新条目")
+        if items is None:
+            raise ApiError(503, "trim_unavailable", "批量任务不可用")
+        files = {k: dict(v) for k, v in (item.get("files") or {}).items()}
+        old = info["file"]
+        size, old_size = out.stat().st_size, old.stat().st_size
+        storage = job["storage"]
+        if size > old_size:
+            store.ensure_room(storage, size - old_size)
+        ext = out.suffix.lstrip(".") or "mp4"
+        filename = f"c{item['id']}-{item['video_id']}-{uuid.uuid4().hex[:8]}.{ext}"
+        dest_dir = store.dir_for(storage)
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(out), str(dest_dir / filename))
+        files[fmt] = {"path": filename, "bytes": size}
+        total = sum(int(v.get("bytes") or 0) for v in files.values())
+        items.attach_files(item["id"], job["id"], storage, files, total, fmt, duration)
+        old.unlink(missing_ok=True)
+        return None, size
+
+    # ------------------------------------------------------------ 后台执行
+
+    def _run_job(job_id: int, user_id: str, body: TrimBody) -> None:
+        ts.update(job_id, status="running", started_at=int(clock()), stage="fetch")
+        tmpdir = tmp_root / uuid.uuid4().hex
+        try:
+            info = _resolve_source(user_id, body.source)
+            src, tmpdir = _materialize(user_id, body.source, info, tmpdir)
+            if isinstance(body.source, TrackSource):
+                store.touch(body.source.track_id)   # 标记刚用过，避免被 ensure_room 当成最旧的淘汰
+            duration = ff.probe_duration(src) or info.get("duration")
+            duration_ms = int(round(duration * 1000)) if duration else None
+            segments = ff.normalize_segments(body.segments, duration_ms)
+            ts.update(job_id, stage="trim")
+            with _SEM:
+                if ts.is_cancelled(job_id):
+                    raise ff.TrimError("cancelled", "已取消", 409)
+                out, out_duration = ff.run(
+                    src, tmpdir, segments, info["media_type"], precise=body.precise,
+                    cancelled=lambda: ts.is_cancelled(job_id),
+                )
+            ts.update(job_id, stage="save")
+            if body.mode == "overwrite":
+                if isinstance(body.source, TrackSource):
+                    result_id, out_bytes = _save_overwrite_track(user_id, info, out, body.title,
+                                                                 out_duration)
+                else:
+                    result_id, out_bytes = _save_overwrite_creator(user_id, info, out, body.title,
+                                                                   out_duration)
+            else:
+                result_id, out_bytes = _save_copy(user_id, info, out, out_duration, body.title)
+            ts.update(job_id, status="done", stage="", bytes=out_bytes,
+                      duration_sec=out_duration, result_track_id=result_id,
+                      finished_at=int(clock()))
+        except ff.TrimError as exc:
+            status = "cancelled" if exc.code == "cancelled" else "failed"
+            ts.update(job_id, status=status, stage="", error_code=exc.code,
+                      error_detail=exc.detail, finished_at=int(clock()))
+        except ApiError as exc:
+            ts.update(job_id, status="failed", stage="", error_code=exc.code,
+                      error_detail=exc.detail, finished_at=int(clock()))
+        except MediaError as exc:
+            ts.update(job_id, status="failed", stage="", error_code=exc.code,
+                      error_detail=exc.detail, finished_at=int(clock()))
+        except Exception as exc:  # noqa: BLE001 - 任务失败不能把线程带崩
+            log.warning("裁剪任务 %s 异常：%s", job_id, type(exc).__name__)
+            ts.update(job_id, status="failed", stage="", error_code="trim_failed",
+                      error_detail="裁剪失败，请稍后重试", finished_at=int(clock()))
+        finally:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+
+    # ------------------------------------------------------------ 路由
+
+    @app.post("/v2/trim", response_model=TrimOut, status_code=202)
+    def create_trim(body: TrimBody, background: BackgroundTasks, ctx: AuthCtx = Depends(guard)):
+        """提交一次裁剪。校验放在这里（而不是任务里），错的做法能立刻拿到 4xx。"""
+        info = _resolve_source(ctx.user_id, body.source)
+        if body.mode == "overwrite" and info["file"] is None:
+            raise ApiError(409, "overwrite_needs_file", "这条在服务器上没有文件，只能另存为新条目")
+        try:
+            segments = ff.normalize_segments(body.segments)
+        except ff.TrimError as exc:
+            raise ApiError(exc.status, exc.code, exc.detail) from None
+        source_ref = (f"track:{body.source.track_id}" if isinstance(body.source, TrackSource)
+                      else f"creator:{body.source.job_id}:{body.source.video_id}:{info['format'] or ''}")
+        job = ts.create(ctx.user_id, source_kind=body.source.kind, source_ref=source_ref,
+                        media_type=info["media_type"], segments=segments, precise=body.precise,
+                        mode=body.mode, title=(body.title or "").strip()[:200])
+        background.add_task(_run_job, job["id"], ctx.user_id, body)
+        return TrimOut(**job)
+
+    @app.get("/v2/trim")
+    def list_trims(limit: int = Query(20, ge=1, le=100), ctx: AuthCtx = Depends(guard)):
+        return {"items": [TrimOut(**j) for j in ts.list(ctx.user_id, limit)]}
+
+    # ---- 时间轴派生数据：波形与缩略图 -------------------------------------
+    #
+    # 只用"服务器上已经有文件"的来源。仅元数据的条目**不在这里现取**：取一次 1 GB
+    # 只为了画个波形，代价比裁剪本身还大；前端在这种情况下画一条等宽的静默轨道，
+    # 时间输入与拖拽照样能用。
+
+    def _existing(user_id: str, track_id: int | None, job_id: int | None, video_id: str | None,
+                  fmt: str | None) -> tuple[Path | None, str, float | None, str]:
+        if track_id is not None:
+            source = TrackSource(kind="track", track_id=track_id)
+        elif job_id is not None and video_id:
+            source = CreatorSource(kind="creator", job_id=job_id, video_id=video_id, format=fmt)
+        else:
+            raise ApiError(400, "bad_source", "要指定 track_id，或者 job_id + video_id")
+        info = _resolve_source(user_id, source)
+        key = _derived_key(info["file"], f"t{track_id}") if info["file"] else "missing"
+        return info["file"], info["media_type"], info["duration"], key
+
+    @app.get("/v2/trim/waveform")
+    def trim_waveform(track_id: int | None = Query(None, gt=0),
+                      job_id: int | None = Query(None, gt=0),
+                      video_id: str | None = Query(None, max_length=128),
+                      format: str | None = Query(None, max_length=8),
+                      buckets: int = Query(1200, ge=32, le=_BUCKETS_MAX),
+                      ctx: AuthCtx = Depends(guard)):
+        path, _media_type, duration, key = _existing(ctx.user_id, track_id, job_id, video_id, format)
+        if path is None:
+            return {"available": False, "buckets": [], "duration_sec": duration, "cached": False}
+        cache = derived_root / "wave" / f"{key}-{buckets}.json"
+        if cache.is_file():
+            try:
+                data = json.loads(cache.read_text(encoding="utf-8"))
+                return {**data, "cached": True}
+            except (OSError, ValueError):
+                cache.unlink(missing_ok=True)
+        try:
+            peaks = ff.waveform_peaks(path, buckets)
+        except ff.TrimError as exc:
+            raise ApiError(exc.status, exc.code, exc.detail) from None
+        payload = {"available": bool(peaks), "buckets": peaks, "duration_sec": duration}
+        try:
+            cache.parent.mkdir(parents=True, exist_ok=True)
+            cache.write_text(json.dumps(payload), encoding="utf-8")
+        except OSError:
+            pass                                  # 缓存写不进去不影响这次返回
+        return {**payload, "cached": False}
+
+    @app.get("/v2/trim/thumbs")
+    def trim_thumbs(track_id: int | None = Query(None, gt=0),
+                    job_id: int | None = Query(None, gt=0),
+                    video_id: str | None = Query(None, max_length=128),
+                    format: str | None = Query(None, max_length=8),
+                    count: int = Query(20, ge=1, le=60),
+                    ctx: AuthCtx = Depends(guard)):
+        path, media_type, _duration, key = _existing(ctx.user_id, track_id, job_id, video_id, format)
+        if path is None or media_type != "video":
+            raise ApiError(409, "no_file", "服务器上没有这个视频的文件，无法生成缩略图")
+        cache = derived_root / "thumbs" / f"{key}-{count}.jpg"
+        if not cache.is_file():
+            try:
+                ff.thumbs_sprite(path, count, cache)
+            except ff.TrimError as exc:
+                raise ApiError(exc.status, exc.code, exc.detail) from None
+        return FileResponse(cache, media_type="image/jpeg",
+                            headers={"Cache-Control": "private, max-age=3600",
+                                     "X-Frame-Count": str(count)})
+
+    @app.get("/v2/trim/{job_id}", response_model=TrimOut)
+    def get_trim(job_id: int, ctx: AuthCtx = Depends(guard)):
+        return TrimOut(**ts.get(ctx.user_id, job_id))
+
+    @app.post("/v2/trim/{job_id}/cancel")
+    def cancel_trim(job_id: int, ctx: AuthCtx = Depends(guard)):
+        return {"ok": True, "job": TrimOut(**ts.cancel(ctx.user_id, job_id))}
+
+    return ts

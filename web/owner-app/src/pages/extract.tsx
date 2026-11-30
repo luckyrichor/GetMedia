@@ -16,6 +16,7 @@ import {
 } from '../api';
 import { FORMAT, FORMATS_OF, FORMAT_TIP, STORAGE, STORAGE_DESC, platformName } from '../labels';
 import { Select } from '../select';
+import { TrimDialog, type TrimTarget } from '../trim';
 import { KEYS, loadOnce, peek } from '../swr';
 import {
   BytesCell, DateRange, DateTimeCell, ErrorBox, Loading, PageHead, Pager, Segmented,
@@ -135,6 +136,9 @@ export function ExtractPage() {
   const [jobs, setJobs] = useState<ExtractionJob[]>(cachedJobs ?? []);
   const [jobsPhase, setJobsPhase] = useState<'loading' | 'ok' | 'error'>(cachedJobs ? 'ok' : 'loading');
   const [jobsErr, setJobsErr] = useState('');
+
+  /** 打开剪辑弹窗的目标（null = 关着）。只针对已入库的任务，按 track 取源。 */
+  const [trimTargets, setTrimTargets] = useState<TrimTarget[] | null>(null);
 
   // —— 筛选：每项为空 = 不筛；多项之间是「且」关系 ——
   const [fStatus, setFStatus] = useState('');
@@ -657,6 +661,24 @@ export function ExtractPage() {
                           {downloadable ? (
                             <a class="btn btn-ghost small" href={downloadUrl(j.track_id!)} download>下载</a>
                           ) : null}
+                          {/* 已入库就能剪：仅元数据的条目服务端会先取回原件再切 */}
+                          {j.status === 'done' && j.track_id ? (
+                            <button
+                              type="button"
+                              class="btn btn-ghost small"
+                              title="剪辑这一条（可以只留几段）"
+                              onClick={() => setTrimTargets([{
+                                key: `track-${j.track_id}`,
+                                source: { kind: 'track', track_id: j.track_id! } as const,
+                                title: j.title || j.input,
+                                mediaType: j.media_type,
+                                durationSec: null,
+                                hasFile: j.storage !== 'metadata',
+                              }])}
+                            >
+                              剪辑
+                            </button>
+                          ) : null}
                           {j.status === 'failed' ? (
                             <button type="button" class="btn btn-ghost small" onClick={() => void retry(j)}>重试</button>
                           ) : null}
@@ -698,6 +720,18 @@ export function ExtractPage() {
           </div>
         ) : null}
       </section>
+
+      {trimTargets && (
+        <TrimDialog
+          targets={trimTargets}
+          onClose={() => setTrimTargets(null)}
+          onDone={(msg) => {
+            setTrimTargets(null);
+            toast(msg, 'ok');
+            void loadJobs(true);
+          }}
+        />
+      )}
     </>
   );
 }

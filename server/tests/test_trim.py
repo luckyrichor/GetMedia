@@ -1,0 +1,397 @@
+"""网页端裁剪（schema v25）：段校验、任务流转、另存 / 覆盖、元数据源、权限。
+
+两类用例分开：``normalize_segments`` 是纯函数，任何时候都能跑；真正调 ffmpeg 的
+用例统一挂 ``needs_ffmpeg``——没装 ffmpeg 的机器跳过，而不是伪装成通过。
+"""
+from __future__ import annotations
+
+import shutil
+import subprocess
+import uuid
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from conftest import hdr, make_owner, register  # noqa: F401
+from getmedia import trim as ff
+from getmedia.alerts import RecordingAlertSink
+from getmedia.api import create_app
+from getmedia.config import testing_settings as make_settings
+from getmedia.extractor import FakeResolver
+
+ROOT = Path(__file__).resolve().parents[2]
+HAVE_FFMPEG = bool(shutil.which("ffmpeg") and shutil.which("ffprobe"))
+needs_ffmpeg = pytest.mark.skipif(not HAVE_FFMPEG, reason="本机没有 ffmpeg")
+
+
+def build(tmp_path, *, resolver=None, **settings_kw):
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    legal = tmp_path / "legal"
+    legal.mkdir()
+    for f in ("user-agreement.md", "privacy-policy.md"):
+        shutil.copy(ROOT / "docs" / "legal" / f, legal / f)
+    settings = make_settings(tmp_path, legal).with_(**settings_kw)
+
+    class C:
+        t = 1_800_000_000.0
+
+        def __call__(self):
+            return self.t
+
+        def advance(self, s):
+            self.t += s
+
+    clock = C()
+    app = create_app(settings, clock=clock, alerts=RecordingAlertSink(),
+                     media_resolver=resolver or FakeResolver())
+    client = TestClient(app, base_url="https://testserver")
+
+    class E:
+        pass
+
+    e = E()
+    e.settings, e.clock, e.app, e.client, e.tmp = settings, clock, app, client, tmp_path
+    e.svc = app.state.svc
+    return e
+
+
+@pytest.fixture
+def env(tmp_path):
+    e = build(tmp_path)
+    e.app.state.runtime.write(registration_open=True)
+    e.token = make_owner(e, name="boss")
+    return e
+
+
+# ---------------------------------------------------------------- 素材
+
+def make_video(path: Path, *, seconds: int = 3) -> Path:
+    subprocess.run([ff.binary(), "-v", "error", "-y",
+                    "-f", "lavfi", "-i", f"testsrc=duration={seconds}:size=160x120:rate=10",
+                    "-f", "lavfi", "-i", f"sine=frequency=440:duration={seconds}",
+                    "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest",
+                    str(path)], check=True, timeout=120)
+    return path
+
+
+def make_audio(path: Path, *, seconds: int = 3) -> Path:
+    subprocess.run([ff.binary(), "-v", "error", "-y",
+                    "-f", "lavfi", "-i", f"sine=frequency=440:duration={seconds}",
+                    "-c:a", "aac", str(path)], check=True, timeout=120)
+    return path
+
+
+@pytest.fixture
+def video(tmp_path):
+    return make_video(tmp_path / "src.mp4")
+
+
+@pytest.fixture
+def audio(tmp_path):
+    return make_audio(tmp_path / "src.m4a")
+
+
+class FileResolver(FakeResolver):
+    """把 ``payload`` 换成一段**真的**媒体字节：元数据条目走"现取原件"这条路时，
+    ffmpeg 要能真的读出来，假字节会在这一步炸掉。"""
+
+    def __init__(self, path: Path):
+        super().__init__()
+        self.payload = path.read_bytes()
+
+
+def upload_track(env, path: Path, *, media_type: str, title: str = "原始标题",
+                 duration: float | None = 3.0) -> int:
+    r = env.client.post("/v2/tracks", headers=hdr(env.token), json={
+        "media_type": media_type, "platform": "local", "video_id": f"local-{uuid.uuid4().hex}",
+        "page": 1, "title": title, "duration_sec": duration})
+    assert r.status_code == 200, r.text
+    tid = r.json()["track"]["id"]
+    with open(path, "rb") as f:
+        up = env.client.post(f"/v2/tracks/{tid}/file", headers=hdr(env.token),
+                             files={"file": (path.name, f, "application/octet-stream")})
+    assert up.status_code == 200, up.text
+    assert up.json()["has_file"] is True
+    return tid
+
+
+def submit(env, body: dict):
+    return env.client.post("/v2/trim", headers=hdr(env.token), json=body)
+
+
+def wait(env, job_id: int) -> dict:
+    """TestClient 会在响应返回前把 BackgroundTasks 跑完，所以这里通常第一次就拿到终态。"""
+    return env.client.get(f"/v2/trim/{job_id}", headers=hdr(env.token)).json()
+
+
+# ---------------------------------------------------------------- 段校验（纯函数）
+
+def test_segments_merge_overlap():
+    assert ff.normalize_segments([[0, 1000], [900, 2000]]) == [(0, 2000)]
+    assert ff.normalize_segments([[2000, 3000], [0, 1000]]) == [(0, 1000), (2000, 3000)]
+
+
+def test_segments_reject_bad():
+    for bad in ([], [[1]], [[1000, 1000]], [[-5, 1000]], "x", [[0, 100]]):
+        with pytest.raises(ff.TrimError):
+            ff.normalize_segments(bad)
+
+
+def test_segments_clamped_to_duration():
+    # 超长的段被裁到文件末尾；裁完不足 200 ms 的直接丢掉
+    assert ff.normalize_segments([[0, 5000]], 3000) == [(0, 3000)]
+    with pytest.raises(ff.TrimError):
+        ff.normalize_segments([[2900, 5000]], 3000)
+
+
+def test_segments_limit():
+    raw = [[i * 1000, i * 1000 + 500] for i in range(ff.MAX_SEGMENTS + 1)]
+    with pytest.raises(ff.TrimError):
+        ff.normalize_segments(raw)
+
+
+# ---------------------------------------------------------------- 权限
+
+def test_free_account_cannot_trim(env):
+    r = register(env, name="freebie")
+    token = r.json()["session"]["token"]
+    resp = env.client.post("/v2/trim", headers=hdr(token),
+                           json={"source": {"kind": "track", "track_id": 1},
+                                 "segments": [[0, 1000]]})
+    assert resp.status_code == 403, resp.text
+
+
+# ---------------------------------------------------------------- 另存
+
+@needs_ffmpeg
+def test_copy_trim_creates_local_track(env, video):
+    tid = upload_track(env, video, media_type="video")
+    r = submit(env, {"source": {"kind": "track", "track_id": tid},
+                     "segments": [[500, 1500]], "mode": "copy", "title": "剪过的"})
+    assert r.status_code == 202, r.text
+    job = wait(env, r.json()["id"])
+    assert job["status"] == "done", job
+    assert job["duration_sec"] == pytest.approx(1.0, abs=0.35)
+    new_id = job["result_track_id"]
+    assert new_id and new_id != tid
+
+    track = env.client.get(f"/v2/tracks/{new_id}", headers=hdr(env.token)).json()
+    assert track["platform"] == "local"
+    assert track["title"] == "剪过的"
+    assert track["storage"] == "archive"
+    assert track["has_file"] is True
+    assert track["duration_sec"] == pytest.approx(1.0, abs=0.35)
+    # 原条目不动
+    origin = env.client.get(f"/v2/tracks/{tid}", headers=hdr(env.token)).json()
+    assert origin["bytes"] > 0 and origin["title"] == "原始标题"
+
+
+@needs_ffmpeg
+def test_multi_segment_copy_concatenates(env, video):
+    tid = upload_track(env, video, media_type="video")
+    r = submit(env, {"source": {"kind": "track", "track_id": tid},
+                     "segments": [[0, 800], [2000, 2800]]})
+    job = wait(env, r.json()["id"])
+    assert job["status"] == "done", job
+    assert job["duration_sec"] == pytest.approx(1.6, abs=0.4)
+
+
+@needs_ffmpeg
+def test_audio_trim_outputs_m4a(env, audio):
+    tid = upload_track(env, audio, media_type="audio")
+    r = submit(env, {"source": {"kind": "track", "track_id": tid},
+                     "segments": [[0, 1200]], "title": "音频片段"})
+    job = wait(env, r.json()["id"])
+    assert job["status"] == "done", job
+    track = env.client.get(f"/v2/tracks/{job['result_track_id']}", headers=hdr(env.token)).json()
+    assert track["media_type"] == "audio"
+    assert track["has_file"] is True
+    assert job["bytes"] > 0
+
+
+@needs_ffmpeg
+def test_precise_video_trim(env, video):
+    tid = upload_track(env, video, media_type="video")
+    r = submit(env, {"source": {"kind": "track", "track_id": tid},
+                     "segments": [[700, 1300]], "precise": True})
+    job = wait(env, r.json()["id"])
+    assert job["status"] == "done", job
+    assert job["duration_sec"] == pytest.approx(0.6, abs=0.2)
+
+
+# ---------------------------------------------------------------- 覆盖
+
+@needs_ffmpeg
+def test_overwrite_replaces_file_and_keeps_id(env, video):
+    tid = upload_track(env, video, media_type="video")
+    before = env.client.get(f"/v2/tracks/{tid}", headers=hdr(env.token)).json()
+    r = submit(env, {"source": {"kind": "track", "track_id": tid},
+                     "segments": [[0, 1000]], "mode": "overwrite", "title": "改名了"})
+    job = wait(env, r.json()["id"])
+    assert job["status"] == "done", job
+    assert job["result_track_id"] == tid
+
+    after = env.client.get(f"/v2/tracks/{tid}", headers=hdr(env.token)).json()
+    assert after["title"] == "改名了"
+    assert after["has_file"] is True
+    assert after["bytes"] != before["bytes"]
+    assert after["duration_sec"] == pytest.approx(1.0, abs=0.35)
+
+
+@needs_ffmpeg
+def test_metadata_only_track_trim_then_overwrite_refused(env, video, tmp_path):
+    """服务器上没有文件的条目：能剪（现取原件到临时目录），但不能覆盖。"""
+    resolver = FileResolver(video)
+    e = build(tmp_path / "meta", resolver=resolver)
+    e.app.state.runtime.write(registration_open=True)
+    e.token = make_owner(e, name="boss")
+
+    r = e.client.post("/v2/tracks", headers=hdr(e.token), json={
+        "media_type": "video", "platform": "bilibili", "video_id": "BVmeta1", "page": 1,
+        "title": "只有元数据", "duration_sec": 3.0,
+        "source_url": "https://www.bilibili.com/video/BVmeta1"})
+    tid = r.json()["track"]["id"]
+
+    refused = submit(e, {"source": {"kind": "track", "track_id": tid},
+                         "segments": [[0, 1000]], "mode": "overwrite"})
+    assert refused.status_code == 409
+    assert refused.json()["code"] == "overwrite_needs_file"
+
+    ok = submit(e, {"source": {"kind": "track", "track_id": tid}, "segments": [[0, 1000]]})
+    assert ok.status_code == 202, ok.text
+    job = wait(e, ok.json()["id"])
+    assert job["status"] == "done", job
+    assert job["result_track_id"] and job["result_track_id"] != tid
+    # 临时文件用完就删：cache 池子里不该留下这次取回的原件
+    leftovers = list(Path(e.settings.cache_dir).glob("trim-tmp/*")) if Path(e.settings.cache_dir).exists() else []
+    assert leftovers == []
+
+
+# ---------------------------------------------------------------- 时间轴派生数据
+
+@needs_ffmpeg
+def test_waveform_endpoint(env, audio):
+    tid = upload_track(env, audio, media_type="audio")
+    r = env.client.get(f"/v2/trim/waveform?track_id={tid}&buckets=128", headers=hdr(env.token))
+    assert r.status_code == 200, r.text
+    data = r.json()
+    assert data["available"] is True
+    assert len(data["buckets"]) == 128
+    assert max(data["buckets"]) == 1000          # 归一化到 0–1000
+    # 第二次走缓存
+    again = env.client.get(f"/v2/trim/waveform?track_id={tid}&buckets=128", headers=hdr(env.token)).json()
+    assert again["cached"] is True
+
+
+@needs_ffmpeg
+def test_thumbs_endpoint(env, video):
+    tid = upload_track(env, video, media_type="video")
+    r = env.client.get(f"/v2/trim/thumbs?track_id={tid}&count=8", headers=hdr(env.token))
+    assert r.status_code == 200, r.text
+    assert r.headers["content-type"] == "image/jpeg"
+    assert len(r.content) > 500
+
+
+def test_thumbs_refuses_audio(env, audio):
+    tid = upload_track(env, audio, media_type="audio")
+    r = env.client.get(f"/v2/trim/thumbs?track_id={tid}", headers=hdr(env.token))
+    assert r.status_code == 409
+    assert r.json()["code"] == "no_file"
+
+
+def test_waveform_without_file_is_available_false(env):
+    r = env.client.post("/v2/tracks", headers=hdr(env.token), json={
+        "media_type": "audio", "platform": "bilibili", "video_id": "BVnofile", "page": 1,
+        "title": "没有文件", "duration_sec": 10.0})
+    tid = r.json()["track"]["id"]
+    data = env.client.get(f"/v2/trim/waveform?track_id={tid}", headers=hdr(env.token)).json()
+    assert data == {"available": False, "buckets": [], "duration_sec": 10.0, "cached": False}
+
+
+# ---------------------------------------------------------------- 批量条目
+
+def _seed_creator_item(env, path: Path, *, media_type: str = "video") -> tuple[int, str]:
+    """直接插行：建任务要走平台扫描（联网），裁剪只需要"库里有一条带文件的作品"。"""
+    from sqlalchemy import text
+
+    video_id = "BVtrim1"
+    uid = _uid(env)          # 事务外取：事务里发 HTTP 请求会另开连接，SQLite 立刻 locked
+    with env.app.state.engine.begin() as c:
+        c.execute(text(
+            "INSERT INTO creator_jobs(user_id, platform, creator_id, creator_name, source_url,"
+            " mode, storage, media_type, status, cursor_json, created_at, updated_at)"
+            " VALUES(:u,'bilibili','1','测试博主','','latest_n','archive',:mt,'done','{}',1,1)"),
+            {"u": uid, "mt": media_type})
+        job_id = int(c.execute(text("SELECT last_insert_rowid()")).scalar_one())
+        c.execute(text(
+            "INSERT INTO creator_items(job_id, platform, video_id, page, title, duration_sec,"
+            " source_url, download_state, media_path, files_json, bytes, stored_at, updated_at)"
+            " VALUES(:j,'bilibili',:v,1,'批量里的这条',3.0,'','done',:p,:f,:b,1,1)"),
+            {"j": job_id, "v": video_id, "p": path.name,
+             "f": f'{{"source": {{"path": "{path.name}", "bytes": {path.stat().st_size}}}}}',
+             "b": path.stat().st_size})
+    return job_id, video_id
+
+
+def _uid(env) -> str:
+    return env.client.get("/account/me", headers=hdr(env.token)).json()["id"]
+
+
+@needs_ffmpeg
+def test_creator_item_trim(env, video):
+    archive = Path(env.settings.media_dir)
+    archive.mkdir(parents=True, exist_ok=True)
+    dest = archive / f"c1-BVtrim1-{uuid.uuid4().hex[:6]}.mp4"
+    shutil.copy(video, dest)
+    job_id, video_id = _seed_creator_item(env, dest)
+
+    r = submit(env, {"source": {"kind": "creator", "job_id": job_id, "video_id": video_id},
+                     "segments": [[0, 1000]]})
+    assert r.status_code == 202, r.text
+    job = wait(env, r.json()["id"])
+    assert job["status"] == "done", job
+    assert job["result_track_id"]
+
+
+@needs_ffmpeg
+def test_creator_item_overwrite(env, video):
+    archive = Path(env.settings.media_dir)
+    archive.mkdir(parents=True, exist_ok=True)
+    dest = archive / f"c1-BVtrim1-{uuid.uuid4().hex[:6]}.mp4"
+    shutil.copy(video, dest)
+    job_id, video_id = _seed_creator_item(env, dest)
+    before = env.client.get(f"/v2/creators/jobs/{job_id}/items?limit=5",
+                            headers=hdr(env.token)).json()["items"][0]
+
+    r = submit(env, {"source": {"kind": "creator", "job_id": job_id, "video_id": video_id},
+                     "segments": [[0, 1000]], "mode": "overwrite"})
+    job = wait(env, r.json()["id"])
+    assert job["status"] == "done", job
+
+    after = env.client.get(f"/v2/creators/jobs/{job_id}/items?limit=5",
+                           headers=hdr(env.token)).json()["items"][0]
+    assert after["files"]["source"]["path"] != before["files"]["source"]["path"]
+    assert not dest.exists()                      # 旧文件删掉了
+    assert (archive / after["files"]["source"]["path"]).is_file()
+
+
+# ---------------------------------------------------------------- 归属与校验
+
+def test_other_users_job_is_404(env, video):
+    tid = upload_track(env, video, media_type="video")
+    r = submit(env, {"source": {"kind": "track", "track_id": tid}, "segments": [[0, 1000]]})
+    job_id = r.json()["id"]
+    other = register(env, name="other")
+    token = other.json()["session"]["token"]
+    from sqlalchemy import text
+    with env.app.state.engine.begin() as c:
+        c.execute(text("UPDATE users SET tier='full' WHERE login_name='other'"))
+    assert env.client.get(f"/v2/trim/{job_id}", headers=hdr(token)).status_code == 404
+
+
+def test_bad_segments_rejected_at_submit(env, video):
+    tid = upload_track(env, video, media_type="video")
+    r = submit(env, {"source": {"kind": "track", "track_id": tid}, "segments": [[1000, 1000]]})
+    assert r.status_code == 400
+    assert r.json()["code"] == "bad_segments"

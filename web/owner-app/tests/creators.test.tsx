@@ -635,7 +635,7 @@ describe('批量提取：任务表格与行内操作', () => {
 
     // 每条都能直接下到本机：按钮点下去才发请求（先探 2 字节，能出流才真正下载）
     const btns = Array.from(document.querySelectorAll('.item-row button')) as HTMLButtonElement[];
-    expect(btns.map((b) => b.textContent)).toEqual(['下载', '下载']);
+    expect(btns.map((b) => b.textContent)).toEqual(['下载', '剪辑', '下载', '剪辑']);
     expect(text()).toContain('下载全部（2 条）');
     expect(Array.from(document.querySelectorAll('.item-row .item-no')).map((n) => n.textContent)).toEqual(['1', '2']);
 
@@ -669,7 +669,7 @@ describe('批量提取：任务表格与行内操作', () => {
     expect(text()).not.toContain('待处理');
     expect(document.querySelectorAll('.item-row .tag')).toHaveLength(0);
     expect(Array.from(document.querySelectorAll('.item-row .item-no')).map((n) => n.textContent)).toEqual(['1', '2']);
-    expect(document.querySelectorAll('.item-row button')).toHaveLength(2);
+    expect(document.querySelectorAll('.item-row button')).toHaveLength(4);
   });
 
   test('暂停态：菜单里是「继续 + 重试失败条目」，点了真的发请求', async () => {

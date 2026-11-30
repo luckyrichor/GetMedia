@@ -22,6 +22,7 @@ import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { messageFor } from '@shared/errors';
 import { downloadUrl, mediaUrl, ownerApi, type MediaType, type Track } from '../api';
 import { Select } from '../select';
+import { TrimDialog, type TrimTarget } from '../trim';
 import { KEYS, loadOnce, peek } from '../swr';
 import { Chips, ConfirmDialog, DateInput, Empty, ErrorBox, fmtBytes, fmtDuration, fmtTime, Loading, PageHead, Pager, useToast } from '../ui';
 
@@ -165,6 +166,8 @@ export function LibraryPage() {
   /** 展开着的那个播放器是否处于暂停：跟着媒体元素自己的 play/pause 事件走。 */
   const [paused, setPaused] = useState(false);
   const [picked, setPicked] = useState<number[]>([]);
+  /** 正在剪辑的那批文件；null = 没开弹窗。 */
+  const [trimTargets, setTrimTargets] = useState<TrimTarget[] | null>(null);
   const [busy, setBusy] = useState(false);
   /** 待确认的删除：单条记 id，批量记 id 数组。null = 没弹窗。
    *  用页面内的 `ConfirmDialog` 而不是原生 `confirm`——后者会带出「<IP> 显示：」那串前缀。 */
@@ -321,6 +324,10 @@ export function LibraryPage() {
   /** 批量动作只认「当前列表里看得见 + 勾上了」的交集：`picked` 里即便混进了不可见的 id，
    *  也不会被批量下载/删除碰到。计数也用它，避免「已选 N 项」比列表里的勾还多。 */
   const pickedTracks = shown.filter((t) => picked.includes(t.id));
+  /** 批量剪辑要按媒体类型分开：音频和视频的时长、容器、重编码参数都不一样，
+   *  混在一批里既没法共用一套段，服务端也会按第一条的类型去切后面的。 */
+  const pickedAudio = pickedTracks.filter((t) => t.media_type === 'audio');
+  const pickedVideo = pickedTracks.filter((t) => t.media_type === 'video');
   const allShownPicked = shown.length > 0 && shown.every((t) => picked.includes(t.id));
 
   function replace(next: Track) {
@@ -417,6 +424,29 @@ export function LibraryPage() {
     } finally {
       setBusy(false);
     }
+  }
+
+  /** 打开剪辑。`list` 是同一次要剪的文件：单条就一个，批量是同类型的一组。
+   *
+   *  既没有文件又没有来源链接的条目剪不了（服务端拿不到原件），这里先筛掉并说清
+   *  跳过了几条——静默少剪几个比报错更让人摸不着头脑。
+   */
+  function openTrim(list: Track[]) {
+    const usable = list.filter((t) => t.has_file || t.source_url);
+    const skipped = list.length - usable.length;
+    if (usable.length === 0) {
+      toast.show('没有可剪辑的条目：既没有服务器文件，也没有来源链接', 'warn');
+      return;
+    }
+    if (skipped > 0) toast.show(`跳过 ${skipped} 项（既没有文件也没有来源链接）`, 'warn');
+    setTrimTargets(usable.map((t) => ({
+      key: `track-${t.id}`,
+      source: { kind: 'track', track_id: t.id } as const,
+      title: t.title,
+      mediaType: t.media_type,
+      durationSec: t.duration_sec,
+      hasFile: t.has_file,
+    })));
   }
 
   /** 单条删除：只弹一次确认，弹窗里写明要删哪一条。 */
@@ -584,6 +614,19 @@ export function LibraryPage() {
                         onClick={() => void downloadPicked()}>
                   批量下载
                 </button>
+                {/* 一种类型一个按钮：混选时两个都出现，各自只带自己那类 */}
+                {pickedAudio.length > 0 && (
+                  <button type="button" class="btn small" disabled={busy}
+                          onClick={() => openTrim(pickedAudio)}>
+                    剪辑 {pickedAudio.length} 个音频
+                  </button>
+                )}
+                {pickedVideo.length > 0 && (
+                  <button type="button" class="btn small" disabled={busy}
+                          onClick={() => openTrim(pickedVideo)}>
+                    剪辑 {pickedVideo.length} 个视频
+                  </button>
+                )}
                 <button type="button" class="btn btn-danger small" disabled={busy}
                         onClick={askRemovePicked}>
                   批量删除
@@ -709,6 +752,14 @@ export function LibraryPage() {
                           下载
                         </button>
                       )}
+                      <button type="button" class="btn btn-ghost small"
+                              disabled={busy || (!t.has_file && !t.source_url)}
+                              title={t.has_file || t.source_url
+                                ? '剪辑这一条（可以只留几段）'
+                                : '这条既没有服务器文件，也没有来源链接，无法剪辑'}
+                              onClick={() => openTrim([t])}>
+                        剪辑
+                      </button>
                       {/* 删除是危险动作：红字红边，跟上面两个蓝色按钮分开 */}
                       <button type="button" class="btn btn-danger small" disabled={busy}
                               onClick={() => askRemove(t)}>
@@ -779,6 +830,19 @@ export function LibraryPage() {
             <p class="small muted">等 {confirming.ids.length} 项</p>
           )}
         </ConfirmDialog>
+      )}
+
+      {trimTargets && (
+        <TrimDialog
+          targets={trimTargets}
+          onClose={() => setTrimTargets(null)}
+          onDone={(msg) => {
+            setTrimTargets(null);
+            setPicked([]);
+            toast.show(msg, 'ok');
+            void load(true);
+          }}
+        />
       )}
 
       {toast.node}

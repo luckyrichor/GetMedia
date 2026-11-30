@@ -38,6 +38,24 @@ export const creatorItemUrl = (jobId: number, videoId: string, fmt?: string) =>
 export const feedbackImageUrl = (id: string, index: number) =>
   `${BASE}/api/v2/feedback/${encodeURIComponent(id)}/images/${index}`;
 
+// ---------------- 裁剪（trim，schema v25） ----------------
+/** 裁剪来源：曲库条目，或者批量任务里的某一条作品。 */
+export type TrimSource =
+  | { kind: 'track'; track_id: number }
+  | { kind: 'creator'; job_id: number; video_id: string; format?: string | null };
+
+/** 时间轴派生数据（波形 / 缩略图）的查询串：两种来源拼法不同，统一在这里生成。 */
+export const trimQuery = (s: TrimSource) => (
+  s.kind === 'track'
+    ? `track_id=${s.track_id}`
+    : `job_id=${s.job_id}&video_id=${encodeURIComponent(s.video_id)}`
+      + (s.format ? `&format=${encodeURIComponent(s.format)}` : '')
+);
+export const trimWaveformUrl = (s: TrimSource, buckets = 1200) =>
+  `${BASE}/api/v2/trim/waveform?${trimQuery(s)}&buckets=${buckets}`;
+export const trimThumbsUrl = (s: TrimSource, count = 20) =>
+  `${BASE}/api/v2/trim/thumbs?${trimQuery(s)}&count=${count}`;
+
 // ---------------- 权限管理 / 邀请码（仅 admin） ----------------
 export type Tier = 'free' | 'full' | 'admin';
 export type AccountStatus = 'active' | 'disabled' | 'pending_deletion';
@@ -210,6 +228,37 @@ export interface Track {
   updated_at: number;
   cache_expires_at: number | null;
   has_file: boolean;
+}
+
+/** 裁剪：另存为新条目（copy）还是覆盖源文件（overwrite）。 */
+export type TrimMode = 'copy' | 'overwrite';
+export type TrimState = 'queued' | 'running' | 'done' | 'failed' | 'cancelled';
+
+export interface TrimJob {
+  id: number;
+  status: TrimState;
+  /** 正在做哪一步：fetch（取原件）/ trim（切）/ save（落盘）。只在 running 时有意义。 */
+  stage: string;
+  mode: TrimMode;
+  media_type: MediaType;
+  title: string;
+  bytes: number;
+  duration_sec: number | null;
+  /** 另存时是新建的那条；覆盖时是源条目本身。 */
+  result_track_id: number | null;
+  error_code: string | null;
+  error_detail: string | null;
+  created_at: number;
+  started_at: number | null;
+  finished_at: number | null;
+}
+
+export interface TrimWaveform {
+  /** false = 服务器上没有文件（仅元数据），时间轴画一条等宽轨道即可。 */
+  available: boolean;
+  buckets: number[];
+  duration_sec: number | null;
+  cached: boolean;
 }
 
 // ---------------- 提取（5d） ----------------
@@ -789,6 +838,18 @@ export const ownerApi = {
     form.append('file', file, file.name);
     return api.request<Track>('POST', `/v2/tracks/${id}/file`, form);
   },
+
+  // ---------- 裁剪（v25） ----------
+  /** 提交一次裁剪。段是**保留**的部分，单位毫秒；服务端立刻返回任务号，切完再查。 */
+  trim: (b: { source: TrimSource; segments: [number, number][]; precise: boolean;
+              mode: TrimMode; title: string }) =>
+    api.request<TrimJob>('POST', '/v2/trim', b),
+  trimJob: (id: number) => api.request<TrimJob>('GET', `/v2/trim/${id}`),
+  trims: (limit = 20) => api.request<{ items: TrimJob[] }>('GET', `/v2/trim?limit=${limit}`),
+  cancelTrim: (id: number) =>
+    api.request<{ ok: boolean; job: TrimJob }>('POST', `/v2/trim/${id}/cancel`),
+  trimWaveform: (s: TrimSource, buckets = 1200) =>
+    api.request<TrimWaveform>('GET', `/v2/trim/waveform?${trimQuery(s)}&buckets=${buckets}`),
 
   // ---------- 提取（5d） ----------
   resolve: (text: string, media_type: MediaType) =>

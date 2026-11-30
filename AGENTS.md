@@ -75,10 +75,10 @@ python3 tools/scan_forbidden.py heavy android/app/src/main android/app/src/free 
 | 项 | 现状 |
 |---|---|
 | Android | `free` / `full` 两个包，**0.1.65 / versionCode 66**（构建已出；0.1.60 已装两台手机，0.1.61–0.1.65 待装） |
-| 服务端 | release `20261130-main-3`（源提交 `a8fbdfa`，确切 SHA 见发布记录 `DEPLOY-SOURCE`），SQLite schema 线上 **24** / 代码 **24**（v24 = 备份去重的 `metadata_backups.content_hash` + 索引），运行中 |
+| 服务端 | release `20261130-main-4`（确切 SHA 见发布记录 `DEPLOY-SOURCE`），SQLite schema 线上 **25** / 代码 **25**（v24 = 备份去重的 `metadata_backups.content_hash` + 索引；v25 = 网页端剪辑的 `trim_jobs`），运行中 |
 | 线上协议 | 隐私说明 **v5**、用户协议 **v2**；`LibrarySyncGate.MIN_PRIVACY_FOR_SYNC = 5` |
 | 账号等级 | `free` / `full`（可有时效，默认 6 个月）/ `admin`（唯一 `luckyrichor`，永久） |
-| 测试基线 | Android **full 788 / free 485**（全 0 failed）、网页 vitest **285**、pytest **684 passed / 56 skipped**（740 项） |
+| 测试基线 | Android **full 788 / free 485**（全 0 failed）、网页 vitest **334**、pytest **741 passed / 56 skipped** |
 
 ### 语音合成（TTS）主干部署（2026-11-30）
 
@@ -204,6 +204,18 @@ python3 tools/scan_forbidden.py heavy android/app/src/main android/app/src/free 
   流水账写 `docs/STATUS.local.md`（本机，不入库）。CLAUDE.md 只有一行 `@AGENTS.md`，不重复维护正文。
 
 ## 更新日志
+
+- 2026-11-30：**网页端剪辑**上线（服务端 + 管理台，APK 未动）。媒体库 / 单个提取 / 批量提取三处都能剪
+  音频与视频：多段拼接、另存为新条目或覆盖服务器文件（仅元数据的条目只能另存，覆盖返回 409
+  `overwrite_needs_file`）、视频默认关键帧快速切也可选精确重编码、音频一律重编码 AAC、批量按类型
+  一套段应用到每个文件且逐个改名。服务端新增 `server/getmedia/trim.py`（纯 ffmpeg）与
+  `trim_api.py`（`POST /v2/trim`、`GET /v2/trim`、`GET /v2/trim/{id}`、`POST /v2/trim/{id}/cancel`、
+  `GET /v2/trim/waveform`、`GET /v2/trim/thumbs`，owner 及以上），schema **25** 新增 `trim_jobs`；
+  剪辑只读写文件、**不动配额**，临时目录任务结束即清。前端新增 `owner-app/src/trim.tsx`（画布时间轴、
+  段列表、试听、按文件进度）。测试：`test_trim.py` 19 例、`trim.test.tsx` 10 例，pytest **741 passed /
+  56 skipped**、vitest **334**；管理台 gzip 84.3 KB，`scripts/size.mjs` 的 owner 上限 80 → 88 KB。
+  生产 release `20261130-main-4`（线上 schema 25），管理台 `index-mf6Roq0T.js` / `style-BpSs94F8.css`；
+  回退：`current` 指回 `20261130-main-3` + 重启 `getmedia-api`（旧代码不认 `trim_jobs`，留着无害）。
 
 - 2026-11-30：语音合成空文件区域支持点击或键盘打开素材选择器，展开卡片使用四边加粗描边。Chromium 验证了两个选择入口、WAV 上传和桌面及窄屏边框。
 

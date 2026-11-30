@@ -568,6 +568,35 @@ MIGRATIONS: list[tuple[int, list[str]]] = [
         "CREATE INDEX IF NOT EXISTS idx_meta_backups_content "
         "ON metadata_backups(user_id, content_hash)",
     ]),
+    # v25 网页端裁剪（trim）：一次裁剪是一个异步任务，段列表与模式都落在行里。
+    # 为什么单开一张表而不复用 extract_jobs：来源（曲库条目 / 批量条目）、模式
+    # （另存 / 覆盖）、段列表、精确与否、结果条目都只属于裁剪；塞进 extract_jobs
+    # 会让那张表的每一列都变成"看任务类型才知道有没有意义"。
+    (25, [
+        """CREATE TABLE IF NOT EXISTS trim_jobs(
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            source_kind TEXT NOT NULL,
+            source_ref TEXT NOT NULL,
+            media_type TEXT NOT NULL,
+            segments_json TEXT NOT NULL,
+            precise INTEGER NOT NULL DEFAULT 0,
+            mode TEXT NOT NULL DEFAULT 'copy',
+            title TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'queued',
+            stage TEXT NOT NULL DEFAULT '',
+            bytes INTEGER NOT NULL DEFAULT 0,
+            duration_sec REAL,
+            result_track_id INTEGER,
+            error_code TEXT,
+            error_detail TEXT,
+            cancelled INTEGER NOT NULL DEFAULT 0,
+            created_at INTEGER NOT NULL,
+            started_at INTEGER,
+            finished_at INTEGER)""",
+        "CREATE INDEX IF NOT EXISTS idx_trim_jobs_user ON trim_jobs(user_id, id)",
+        "CREATE INDEX IF NOT EXISTS idx_trim_jobs_status ON trim_jobs(status)",
+    ]),
 ]
 
 

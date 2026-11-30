@@ -20,6 +20,7 @@ import {
   FORMAT, FORMATS_OF, FORMAT_TIP, JOB, SELECTION, STORAGE, STORAGE_DESC, platformName,
 } from '../labels';
 import { MultiSelect, Select } from '../select';
+import { TrimDialog, type TrimTarget } from '../trim';
 import { KEYS, loadOnce, peek } from '../swr';
 import {
   BytesCell, DateInput, DateRange, DateTimeCell, ErrorBox, Loading, Menu, PageHead, Segmented, Stepper,
@@ -1059,6 +1060,9 @@ function JobItems({ jobId }: { jobId: number }) {
   /** 批量下载的进度；null 表示没在跑。stop 是给循环看的「立即停」标志。 */
   const [run, setRun] = useState<{ done: number; total: number } | null>(null);
   const stopRef = useRef(false);
+  /** 正在剪辑的那批；null = 没开弹窗。 */
+  const [trimTargets, setTrimTargets] = useState<TrimTarget[] | null>(null);
+  const [trimBusy, setTrimBusy] = useState(false);
 
   const pages = Math.max(1, Math.ceil(total / size));
 
@@ -1107,6 +1111,40 @@ function JobItems({ jobId }: { jobId: number }) {
       if (out.items.length === 0 || acc.length >= out.total || guard > 100) break;
     }
     return acc;
+  }
+
+  /** 打开剪辑。`all` = 任务的全部条目（与「下载全部」同一套取全量逻辑）。
+   *
+   *  媒体类型由任务决定（一个批量任务只产出音频或视频），所以这一批天然同类型，
+   *  可以直接共用一套段；名字仍逐个可改。
+   */
+  async function openTrim(list: CreatorItem[] | 'all') {
+    setTrimBusy(true);
+    setNote('');
+    try {
+      const job = await ownerApi.creatorJob(jobId);
+      const all = list === 'all' ? await fetchAll() : list;
+      if (all.length === 0) {
+        setNote('这个任务还没有条目');
+        return;
+      }
+      setTrimTargets(all.map((i) => {
+        const formats = Object.keys(i.files ?? {});
+        return {
+          key: `creator-${jobId}-${i.video_id}`,
+          source: { kind: 'creator', job_id: jobId, video_id: i.video_id,
+                    format: formats[0] ?? null } as const,
+          title: i.title,
+          mediaType: (job.media_type ?? 'video') as MediaType,
+          durationSec: i.duration_sec,
+          hasFile: i.stored,
+        };
+      }));
+    } catch (e) {
+      setNote(messageFor(e));
+    } finally {
+      setTrimBusy(false);
+    }
   }
 
   /** 先探 2 个字节：能出流才真正下载。
@@ -1228,6 +1266,13 @@ function JobItems({ jobId }: { jobId: number }) {
               <button type="button" class="btn btn-ghost small" disabled={busyId !== ''} onClick={() => void downloadAll()}>
                 下载全部（{total || items.length} 条）
               </button>
+              {/* 批量剪辑按任务的媒体类型走：一个任务只产出一类，所以不用再分音频/视频 */}
+              <button type="button" class="btn btn-ghost small"
+                      disabled={trimBusy || run !== null || items.length === 0}
+                      title="对任务里的全部条目套用同一套裁剪，名字可以逐个改"
+                      onClick={() => void openTrim('all')}>
+                {trimBusy ? '准备中…' : `批量剪辑（${total || items.length} 条）`}
+              </button>
             </div>
           )}
           <div class="page-size">
@@ -1306,6 +1351,15 @@ function JobItems({ jobId }: { jobId: number }) {
               >
                 {busyId === i.video_id ? '检查中…' : '下载'}
               </button>
+              <button
+                type="button"
+                class="btn btn-ghost small nowrap"
+                disabled={trimBusy || run !== null}
+                title="剪辑这一条（服务器上没有文件时会先取回原件）"
+                onClick={() => void openTrim([i])}
+              >
+                剪辑
+              </button>
             </span>
           </li>
         ))}
@@ -1347,6 +1401,18 @@ function JobItems({ jobId }: { jobId: number }) {
             下一页
           </button>
         </nav>
+      )}
+
+      {trimTargets && (
+        <TrimDialog
+          targets={trimTargets}
+          onClose={() => setTrimTargets(null)}
+          onDone={(msg) => {
+            setTrimTargets(null);
+            setNote(msg);
+            void load(page, size, { silent: true });
+          }}
+        />
       )}
     </div>
   );

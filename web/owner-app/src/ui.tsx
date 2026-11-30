@@ -461,10 +461,12 @@ export function DateInput({ value, onInput, label, placeholder, class: cls }: {
  *
  * 没用原生 `<dialog>`：`showModal()` 在 jsdom 里不可用，测试就没法断言"到底弹出来了没有"。
  */
-export function Modal({ title, onClose, children }: {
+export function Modal({ title, onClose, children, wide = false }: {
   title: string;
   onClose: () => void;
   children: ComponentChildren;
+  /** 宽版：剪辑弹窗要放时间轴，560px 装不下 */
+  wide?: boolean;
 }) {
   const box = useRef<HTMLDivElement>(null);
   const close = useRef(onClose);
@@ -487,7 +489,7 @@ export function Modal({ title, onClose, children }: {
   }, []);
   return (
     <div class="modal-mask" onClick={() => close.current()}>
-      <div class="modal" role="dialog" aria-modal="true" aria-label={title} ref={box}
+      <div class={wide ? 'modal wide' : 'modal'} role="dialog" aria-modal="true" aria-label={title} ref={box}
            onClick={(e) => e.stopPropagation()}>
         <h2>{title}</h2>
         {children}

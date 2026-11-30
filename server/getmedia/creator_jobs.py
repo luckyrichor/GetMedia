@@ -1184,19 +1184,38 @@ class CreatorJobService:
         return size, filename
 
     def _attach(self, item_id: int, job_id: int, storage: str, files: dict,
-                total: int, primary: str) -> int:
+                total: int, primary: str, duration_sec: float | None = None) -> int:
         """登记这一条的多个格式文件；``media_path`` 仍指向主格式，老接口照常能用。"""
         now = self.now()
         expires = now + int(self.s.creator_cache_ttl_seconds) if storage == "cache" else None
+        # 时长只在"文件被换掉"时改（网页端裁剪覆盖）；正常落盘仍以平台元数据为准
+        extra = ", duration_sec=:d" if duration_sec is not None else ""
         with self.engine.begin() as c:
             c.execute(text(
                 "UPDATE creator_items SET media_path=:p, files_json=:f, bytes=:b, stored_at=:n,"
                 " store_expires_at=:e, download_state='done', store_error=NULL, error=NULL,"
-                " updated_at=:n WHERE id=:i"),
+                " updated_at=:n" + extra + " WHERE id=:i"),
                 {"p": files[primary]["path"], "f": json.dumps(files, ensure_ascii=False),
-                 "b": total, "n": now, "e": expires, "i": item_id})
+                 "b": total, "n": now, "e": expires, "i": item_id, "d": duration_sec})
             self._refresh_counters(c, job_id, now)
         return total
+
+    def fetch_source_to(self, user_id: str, job_id: int, video_id: str, base: Path) -> tuple[Path, str]:
+        """把某条作品的原始文件取到 ``base`` 目录，返回（路径, 扩展名）。
+
+        给裁剪这种"只读一次、用完就删"的场景用。取流复用 ``_fetch_source``，
+        所以地址过期重扫、B 站现解析这些兜底都在，不另写一份逻辑。
+        """
+        job = self.get(user_id, job_id)
+        item = self.item(user_id, job_id, video_id)
+        base.mkdir(parents=True, exist_ok=True)
+        return self._fetch_source(item, base, f"trim-c{item['id']}",
+                                  job.get("media_type") or "video", user_id)
+
+    def attach_files(self, item_id: int, job_id: int, storage: str, files: dict,
+                     total: int, primary: str, duration_sec: float | None = None) -> int:
+        """覆盖场景：整份 ``files`` 已经是新的，直接登记（与落盘共用同一套写库）。"""
+        return self._attach(item_id, job_id, storage, files, total, primary, duration_sec)
 
     def _mark_store_failed(self, job_id: int, item_id: int, reason: str) -> None:
         with self.engine.begin() as c:

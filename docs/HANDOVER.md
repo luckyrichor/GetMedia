@@ -1,7 +1,7 @@
 # GetMedia 接手说明（面向下一个 Agent）
 
 写于 2026-11-27，最后更新 2026-11-30。`feature/tts-windows-worker` 已 squash 合入 `main`，生产服务端为
-release `20261130-main-3`（源提交 `a8fbdfa`，含语音合成任务命名与页面升级，schema 24）。源提交 SHA 见发布记录 `DEPLOY-SOURCE`。
+release `20261130-main-4`（网页端剪辑功能，schema 25）。源提交 SHA 见发布记录 `DEPLOY-SOURCE`。
 
 本文件是**接手入口**，只讲"怎么接着干"。历史流水账在 `docs/STATUS.local.md`（本机，不入库），
 方案与契约在 `docs/PLAN.md` / `docs/contracts/`。**旧文档与本文件冲突时，以本文件为准。**
@@ -17,10 +17,10 @@ release `20261130-main-3`（源提交 `a8fbdfa`，含语音合成任务命名与
 | 部分 | 状态 |
 |---|---|
 | Android | free / full 两个包，`0.1.65 / versionCode 66`（构建已出；0.1.60 是最后一版上过手机的，0.1.61–0.1.65 待装）；新版本提醒改为「进前台即查 + 前台每小时 + 后台 6 小时闹钟」，通知同版本一天最多一条（见 §7）；播放列表入队顺序、启动自检与播放器重连监听已修，媒体库排序按钮显示当前字段（见 §7）；**本机数据按账号隔离**（见 §7 第 1 条）；登录页记住账号（密码 Keystore 加密，见 §7） |
-| 服务端 | release `20261130-main-3`（`main` 上的提交 `a8fbdfa`，确切 SHA 见发布记录 `DEPLOY-SOURCE`），SQLite schema 线上 **24** / 代码 **24**（v22 = 扫码登录的 `platform_auth_sessions.qr_key`；v23 = 定时任务的 `formats` / `start_n` / `direction`；v24 = 备份去重的 `metadata_backups.content_hash` + 索引），运行中；平台授权只剩扫码（B 站）与粘贴 Cookie，`webview` 已删除 |
+| 服务端 | release `20261130-main-4`（确切 SHA 见发布记录 `DEPLOY-SOURCE`），SQLite schema 线上 **25** / 代码 **25**（v22 = 扫码登录的 `platform_auth_sessions.qr_key`；v23 = 定时任务的 `formats` / `start_n` / `direction`；v24 = 备份去重的 `metadata_backups.content_hash` + 索引；v25 = 网页端剪辑的 `trim_jobs`），运行中；平台授权只剩扫码（B 站）与粘贴 Cookie，`webview` 已删除 |
 | 账号等级 | `free` / `full`（可有时效，默认 6 个月）/ `admin`（唯一 `luckyrichor`，永久） |
 | 线上协议 | 隐私说明 **v5**、用户协议 **v2**（2026-11-27 生效） |
-| 线上管理台 | `index-Cgbt5ujT.js` / `style-D8y5Ehxh.css`（2026-11-30 语音合成页改用四边加粗的独立展开卡，空文件区可直接选择素材，按上传、处理和记录呈现，保留多卡展开与搜索，支持全部收起；媒体库新增「重置筛选」：一用上筛选就出现在「全选 / 本页 N 项」那一行的最右侧，一次清空搜索/平台/存放方式/只看有文件/起止日期；空状态里也给同一个出口。2026-11-30 新增「语音合成」页，仅指定管理员可见，匿名地址 404；定时任务页新增「输出格式」多选与「指定起点」；导航顺序：概览、权限管理、邀请码、平台授权、媒体库、单个提取、批量提取、定时任务、Agent、AI 视频、语音合成、反馈邮件箱、库维护；其中权限管理 / 邀请码 / 反馈邮件箱 / 库维护仅管理员可见，手输地址按「页面不存在」处理，**接口也只认管理员**；平台授权页支持 B 站扫码登录，卡片右上角不再显示平台 id。此前：单个提取页：作品名两行截断 + 点击展开、右击复制、分页 5/10/20、宽屏表头吸顶、作者列收窄；两页的「存放与输出」拆成「存放」+「格式」；媒体库页改版 + 三个列表页的 SWR 缓存（内存 + sessionStorage）+ gate 两个请求并行，`src/swr.ts` 是缓存层，见 STATUS.local 2026-11-28 条目） |
+| 线上管理台 | `index-mf6Roq0T.js` / `style-BpSs94F8.css`（2026-11-30 **网页端剪辑**：媒体库 / 单个提取 / 批量提取三处都能剪音频与视频，弹窗里画时间轴（波形或缩略图，1×–64× 缩放）、多段拼接、`mm:ss.mmm` 输入、只放保留段的试听、另存为新条目或覆盖服务器文件（仅元数据的条目只能另存）、视频默认关键帧快速切也可选精确重编码、批量按类型一套段应用到每个文件且逐个改名；服务端 `trim.py` + `trim_api.py` + `trim_jobs` 表。此前：语音合成页改用四边加粗的独立展开卡，空文件区可直接选择素材，按上传、处理和记录呈现，保留多卡展开与搜索，支持全部收起；媒体库新增「重置筛选」：一用上筛选就出现在「全选 / 本页 N 项」那一行的最右侧，一次清空搜索/平台/存放方式/只看有文件/起止日期；空状态里也给同一个出口。2026-11-30 新增「语音合成」页，仅指定管理员可见，匿名地址 404；定时任务页新增「输出格式」多选与「指定起点」；导航顺序：概览、权限管理、邀请码、平台授权、媒体库、单个提取、批量提取、定时任务、Agent、AI 视频、语音合成、反馈邮件箱、库维护；其中权限管理 / 邀请码 / 反馈邮件箱 / 库维护仅管理员可见，手输地址按「页面不存在」处理，**接口也只认管理员**；平台授权页支持 B 站扫码登录，卡片右上角不再显示平台 id。此前：单个提取页：作品名两行截断 + 点击展开、右击复制、分页 5/10/20、宽屏表头吸顶、作者列收窄；两页的「存放与输出」拆成「存放」+「格式」；媒体库页改版 + 三个列表页的 SWR 缓存（内存 + sessionStorage）+ gate 两个请求并行，`src/swr.ts` 是缓存层，见 STATUS.local 2026-11-28 条目） |
 | 线上公开站 | `index-CHhgq2uv.js` / `style-D1jGOt3t.css` |
 | 用户 | 一个人在用（admin），手机 1 / 手机 2 两台 |
 
@@ -197,7 +197,7 @@ sqlite3 "file:路径.db?mode=ro&immutable=1" "…"
 | 功能与边界 | 任务名搜索、队列、训练默认 40 kHz、Worker 子目录可配（`GETMEDIA_TTS_*_DIR`）、越界/跨盘/互相嵌套的拒绝路径，测试都已核对 |
 | 网页验收 | 独立 Chromium 跑过管理员上传、重新打开任务、搜索，以及 full 用户无权访问；`build:owner` 通过，**282** 项测试全绿 |
 | Python | 补齐本机 Android SDK 环境变量后，`server/tests` 和 `tools/tests` 全量 **719 项通过**，包含 Unicode FAISS 回归 |
-| 部署状态 | 生产 release `20261130-main-1` 健康；API 健康、主库 schema 23；匿名 `/getmedia/owner/tts` 与 owner TTS API 均 404，公开配置 200；Windows Worker 实际心跳与能力清单（分离 5 / 声音 2 / f0 3 / 格式 5）已确认（发布当时的状态；现为 `20261130-main-3` / schema 24，见 §0） |
+| 部署状态 | 生产 release `20261130-main-1` 健康；API 健康、主库 schema 23；匿名 `/getmedia/owner/tts` 与 owner TTS API 均 404，公开配置 200；Windows Worker 实际心跳与能力清单（分离 5 / 声音 2 / f0 3 / 格式 5）已确认（发布当时的状态；现为 `20261130-main-4` / schema 25，见 §0） |
 | 本版回退 | 按本机 `docs/STATUS.local.md` 恢复旧管理台首页及 Windows Worker 包，将 API 与 TTS transport 切回 `20261130-main-2`，重启后核对 API 与 Worker 心跳 |
 | 来源 | `main`（squash 合并 `feature/tts-windows-worker` 净变更）。首次 TTS 发布 `20261130-tts-1` 对应功能分支提交 `a8b0df5`。CodeBuddy 实施，Codex 独立核验 |
 
@@ -208,6 +208,20 @@ sqlite3 "file:路径.db?mode=ro&immutable=1" "…"
 新版只发布管理台静态产物。TTS 文件列使用固定操作区与中间省略，移动端将操作移到文件信息下方。处理表单字段随类型切换，失败原因和日志贴在对应的作业行内。新任务会展开并获得焦点，刷新完成移除加载态。展开卡片四边采用相同的加粗主题色边框。「暂无文件」整块可用鼠标或键盘触发现有上传入口。删除与暂存清理确认沿用原流程。
 
 以 `web/owner-app/tests/tts.test.tsx` 为回归入口。Chromium 用真实本地登录与任务创建验证焦点和权限，用测试状态覆盖收起、展开、多个展开、失败、长文件名、空任务、320/390 px 窄屏及深色。生产回退使用本次管理台快照，保留现用 API 与 Worker。
+
+### 6.3 网页端剪辑（2026-11-30）
+
+手机端 0.1.65 已能在本机剪视频；这一轮把同一件事搬到网页端，**APK 未动**。服务端新增 `server/getmedia/trim.py`（纯 ffmpeg：段校验合并、`probe`、切片、拼接、波形、缩略图雪碧图）与 `server/getmedia/trim_api.py`（`POST /v2/trim`、`GET /v2/trim`、`GET /v2/trim/{id}`、`POST /v2/trim/{id}/cancel`、`GET /v2/trim/waveform`、`GET /v2/trim/thumbs`，全部 owner 及以上），任务落 **schema 25** 的 `trim_jobs`；管理台加 `src/trim.tsx` 一个弹窗，媒体库 / 单个提取 / 批量提取三处入口。完整取舍与踩坑写在 `docs/PLAN.md` §15-7「网页端剪辑」那一段。
+
+| 项 | 结论 |
+|---|---|
+| 快速 vs 精确 | 单段快速 = 一次 `-ss/-t … -c copy`；多段 = 逐段切再 concat demuxer 拼；**音频一律重编码 AAC**，视频只有勾「精确到帧」才 x264 |
+| 另存 vs 覆盖 | 另存 = 新建 `platform='local'` 的条目（`video_id` 为 `local-…`）；覆盖 = 换文件**并更新 `duration_sec`**；仅元数据条目覆盖返回 409 `overwrite_needs_file`，前端置灰 |
+| 配额 | 剪辑只读写文件，**不走 `ensure_room`**：既不新增占用，也不挤别人的缓存；临时目录任务结束即清 |
+| 测试 | `server/tests/test_trim.py` 19 例，pytest 全量 **741 passed / 56 skipped**；`owner-app/tests/trim.test.tsx` 10 例，vitest **334** |
+| 产物体积 | 管理台 JS+CSS gzip **84.3 KB**（改动前 78.4），`web/scripts/size.mjs` 的 owner 上限 80 → **88 KB**；再涨要拆包，别再抬 |
+| 部署 | release `20261130-main-4`，线上 schema **25**，管理台 `index-mf6Roq0T.js` / `style-BpSs94F8.css` |
+| 回退 | `current` 指回 `20261130-main-3` 并重启 `getmedia-api`，管理台换回上一份静态产物；旧代码不认 `trim_jobs` 表，留着无害 |
 
 ## 7. 踩过的坑（省时间用）
 

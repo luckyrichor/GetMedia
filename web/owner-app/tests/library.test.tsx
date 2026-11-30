@@ -282,7 +282,7 @@ describe('媒体库', () => {
     expect(document.querySelector('.player-now')!.textContent).toContain('曲目 1');
     // 「收起」在播放条上，不挤进行内按钮区（这条夹具没有文件、没有来源链接，所以没有「下载」）
     expect(Array.from(document.querySelectorAll('.track-actions button'))
-      .map((b) => b.textContent?.trim())).toEqual(['暂停', '删除']);
+      .map((b) => b.textContent?.trim())).toEqual(['暂停', '剪辑', '删除']);
 
     await click(Array.from(document.querySelectorAll('.player-head button'))
       .find((b) => b.textContent?.trim() === '收起')!);
@@ -649,9 +649,9 @@ describe('媒体库', () => {
     expect(actions).not.toBeNull();
     // 下载是真的链接（带 ?download=1），不是按钮
     expect(actions.querySelector('a')!.getAttribute('href')).toBe('/api/v2/media/1?download=1');
-    // 「删文件」已经并进「删除」，一行只剩播放和删除两个按钮
+    // 「删文件」已经并进「删除」，一行是播放、剪辑、删除三个
     expect(Array.from(actions.querySelectorAll('button')).map((b) => b.textContent?.trim()))
-      .toEqual(['播放', '删除']);
+      .toEqual(['播放', '剪辑', '删除']);
 
     // 播放：点一下展开并直接开始播，不用再点播放器自带的播放键
     await click(Array.from(actions.querySelectorAll('button')).find((b) => b.textContent?.trim() === '播放')!);

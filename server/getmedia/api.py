@@ -334,6 +334,13 @@ def create_app(settings: Settings, *, clock=time.time, alerts: AlertSink | None 
                                         store=media_store, media_resolver=app.state.extractor)
     register_creator_routes(app, require_tier(*FULL_TIERS), engine, clock, jobs=creator_jobs)
 
+    # 网页端裁剪（schema v25）：源可以是曲库条目，也可以是批量任务里的某一条；
+    # 结果另存为 local 条目，或者覆盖源文件。放在批量之后注册——它复用批量的
+    # 取流兜底（fetch_source_to），不另写一份"地址过期怎么办"。
+    from .trim_api import register as register_trim_routes
+    register_trim_routes(app, require_tier(*FULL_TIERS), engine, clock,
+                         store=media_store, items=creator_jobs, resolver=app.state.extractor)
+
     # 反馈邮件箱（P5c）：唯一一条"跨账号读"的通道，只给管理员
     from .feedback_admin import register as register_feedback_admin
     register_feedback_admin(app, require_tier("admin"), engine, clock, audit=svc.audit)

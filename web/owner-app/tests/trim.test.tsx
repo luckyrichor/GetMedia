@@ -1,0 +1,440 @@
+/** 剪辑弹窗：媒体库、单个提取、批量提取三处共用同一套交互。
+ *
+ *  jsdom 没有布局，也没有指针捕获，所以画布用例里手动给一个 800×96 的盒子
+ *  （`getBoundingClientRect`），并把 `setPointerCapture` 打成空函数——
+ *  这两处是测试环境的缺口，不是被测代码在将就。
+ */
+import { act } from 'preact/test-utils';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+import { button, calls, cleanup, click, mount, ownerRoutes, server, text, until } from './harness';
+
+function track(id: number, over: Record<string, unknown> = {}) {
+  return {
+    id,
+    media_type: 'audio' as const,
+    platform: 'bilibili',
+    video_id: `BV000${id}`,
+    page: 1,
+    title: `曲目 ${id}`,
+    uploader: '某个 UP 主',
+    duration_sec: 204,
+    cover_url: null,
+    source_url: 'https://example.invalid/v',
+    storage: 'archive' as const,
+    bytes: 1024 * 1024,
+    pinned: false,
+    deleted: false,
+    updated_seq: id,
+    created_at: 1_800_000_000 + id,
+    updated_at: 1_800_000_000 + id,
+    cache_expires_at: null,
+    has_file: true,
+    ...over,
+  };
+}
+
+function job(over: Record<string, unknown> = {}) {
+  return {
+    id: 7,
+    status: 'queued',
+    stage: '',
+    mode: 'copy',
+    media_type: 'audio',
+    title: '曲目 1（剪辑）',
+    bytes: 0,
+    duration_sec: null,
+    result_track_id: null,
+    error_code: null,
+    error_detail: null,
+    created_at: 1_800_000_000,
+    started_at: null,
+    finished_at: null,
+    ...over,
+  };
+}
+
+const LIST = 'GET /v2/tracks?since_seq=0&limit=500';
+
+const dialog = () => document.querySelector('.modal');
+const dialogText = () => dialog()?.textContent ?? '';
+
+function dialogButton(label: string): HTMLButtonElement {
+  const b = Array.from(document.querySelectorAll('.modal button'))
+    .find((x) => (x.textContent || '').trim() === label);
+  if (!b) {
+    throw new Error(`弹窗上没有「${label}」（有：${
+      Array.from(document.querySelectorAll('.modal button')).map((x) => x.textContent).join('|')}）`);
+  }
+  return b as HTMLButtonElement;
+}
+
+/** 某一行的行内按钮（行内还有「播放」「下载」「删除」，不能只按文字找）。
+ *  媒体库的行是 `div.track-row`，两个提取页是表格行，两种都认。 */
+async function rowAction(title: string, label: string) {
+  const row = Array.from(document.querySelectorAll('tr, .track-row'))
+    .find((r) => (r.textContent || '').includes(title));
+  if (!row) throw new Error(`找不到行：${title}`);
+  const b = Array.from(row.querySelectorAll('button'))
+    .find((x) => (x.textContent || '').trim() === label);
+  if (!b) throw new Error(`行「${title}」上没有「${label}」`);
+  await click(b);
+}
+
+const batchButton = (label: string) => {
+  const b = Array.from(document.querySelectorAll('.selectbar button'))
+    .find((x) => (x.textContent || '').trim() === label);
+  if (!b) throw new Error(`批量条上没有「${label}」`);
+  return b as HTMLButtonElement;
+};
+
+/** 单选/勾选框按标签文字找（`.trim-radio` 里那三个）。 */
+async function toggle(label: string, on = true) {
+  const wrap = Array.from(document.querySelectorAll('.trim-radio'))
+    .find((l) => (l.textContent || '').includes(label));
+  if (!wrap) throw new Error(`找不到「${label}」`);
+  const input = wrap.querySelector('input') as HTMLInputElement;
+  await act(async () => {
+    input.checked = on;
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+}
+
+async function typeInto(el: Element, value: string) {
+  await act(async () => {
+    (el as HTMLInputElement).value = value;
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+}
+
+async function blur(el: Element) {
+  await act(async () => {
+    el.dispatchEvent(new Event('blur', { bubbles: false }));
+  });
+}
+
+const timeInput = (label: string) => document.querySelector(`input[aria-label="${label}"]`) as HTMLInputElement;
+
+const posted = () => calls.filter((c) => c.method === 'POST' && c.path === '/v2/trim').map((c) => c.body as any);
+
+/** 画布：800 宽的盒子 + 空实现的指针捕获。 */
+function stubCanvas() {
+  const rect = {
+    left: 0, top: 0, right: 800, bottom: 96, width: 800, height: 96, x: 0, y: 0,
+    toJSON: () => ({}),
+  };
+  HTMLCanvasElement.prototype.getBoundingClientRect = () => rect as DOMRect;
+  if (!Element.prototype.setPointerCapture) {
+    Element.prototype.setPointerCapture = () => undefined;
+  }
+}
+
+async function pointer(type: 'pointerdown' | 'pointerup', x: number) {
+  const cv = document.querySelector('.trim-canvas') as HTMLCanvasElement;
+  await act(async () => {
+    cv.dispatchEvent(new MouseEvent(type, { clientX: x, bubbles: true }));
+  });
+}
+
+beforeEach(() => {
+  vi.spyOn(window, 'scrollTo').mockImplementation(() => undefined);
+  stubCanvas();
+});
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+describe('剪辑弹窗', () => {
+  test('默认整段保留：提交另存为新条目，跑完提示并刷新列表', async () => {
+    server(ownerRoutes({
+      [LIST]: { json: { items: [track(1)], count: 1 } },
+      'GET /v2/trim/waveform': { json: { available: true, buckets: [10, 800, 400], duration_sec: 204, cached: false } },
+      'POST /v2/trim': { json: job() },
+      'GET /v2/trim/7': { json: job({ status: 'done', duration_sec: 204, bytes: 900, result_track_id: 9 }) },
+    }));
+    mount('/library');
+    await until(() => text().includes('曲目 1'));
+
+    await rowAction('曲目 1', '剪辑');
+    await until(() => dialog() !== null);
+    expect(dialogText()).toContain('剪辑 · 曲目 1');
+
+    // 拿到时长后默认「整段保留」，两个时间框就是全长
+    await until(() => dialogText().includes('第 1 段'));
+    expect(timeInput('第几段起点').value).toBe('00:00.000');
+    expect(timeInput('第几段终点').value).toBe('03:24.000');
+    expect(dialogText()).toContain('剪掉 00:00.000');
+
+    await click(dialogButton('开始剪辑'));
+    await until(() => (document.querySelector('.trim-progress-row')?.textContent || '').includes('完成'), 5000);
+
+    expect(posted()).toEqual([{
+      source: { kind: 'track', track_id: 1 },
+      segments: [[0, 204_000]],
+      precise: false,
+      mode: 'copy',
+      title: '曲目 1（剪辑）',
+    }]);
+
+    const before = calls.filter((c) => c.method === 'GET' && c.path === '/v2/tracks').length;
+    await click(dialogButton('完成'));
+    await until(() => dialog() === null);
+    expect(text()).toContain('已剪辑 1 个文件');
+    // 另存会产生新条目，关窗后要重新拉一次列表才看得到
+    expect(calls.filter((c) => c.method === 'GET' && c.path === '/v2/tracks').length).toBeGreaterThan(before);
+  });
+
+  test('视频：可以选精确重编码与覆盖源文件', async () => {
+    server(ownerRoutes({
+      [LIST]: {
+        json: { items: [track(2, { media_type: 'video', duration_sec: 60 })], count: 1 },
+      },
+      'GET /v2/trim/waveform': { json: { available: true, buckets: [], duration_sec: 60, cached: false } },
+      'POST /v2/trim': { json: job({ id: 8, media_type: 'video', mode: 'overwrite' }) },
+      'GET /v2/trim/8': { json: job({ id: 8, status: 'done', media_type: 'video', mode: 'overwrite' }) },
+    }));
+    mount('/library');
+    await until(() => text().includes('视频1'));
+    // 媒体库默认停在「音频」页签，视频条目要点过去才看得见
+    await click(button('视频1'));
+    await until(() => text().includes('曲目 2'));
+
+    await rowAction('曲目 2', '剪辑');
+    await until(() => dialogText().includes('第 1 段'));
+
+    // 视频才有「精确到帧」；音频没有这一项
+    await toggle('精确到帧');
+    await toggle('覆盖服务器文件');
+    await click(dialogButton('开始剪辑'));
+    await until(() => (document.querySelector('.trim-progress-row')?.textContent || '').includes('完成'), 5000);
+
+    expect(posted()[0]).toMatchObject({
+      source: { kind: 'track', track_id: 2 },
+      precise: true,
+      mode: 'overwrite',
+      segments: [[0, 60_000]],
+    });
+  });
+
+  test('仅元数据（服务器没文件）：只能另存，覆盖那一项是灰的', async () => {
+    server(ownerRoutes({
+      [LIST]: {
+        json: {
+          items: [track(3, { has_file: false, storage: 'metadata', bytes: 0 })],
+          count: 1,
+        },
+      },
+      'GET /v2/trim/waveform': { json: { available: false, buckets: [], duration_sec: null, cached: false } },
+    }));
+    mount('/library');
+    await until(() => text().includes('曲目 3'));
+
+    await rowAction('曲目 3', '剪辑');
+    await until(() => dialog() !== null);
+
+    const wrap = Array.from(document.querySelectorAll('.trim-radio'))
+      .find((l) => (l.textContent || '').includes('覆盖服务器文件'))!;
+    expect(wrap.className).toContain('off');
+    expect((wrap.querySelector('input') as HTMLInputElement).disabled).toBe(true);
+    // 时长还是从条目元数据里拿的（204 秒），时间轴照样能用
+    await until(() => dialogText().includes('第 1 段'));
+    expect(timeInput('第几段终点').value).toBe('03:24.000');
+  });
+
+  test('音频没有「精确到帧」这一项', async () => {
+    server(ownerRoutes({
+      [LIST]: { json: { items: [track(1)], count: 1 } },
+      'GET /v2/trim/waveform': { json: { available: true, buckets: [], duration_sec: 204, cached: false } },
+    }));
+    mount('/library');
+    await until(() => text().includes('曲目 1'));
+    await rowAction('曲目 1', '剪辑');
+    await until(() => dialogText().includes('第 1 段'));
+    expect(dialogText()).not.toContain('精确到帧');
+  });
+
+  test('改终点就只留前半段；时长按输入框重新算', async () => {
+    server(ownerRoutes({
+      [LIST]: { json: { items: [track(1)], count: 1 } },
+      'GET /v2/trim/waveform': { json: { available: true, buckets: [], duration_sec: 204, cached: false } },
+      'POST /v2/trim': { json: job() },
+      'GET /v2/trim/7': { json: job({ status: 'done' }) },
+    }));
+    mount('/library');
+    await until(() => text().includes('曲目 1'));
+    await rowAction('曲目 1', '剪辑');
+    await until(() => dialogText().includes('第 1 段'));
+
+    await typeInto(timeInput('第几段终点'), '00:30.000');
+    await blur(timeInput('第几段终点'));
+    await until(() => dialogText().includes('剪掉 02:54.000'));
+
+    await click(dialogButton('开始剪辑'));
+    await until(() => posted().length === 1);
+    expect(posted()[0].segments).toEqual([[0, 30_000]]);
+  });
+
+  test('时间轴上点一下再「添加一段」：从播放头断开成两段', async () => {
+    server(ownerRoutes({
+      [LIST]: { json: { items: [track(1)], count: 1 } },
+      'GET /v2/trim/waveform': { json: { available: true, buckets: [], duration_sec: 204, cached: false } },
+      'POST /v2/trim': { json: job() },
+      'GET /v2/trim/7': { json: job({ status: 'done' }) },
+    }));
+    mount('/library');
+    await until(() => text().includes('曲目 1'));
+    await rowAction('曲目 1', '剪辑');
+    await until(() => dialogText().includes('第 1 段'));
+
+    // 800px 宽对应 204 秒：正中间是 102 秒
+    await pointer('pointerdown', 400);
+    await pointer('pointerup', 400);
+    await click(dialogButton('添加一段'));
+
+    await until(() => document.querySelectorAll('.trim-seg').length === 2);
+    expect(dialogText()).toContain('第 2 段');
+    // 中间那一下只是断开，总保留时长不变（两段首尾相接）
+    expect(dialogText()).toContain('剪掉 00:00.000');
+
+    await click(dialogButton('开始剪辑'));
+    await until(() => posted().length === 1);
+    expect(posted()[0].segments).toEqual([[0, 102_000], [102_000, 204_000]]);
+  });
+
+  test('批量：同一套段应用到每个文件，名字逐个改', async () => {
+    let nextId = 20;
+    server(ownerRoutes({
+      [LIST]: { json: { items: [track(1), track(2)], count: 2 } },
+      'GET /v2/trim/waveform': { json: { available: true, buckets: [], duration_sec: 204, cached: false } },
+      'POST /v2/trim': () => ({ json: job({ id: nextId++ }) }),
+      'GET /v2/trim/20': { json: job({ id: 20, status: 'done' }) },
+      'GET /v2/trim/21': { json: job({ id: 21, status: 'done' }) },
+    }));
+    mount('/library');
+    await until(() => text().includes('曲目 1'));
+
+    await act(async () => {
+      const all = document.querySelector('input[aria-label="全选当前列表"]') as HTMLInputElement;
+      all.checked = true;
+      all.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    await until(() => text().includes('已选 2 项'));
+    await click(batchButton('剪辑 2 个音频'));
+    await until(() => dialogText().includes('批量剪辑 · 2 个文件'));
+
+    await typeInto(timeInput('第几段终点'), '00:40.000');
+    await blur(timeInput('第几段终点'));
+    await typeInto(timeInput('曲目 2 的名称'), '第二条');
+    await until(() => (timeInput('曲目 2 的名称') as HTMLInputElement).value === '第二条');
+
+    await click(dialogButton('开始剪辑（2 个）'));
+    await until(() => posted().length === 2, 5000);
+    // 列表是「时间最新在前」，所以曲目 2 排在前、也先提交
+    expect(posted().map((b) => b.title)).toEqual(['第二条', '曲目 1（剪辑）']);
+    expect(posted().map((b) => b.source.track_id)).toEqual([2, 1]);
+    expect(posted().every((b) => JSON.stringify(b.segments) === JSON.stringify([[0, 40_000]]))).toBe(true);
+  });
+
+  test('名称为空就不让开始', async () => {
+    server(ownerRoutes({
+      [LIST]: { json: { items: [track(1)], count: 1 } },
+      'GET /v2/trim/waveform': { json: { available: true, buckets: [], duration_sec: 204, cached: false } },
+    }));
+    mount('/library');
+    await until(() => text().includes('曲目 1'));
+    await rowAction('曲目 1', '剪辑');
+    await until(() => dialogText().includes('第 1 段'));
+
+    await typeInto(document.querySelector('.trim-titles input') as Element, '   ');
+    await click(dialogButton('开始剪辑'));
+    await until(() => dialogText().includes('名称不能为空'));
+    expect(posted()).toHaveLength(0);
+  });
+});
+
+describe('剪辑入口：另外两个页面', () => {
+  test('单个提取：已入库的任务可以直接剪，来源是那条曲目', async () => {
+    server(ownerRoutes({
+      'GET /v2/extraction-jobs?limit=50': {
+        json: {
+          jobs: [{
+            id: 7, status: 'done', media_type: 'video', storage: 'archive',
+            input: 'https://www.bilibili.com/video/BV1xx411c7mD', platform: 'bilibili',
+            video_id: 'BV1xx411c7mD', track_id: 12, error_code: null, error_detail: null,
+            title: '一个测试视频', uploader: 'UP 主', bytes: 1024, formats: ['source'],
+            created_at: 1_800_000_000, started_at: 1_800_000_001, finished_at: 1_800_000_009,
+          }],
+        },
+      },
+      'GET /v2/trim/waveform': { json: { available: true, buckets: [], duration_sec: 30, cached: false } },
+      'POST /v2/trim': { json: job({ id: 30, media_type: 'video' }) },
+      'GET /v2/trim/30': { json: job({ id: 30, status: 'done', media_type: 'video' }) },
+    }));
+    mount('/extract');
+    await until(() => text().includes('一个测试视频'));
+
+    await rowAction('一个测试视频', '剪辑');
+    await until(() => dialogText().includes('剪辑 · 一个测试视频'));
+    await click(dialogButton('开始剪辑'));
+    await until(() => posted().length === 1);
+    expect(posted()[0].source).toEqual({ kind: 'track', track_id: 12 });
+  });
+
+  test('批量提取：条目按任务类型剪，来源是任务里的这一条作品', async () => {
+    server(ownerRoutes({
+      'GET /v2/creators/jobs?limit=50': {
+        json: {
+          jobs: [{
+            id: 3, platform: 'bilibili', creator_id: '12345', creator_name: '某个 UP 主',
+            source_url: 'https://space.bilibili.com/12345', mode: 'latest_n',
+            since_ts: null, until_ts: null, limit_n: 20, include_pinned: true,
+            storage: 'archive', media_type: 'video', status: 'done', pause_reason: null,
+            total: 1, done: 1, failed: 0, estimated_bytes: 1024,
+            created_at: 1_700_000_000, updated_at: 1_700_000_100,
+            started_at: 1_700_000_001, finished_at: 1_700_000_200,
+          }],
+        },
+      },
+      'GET /v2/creators/jobs/3/items?limit=5&offset=0': {
+        json: {
+          items: [{
+            id: 1, video_id: 'BV1', platform: 'bilibili', page: 1, title: '第一条作品',
+            duration_sec: 204, published_at: null, is_pinned: false, seq: 1, cover_url: null,
+            source_url: 'x', download_state: 'done', track_id: 9, error: null,
+            stored: true, bytes: 1024, store_error: null, files: { mp4: { path: 'a.mp4', bytes: 1024 } },
+          }],
+          total: 1, limit: 100, offset: 0,
+        },
+      },
+      'GET /v2/creators/jobs/3': {
+        json: {
+          id: 3, platform: 'bilibili', creator_id: '12345', creator_name: '某个 UP 主',
+          source_url: 'https://space.bilibili.com/12345', mode: 'latest_n',
+          since_ts: null, until_ts: null, limit_n: 20, include_pinned: true,
+          storage: 'archive', media_type: 'video', status: 'done', pause_reason: null,
+          total: 1, done: 1, failed: 0, estimated_bytes: 1024,
+          created_at: 1_700_000_000, updated_at: 1_700_000_100,
+          started_at: 1_700_000_001, finished_at: 1_700_000_200,
+        },
+      },
+      'GET /v2/trim/waveform': { json: { available: true, buckets: [], duration_sec: 204, cached: false } },
+      'POST /v2/trim': { json: job({ id: 31, media_type: 'video' }) },
+      'GET /v2/trim/31': { json: job({ id: 31, status: 'done', media_type: 'video' }) },
+    }));
+    mount('/creators');
+    await until(() => text().includes('显示条目'));
+    await click(button('显示条目'));
+    await until(() => text().includes('第一条作品'));
+
+    await rowAction('第一条作品', '剪辑');
+    await until(() => dialogText().includes('剪辑 · 第一条作品'), 3000);
+    await click(dialogButton('开始剪辑'));
+    await until(() => posted().length === 1, 5000);
+    // 批量条目按「任务 + video_id + 格式」定位，服务端据此找到那一份文件
+    expect(posted()[0].source).toEqual({
+      kind: 'creator', job_id: 3, video_id: 'BV1', format: 'mp4',
+    });
+  });
+});

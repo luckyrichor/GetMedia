@@ -666,19 +666,25 @@ class MediaStore:
 
     def attach_file(self, user_id: str, track_id: int, *, storage: str, filename: str,
                     nbytes: int, sha256: str, ttl_seconds: int | None = None,
-                    expected_seq: int | None = None) -> dict:
+                    expected_seq: int | None = None,
+                    duration_sec: float | None = None) -> dict:
         now = self.now()
         expires = now + ttl_seconds if (storage == "cache" and ttl_seconds) else None
         if storage == "cache" and expires is None:
             expires = now + self.s.cache_ttl_seconds
+        # 时长只有"换掉文件"的场景才需要改（网页端裁剪覆盖）。上传原件与提取落盘都传 None，
+        # 保持"时长来自元数据"的原有语义。
+        extra = ", duration_sec=:d" if duration_sec is not None else ""
         with self.engine.begin() as c:
             seq = self._next_seq(c)
             condition = " AND deleted=0 AND updated_seq=:expected" if expected_seq is not None else ""
             updated = c.execute(text("UPDATE tracks SET storage=:st, media_path=:p, bytes=:b, sha256=:h,"
                            " cache_expires_at=:e, updated_seq=:s, updated_at=:n, last_access_at=:n"
+                           + extra +
                            " WHERE id=:i AND user_id=:u" + condition),
                       {"st": storage, "p": filename, "b": nbytes, "h": sha256, "e": expires,
-                       "s": seq, "n": now, "i": track_id, "u": user_id, "expected": expected_seq})
+                       "s": seq, "n": now, "i": track_id, "u": user_id, "expected": expected_seq,
+                       "d": duration_sec})
             if expected_seq is not None and updated.rowcount != 1:
                 raise MediaError("target_changed", "原条目已变更，请重新打开", 409)
         return self.get(user_id, track_id, include_deleted=True)
