@@ -60,16 +60,20 @@ class DirectExtractor(
             else -> bilibili(link, kind, verifyIdentity)
         }
         report("已取得媒体信息，可尝试地址 ${media.urls.size} 个")
+        // 从「拿到地址」到「真正发起下载」之间的间隔，是判断"地址被认出/已过期"还是
+        // "地址本身被拒"的分水岭：间隔极短仍 403 → 地址形态或作品权限问题；
+        // 间隔很久才 403 → 先怀疑时效。
+        val mediaReadyAt = android.os.SystemClock.elapsedRealtime()
         val work = File.createTempFile("getmedia-", ".source", context.cacheDir)
         val output = File.createTempFile("getmedia-", if (video) ".mp4" else ".m4a", context.cacheDir)
         val staged = File(audioDir, dest.name + ".part")
         val sound = File.createTempFile("getmedia-", ".sound", context.cacheDir)
         try {
-            download(media.urls, work, media.referer)
+            download(media.urls, work, media.referer, mediaReadyAt)
             report("媒体下载完成：${work.length()} 字节")
             val format: String
             if (video) {
-                if (media.audioUrls.isNotEmpty()) download(media.audioUrls, sound, media.referer)
+                if (media.audioUrls.isNotEmpty()) download(media.audioUrls, sound, media.referer, mediaReadyAt)
                 VideoMuxer.remux(work, output, sound.takeIf { media.audioUrls.isNotEmpty() })
                 format = "mp4"
                 report("视频封装完成：$format")
@@ -269,6 +273,13 @@ class DirectExtractor(
             musicSeconds >= videoSeconds * 0.9 || videoUrls.isEmpty())
         val selected = if (useMusic) musicUrls else videoUrls.ifEmpty { musicUrls }
         report("媒体候选：音乐 ${musicUrls.size} 个，视频 ${videoUrls.size} 个；使用${if (useMusic) "音乐" else "视频音轨"}")
+        // 候选域名分布：手机端拿到 `douyinstatic.com/obj/ies-music/`（原声静态对象）与
+        // `douyinvod.com`（正片 CDN）是两条完全不同的取流路径，失败时要一眼看出走的哪条。
+        val families = selected.mapNotNull { it.toHttpUrlOrNull()?.host }
+            .groupingBy { it }.eachCount()
+            .entries.sortedByDescending { it.value }
+            .joinToString("，") { "${it.key}×${it.value}" }
+        report("候选域名：$families")
         require(selected.isNotEmpty()) { "抖音没有返回可下载地址" }
         val title = music?.optString("title")?.takeIf(String::isNotBlank)
             ?: detail.optString("desc").take(60).ifBlank { "抖音 ${link.videoId}" }
@@ -409,13 +420,16 @@ class DirectExtractor(
     private class PlatformHttpException(stage: String, val code: Int) :
         IllegalStateException("$stage 请求失败：HTTP $code")
 
-    private suspend fun download(urls: List<String>, dest: File, referer: String) {
+    private suspend fun download(urls: List<String>, dest: File, referer: String, since: Long = 0L) {
         var last: Exception? = null
         for ((index, url) in urls.withIndex()) {
             // 每条候选地址在**第一次请求前**记一次"实际请求的是什么形态"：只留域名、路径与
             // 参数名，不带签名与参数值。抖音失败时"请求的是 playwm 还是 play、带的是
             // video_id 还是 item_id"就是定性证据，而这些值本身不能进诊断档案。
             report("实际请求 ${index + 1}/${urls.size}：${RequestDigest.of(url)}")
+            if (since > 0) {
+                report("地址到手到发起请求：${android.os.SystemClock.elapsedRealtime() - since}ms")
+            }
             // CDN 常常在响应头之后直接 RST，Android 上表现为 "Software caused connection abort"。
             // 换一条连接重来通常立刻就好，所以每个地址先自留两次重试，全部用完再换下一个地址。
             for (attempt in 0..2) {
@@ -427,7 +441,17 @@ class DirectExtractor(
                         .header("Connection", "close")
                         .build()
                     client.newCall(request).execute().use { response ->
-                        report("媒体下载 ${index + 1}/${urls.size}${if (attempt == 0) "" else " 第 ${attempt + 1} 次"}：HTTP ${response.code}")
+                        // 上面那行记的是**跳转前**的地址（playwm/play 这类跳转端点）；
+                        // 真正回 403 的可能是跳转后的 CDN，所以这里再记一次落地地址与状态码，
+                        // 加上少量响应头——抖音业务层会带 X-Tt-Logid，CDN 拦截则带 Server/Via。
+                        report(
+                            "媒体下载 ${index + 1}/${urls.size}${if (attempt == 0) "" else " 第 ${attempt + 1} 次"}：" +
+                                "HTTP ${response.code}，落地 ${RequestDigest.of(response.request.url.toString())}，" +
+                                "跳转 ${response.priorResponseCount()} 次，${responseFacts(response)}",
+                        )
+                        // 光有域名与状态码还差最后一步：403 是**抖音业务层**给的还是**CDN 边缘**给的。
+                        // 业务层回 JSON（status_code/status_msg），CDN 回自己的错误页，两者一看就分得开。
+                        if (!response.isSuccessful) report("失败响应体：${failureBodyHint(response)}")
                         require(response.isSuccessful) { "下载失败：HTTP ${response.code}" }
                         dest.outputStream().use { out ->
                             val body = response.body ?: error("下载内容为空")
@@ -574,6 +598,54 @@ class DirectExtractor(
 
     /** 只报域名：直链里带签名与时效参数，整条打进诊断档案既没用也不该外传。 */
     private fun hostOf(url: String): String = url.toHttpUrlOrNull()?.host ?: "未知域名"
+
+    /**
+     * 失败那次究竟是谁拒的：抖音业务层会在响应里带 `X-Tt-Logid`，
+     * CDN 边缘拦截通常是 `Server`/`Via`/`X-Cache` 这套（还可能带自己的错误页）。
+     * 只挑少量短字段，避免一行几百字符把诊断档案撑爆。
+     */
+    private fun responseFacts(response: okhttp3.Response): String {
+        val wanted = listOf(
+            "Content-Type", "Content-Length", "Content-Range",
+            "X-Tt-Logid", "X-Server-Time", "Server", "Via", "X-Cache",
+        )
+        val present = wanted.mapNotNull { name ->
+            response.header(name)?.takeIf(String::isNotBlank)?.let { "$name=$it" }
+        }
+        return if (present.isEmpty()) "无关键响应头" else present.joinToString("，")
+    }
+
+    /** 经过了几次跳转：0 次说明直连 CDN，≥1 次说明先打了 play/playwm 这类跳转端点。 */
+    private fun okhttp3.Response.priorResponseCount(): Int {
+        var hops = 0
+        var prior = priorResponse
+        while (prior != null) {
+            hops++
+            prior = prior.priorResponse
+        }
+        return hops
+    }
+    /**
+     * 403 究竟是「抖音业务层拒的」还是「CDN 边缘拒的」，响应体是最快的判据：
+     * 业务层回 JSON（`status_code` / `status_msg`），CDN 回自己的错误页（nginx 或厂商模板）。
+     *
+     * 只读前 512 字节并压掉空白，避免整页 HTML 灌进诊断档案；读之前先把敏感词换成 `***`，
+     * 否则 `DiagnosticArchive.sanitize()` 会命中关键词把**整行**抹掉，反而丢了证据。
+     */
+    private fun failureBodyHint(response: okhttp3.Response): String = runCatching {
+        val body = response.body ?: return@runCatching "无响应体"
+        val buffer = okio.Buffer()
+        body.source().read(buffer, 512L)
+        val flat = buffer.readUtf8().replace(Regex("\\s+"), " ").trim()
+            .replace(Regex("(?i)cookie|authorization|password|密码|token|session|api[_-]?key|secret|凭据"), "***")
+        when {
+            flat.isEmpty() -> "空（0 字符）"
+            flat.startsWith("{") || flat.startsWith("[") -> "JSON ${flat.take(180)}"
+            flat.contains("nginx", ignoreCase = true) -> "CDN 错误页（nginx）${flat.take(180)}"
+            else -> "${flat.length}+ 字符 ${flat.take(180)}"
+        }
+    }.getOrElse { "无法读取（${it.javaClass.simpleName}）" }
+
     private fun strings(arr: org.json.JSONArray?): List<String> = if (arr == null) emptyList() else
         (0 until arr.length()).mapNotNull { arr.optString(it).takeIf { s -> s.startsWith("http") } }
 
