@@ -227,7 +227,11 @@ private fun statusText(state: BackupManager.UiState): String = when {
     state.busy -> "正在备份…"
     // 限频不是失败：上一次成功的记录还在，这里只提示"等一会儿"，不覆盖上次时间
     state.throttleUntilMs > 0 -> "刚备份过，请 10 分钟后再试"
-    state.dirty && state.lastAtMs > 0 -> "上次备份失败，将在下次打开时重试"
+    // 真的失败了：带上原因，别只说一句"失败"让人猜
+    state.dirty -> state.lastError?.let { "上次备份失败（$it），会自动重试" }
+        ?: "上次备份失败，会自动重试"
+    // 内容变了、只差 10 分钟窗口：这不是失败，别用红字吓人（0.1.58）
+    state.pendingMs > 0 -> "有改动待备份，稍后自动上传"
     state.lastAtMs > 0 -> "上次备份：${state.lastTracks} 个 · ${formatBackupTime(state.lastAtMs)}"
     else -> "还没备份过"
 }
@@ -236,9 +240,11 @@ private fun statusText(state: BackupManager.UiState): String = when {
 private fun statusColor(state: BackupManager.UiState) = when {
     state.blocked != null -> MaterialTheme.colorScheme.error
     state.unsupported -> MaterialTheme.colorScheme.error.copy(alpha = 0.8f)
+    // 真失败才用红；"等窗口"只是排期，用中性色
+    state.dirty -> MaterialTheme.colorScheme.error.copy(alpha = 0.9f)
     state.restoreDecisionPending -> MaterialTheme.colorScheme.tertiary
     state.throttleUntilMs > 0 -> uiMuted()
-    state.dirty -> MaterialTheme.colorScheme.tertiary
+    state.pendingMs > 0 -> uiMuted()
     else -> uiMuted()
 }
 

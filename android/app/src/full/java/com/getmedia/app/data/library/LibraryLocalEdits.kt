@@ -28,7 +28,12 @@ object LibraryLocalEdits {
         if (track.serverId == null || track.serverId <= 0) return false
         if (track.serverSeq == null || track.serverSeq <= 0) return false
         if (track.accountKey != account) return false
-        if (track.syncState != SyncState.SYNCED.name && track.syncState != LibraryMark.PENDING_UP) return false
+        // `CLOUD_ONLY`（云端有、本机没文件）也算：这种行删掉必须同时写墓碑，
+        // 否则下一轮拉取会把它原样拉回来——用户看到的就是「删了又长回来」。
+        if (track.syncState != SyncState.SYNCED.name &&
+            track.syncState != LibraryMark.PENDING_UP &&
+            track.syncState != LibraryMark.CLOUD_ONLY
+        ) return false
         if (track.serverStorage == "archive" && !isLocal(track)) return false
         if (track.sourceTrackId != null || track.locallyEdited) return false
         return identityOf(track) != null
@@ -92,6 +97,49 @@ object LibraryLocalEdits {
             queued++
         }
         return queued
+    }
+
+    /**
+     * 「创建请求已经发出去，行却在路上被删了」：服务器上多出一行本机已经没有的条目。
+     *
+     * 这条以前是**静默漏掉**的：上传器写完回来发现行没了就直接 return，于是云端那一行
+     * 永远留着——本机 34、云端 35，另一台手机和网页都会把它拉回来，用户看到的就是
+     * 「我在这台删了，另一台还在」。0.1.58 真机复现：批量上传 34 条期间删掉一首，
+     * 删的时候还没有 `serverId`，`canQueueCloudDelete` 判否、队列里一条都没有，
+     * 而上传器随后照样把它 create 上去了（服务器上该行 created_at 晚于本地文件时间）。
+     *
+     * 与 [queue] 的区别只有一个：这里的行**没有** `serverId`/`serverSeq`（绑定还没写回），
+     * 目标 id 与版本直接取服务器刚返回的那一行。服务端删除对墓碑是幂等的，
+     * 重复重放不会出错。
+     *
+     * @return 是否真的排进了队列（不是新建行、身份解析不出来时为 false）
+     */
+    suspend fun queueCreatedButDeleted(
+        db: AppDatabase, account: String, track: TrackEntity, created: CreatedTrack, nowMs: Long,
+    ): Boolean {
+        // `created=false` 说明服务器本来就有同键行（采用而非新建）：那不是我们造出来的孤儿
+        if (!created.created) return false
+        if (track.accountKey != null && track.accountKey != account) return false
+        val remoteId = created.track.id
+        val expectedSeq = created.track.updatedSeq
+        if (remoteId <= 0 || expectedSeq <= 0) return false
+        val identity = identityOf(track) ?: return false
+        val videoKey = LocalIds.key(identity.platform, identity.videoId, identity.page)
+        val previous = db.libraryAuxDao().removal(account, identity.platform, videoKey)
+        val generation = maxOf(nowMs, (previous?.generation ?: 0L) + 1)
+        db.libraryAuxDao().addRemoval(
+            TrackRemovalEntity(
+                platform = identity.platform,
+                videoKey = videoKey,
+                account = account,
+                remoteId = remoteId,
+                requestedAt = nowMs,
+                expectedSeq = expectedSeq,
+                generation = generation,
+                state = LibraryMark.REMOVAL_QUEUED,
+            ),
+        )
+        return true
     }
 
     /**

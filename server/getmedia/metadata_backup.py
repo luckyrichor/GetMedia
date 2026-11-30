@@ -177,6 +177,18 @@ class MetadataBackupService:
         backup_id, created_at = new_id(), int(self.now())
         digest = hashlib.sha256(body).hexdigest()
         with self.engine.begin() as c:
+            # 同一个账号里内容完全一样的快照只留一份。
+            #
+            # 两台设备各有各的"上次指纹"，同一份清单会被各传一次；以前一律插新行，
+            # 用户点开「管理云端备份」就看到两份内容一模一样、只有机型不同的备份，
+            # 还会把 3 份配额占掉两份。内容相同就直接返回已有的那一行（客户端照常
+            # 记下 id 与时间，不会再传）。
+            same = c.execute(text(
+                "SELECT id,created_at FROM metadata_backups WHERE user_id=:u AND sha256=:h "
+                "ORDER BY created_at DESC, rowid DESC LIMIT 1"),
+                {"u": user_id, "h": digest}).first()
+            if same is not None:
+                return {"id": same[0], "created_at": same[1], "pruned": [], "duplicate": True}
             c.execute(text(
                 "INSERT INTO metadata_backups(id,user_id,bytes,raw_bytes,sha256,counts_json,"
                 "app_version,device,payload,created_at) "
@@ -185,7 +197,7 @@ class MetadataBackupService:
                  "c": json.dumps(counts, sort_keys=True), "v": app_version[:32], "d": device[:64],
                  "p": body, "t": created_at})
             pruned = self._prune(c, user_id)
-        return {"id": backup_id, "created_at": created_at, "pruned": pruned}
+        return {"id": backup_id, "created_at": created_at, "pruned": pruned, "duplicate": False}
 
     def _prune(self, conn, user_id: str) -> list[str]:
         """按 created_at 倒序保留最近 KEEP 份，返回被删掉的 id。"""

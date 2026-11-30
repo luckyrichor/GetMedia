@@ -212,14 +212,18 @@ def test_rejected_request_does_not_extend_window(user):
     env.clock.advance(300)
     assert upload(env, token, gz(snapshot())).status_code == 429          # t0+300
     env.clock.advance(300)                                                # t0+600
-    assert upload(env, token, gz(snapshot())).status_code == 201
+    # 内容换一下：完全相同的快照会走 sha256 去重（201 + duplicate），
+    # 那样这条就分不清"窗口放行"还是"去重返回"，测不到原本的意图
+    assert upload(env, token, gz(snapshot(tracks=[track(title="新内容")]))).status_code == 201
 
 
 def test_keeps_latest_three(user):
     env, token = user
     ids = []
-    for _ in range(4):
-        r = upload(env, token, gz(snapshot()))
+    for i in range(4):
+        # 每次内容都不一样：内容相同的快照会按 sha256 去重（见 test_identical_payload_is_deduped），
+        # 那样这条就测不到"挤掉最旧"了
+        r = upload(env, token, gz(snapshot(tracks=[track(title=f"标题{i}")])))
         assert r.status_code == 201, r.text
         ids.append(r.json()["id"])
         env.clock.advance(600)
@@ -227,9 +231,40 @@ def test_keeps_latest_three(user):
     listed = env.client.get(URL, headers=hdr(token)).json()
     assert [b["id"] for b in listed["backups"]] == list(reversed(ids[1:]))
     # 第 4 次上传时应把最旧的那份挤掉
-    last = upload(env, token, gz(snapshot()))
+    last = upload(env, token, gz(snapshot(tracks=[track(title="标题9")])))
     assert last.status_code == 201
     assert last.json()["pruned"] == [ids[1]]
+
+
+def test_identical_payload_is_deduped(user):
+    """同一账号里内容完全一样的快照只留一份。
+
+    两台设备各有各的"上次指纹"，同一份清单会被各传一次；以前一律插新行，
+    「管理云端备份」里就会出现两份内容一模一样、只有机型不同的备份，还占掉 3 份里的两份。
+    """
+    env, token = user
+    body = gz(snapshot())
+    first = upload(env, token, body, **{"X-GetMedia-Device": "PhoneA"})
+    assert first.status_code == 201
+    assert first.json()["duplicate"] is not True
+
+    env.clock.advance(600)      # 过了限频窗口，这次不会被 429 挡住
+    again = upload(env, token, body, **{"X-GetMedia-Device": "PhoneB"})
+    assert again.status_code == 201
+    assert again.json()["id"] == first.json()["id"]      # 返回已有那一行，不新建
+    assert again.json()["duplicate"] is True
+    assert again.json()["pruned"] == []
+
+    listed = env.client.get(URL, headers=hdr(token)).json()
+    assert len(listed["backups"]) == 1
+    assert listed["backups"][0]["device"] == "PhoneA"    # 保留第一份的机型，不覆盖
+
+    # 内容变了一点就是新的一份
+    env.clock.advance(600)
+    changed = upload(env, token, gz(snapshot(tracks=[track(title="换了名字")])))
+    assert changed.status_code == 201
+    assert changed.json()["id"] != first.json()["id"]
+    assert len(env.client.get(URL, headers=hdr(token)).json()["backups"]) == 2
 
 
 def test_delete_one(user):
@@ -246,7 +281,8 @@ def test_delete_all(user):
     env, token = user
     upload(env, token, gz(snapshot()))
     env.clock.advance(600)
-    upload(env, token, gz(snapshot()))
+    # 内容要变：同一份快照会被 sha256 去重成一行，deleted 就只有 1
+    upload(env, token, gz(snapshot(tracks=[track(title="另一份")])))
     r = env.client.delete(URL, headers=hdr(token))
     assert r.status_code == 200 and r.json() == {"deleted": 2}
     assert env.client.get(URL, headers=hdr(token)).json()["total_bytes"] == 0

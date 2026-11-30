@@ -71,6 +71,23 @@ class LibraryLocalEditsTest {
         assertFalse(LibraryLocalEdits.canQueueCloudDelete(imported(), "someone-else"))
     }
 
+    /**
+     * 「云端有、本机没文件」的行**也要**能连云端一起删。
+     *
+     * 以前只认 `SYNCED` / `PENDING_UP`，这种行不给勾选项：删掉只删本机，云端那一行还在，
+     * 下一轮拉取又把它原样插回来——用户看到的就是「删了又长回来」。
+     */
+    @Test fun cloudOnlyRowCanBeRemovedFromCloud() {
+        val track = bound(null).copy(syncState = LibraryMark.CLOUD_ONLY, localPath = null)
+        assertTrue(LibraryLocalEdits.canQueueCloudDelete(track, account))
+    }
+
+    /** 已经和云端脱钩的行没有云端身份，不该进队列。 */
+    @Test fun detachedRowStaysLocalOnly() {
+        val track = bound(null).copy(syncState = LibraryMark.DETACHED, serverId = null, serverSeq = null)
+        assertFalse(LibraryLocalEdits.canQueueCloudDelete(track, account))
+    }
+
     private fun imported() = TrackEntity(
         id = -9, platform = "local", videoId = "loc_6f1c", title = "自己录的一段",
         uploader = null, durationSec = 12.0, audioBytes = 4096, audioFormat = "mp3",

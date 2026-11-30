@@ -561,8 +561,16 @@ fun LibraryScreenV2(openCategories: Boolean = false, onGoExtract: () -> Unit = {
     // Flow 上，看起来就是"切了账号还是那一批条目"。
     val session by com.getmedia.app.account.SessionStore.current.collectAsState()
     val account = session?.loginName
-    val allTracks by remember(account) { db.trackDao().allWithTimeRange(account, query, startMs, endMs) }
-        .collectAsState(initial = emptyList())
+    // **搜索词和日期区间也必须进 key**（0.1.58）：这条查询的 q / 起止时间是参数，
+    // 只在 account 变化时重建 Flow 的话，打字只会改一个没人读的变量——界面一直显示
+    // 第一次进页面时那次查询的结果，表现就是「搜索框输什么都没反应」。
+    // 排序、类型筛选不走这条（它们在内存里过滤），所以只有搜索和日期坏掉。
+    //
+    // 用 produceState 而不是 `remember(...) { flow }.collectAsState(initial = emptyList())`：
+    // 后者每次按键都会新建一个状态对象、先回一个空列表，列表会闪一下。
+    val allTracks by produceState(initialValue = emptyList<TrackEntity>(), account, query, startMs, endMs) {
+        db.trackDao().allWithTimeRange(account, query, startMs, endMs).collect { value = it }
+    }
     val libraryTracks by remember(account) { db.trackDao().observeAll(account) }
         .collectAsState(initial = emptyList())
     val categoryTracks by remember(account) { db.trackDao().inCategory(account, categoryId ?: -1L) }
@@ -617,6 +625,13 @@ fun LibraryScreenV2(openCategories: Boolean = false, onGoExtract: () -> Unit = {
         // 以前这里对每个缺文件的条目当场 download()，列表越长等得越久，还容易撞平台风控。
         // 现在缺文件的条目照样入队（占位音源），播到它时播放器自动跳到下一首；
         // 单曲播放是例外——用户点的就是这一首，下载它本身是预期动作。
+        //
+        // 单曲这条路上「点播放」**已经就是一次下载**，所以失败原因必须留住（0.1.58）。
+        // 以前它被 `runCatching {}.getOrNull()` 吞掉，界面只能笼统说「没下载到本机，
+        // 去列表里点『下载缺的 N 项』」——可用户刚才点的就是下载入口，再让他去列表里
+        // 点一次纯属绕圈，而且真正的失败原因（风控 / 作品不可见 / 地址缺失）一个字都没露。
+        var failure: String? = null
+        var cancelled = false
         val ready = tracks.map { track ->
             val local = track.localPath?.takeIf { File(it).isFile && File(it).length() > 0 }
             if (local != null) {
@@ -627,6 +642,16 @@ fun LibraryScreenV2(openCategories: Boolean = false, onGoExtract: () -> Unit = {
                         if (cloudSync.repairOptions(track).canDownload) {
                             cloudSync.download(context, track).absolutePath
                         } else trackRepo.download(track).getOrThrow().absolutePath
+                    }.onFailure { error ->
+                        if (error is CancellationException) cancelled = true else {
+                            failure = ErrorText.humanMessage(error)
+                            // 提示条只停几秒，事后要对得上原因就得进诊断档案。
+                            DiagnosticsStore.event(
+                                "下载失败",
+                                "${track.title}：${error.javaClass.simpleName}：$failure",
+                                false,
+                            )
+                        }
                     }.getOrNull()
                 } else null
                 if (downloaded != null) PlayerHolder.QueueItem(track, downloaded)
@@ -636,8 +661,14 @@ fun LibraryScreenV2(openCategories: Boolean = false, onGoExtract: () -> Unit = {
         val missing = ready.count { !it.playable }
         when {
             ready.isEmpty() -> notice = "这里还没有可播放的内容"
-            play && ready.none { it.playable } ->
-                notice = "这 ${ready.size} 个都没下载到本机，先在列表里点「下载缺的 ${ready.size} 项」"
+            // 只有「整批入队」时才是"去列表里点下载"；单曲是刚下过、下失败了，要报原因。
+            play && ready.none { it.playable } -> notice = when {
+                tracks.size > 1 ->
+                    "这 ${ready.size} 个都没下载到本机，先在列表里点「下载缺的 ${ready.size} 项」"
+                cancelled -> "已取消下载"
+                failure != null -> "下载失败：$failure"
+                else -> "这条没有可下载的内容"
+            }
             play -> {
                 if (missing > 0) notice = "其中 $missing 个本机未下载，播放时会跳过"
                 if (sourceId == null) PlayerHolder.playSelection(context, ready)

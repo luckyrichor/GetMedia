@@ -15,7 +15,7 @@
 
 | 部分 | 状态 |
 |---|---|
-| Android | free / full 两个包，`0.1.57 / versionCode 58`（tag `v0.1.57`）；播放列表入队顺序、启动自检与播放器重连监听已修，媒体库排序按钮显示当前字段（见 §7）；**本机数据按账号隔离**（见 §7 第 1 条）；登录页记住账号（密码 Keystore 加密，见 §7） |
+| Android | free / full 两个包，`0.1.58 / versionCode 59`（构建已出，等真机安装）；播放列表入队顺序、启动自检与播放器重连监听已修，媒体库排序按钮显示当前字段（见 §7）；**本机数据按账号隔离**（见 §7 第 1 条）；登录页记住账号（密码 Keystore 加密，见 §7） |
 | 服务端 | release `20261129-4`，SQLite schema **23**（v22 = 扫码登录的 `platform_auth_sessions.qr_key`；v23 = 定时任务的 `formats` / `start_n` / `direction`），运行中；平台授权只剩扫码（B 站）与粘贴 Cookie，`webview` 已删除 |
 | 账号等级 | `free` / `full`（可有时效，默认 6 个月）/ `admin`（唯一 `luckyrichor`，永久） |
 | 线上协议 | 隐私说明 **v5**、用户协议 **v2**（2026-11-27 生效） |
@@ -57,7 +57,7 @@ python3 tools/scan_forbidden.py legacy server android web
 python3 tools/scan_forbidden.py heavy android/app/src/main android/app/src/free web/public-app web/shared
 
 # Android（构建慢，务必后台跑并用日志文件接退出码）
-# 基线：testFullDebugUnitTest 742 / testFreeDebugUnitTest 458，全 0 failed
+# 基线：testFullDebugUnitTest 758 / testFreeDebugUnitTest 469，全 0 failed
 sh android/gradlew -p android testFullDebugUnitTest testFreeDebugUnitTest assembleFullRelease --console=plain > /tmp/build.log 2>&1; echo exit=$?
 ```
 
@@ -208,6 +208,11 @@ sqlite3 "file:路径.db?mode=ro&immutable=1" "…"
 
 **服务端**
 - release 目录 `chown` 不对 → 服务起不来，报 `PermissionError`。
+- **清单备份按内容去重（0.1.58 起）**：`POST /account/metadata-backups` 若该账号已有同
+  `sha256` 的备份，直接返回那一行（`duplicate: true`），不再插新行。两台设备各有各的
+  "上次指纹"，同一份清单以前会各存一份，占掉 3 份配额里的两份。改这一条时注意
+  `test_keeps_latest_three` / `test_delete_all` 这类"连续传同一份快照"的用例要换成不同内容，
+  否则会走去重分支、测不到原本的意图。
 - **rsync 多个源文件到同一个目标目录是"平铺"，不保留 `getmedia/` 这一层**：`rsync a/x.py b/y.py dst/`
   会把两个文件直接放进 `dst/`。新建 release 时正确做法是分两批，或者干脆 `cd server && rsync -R`；
   平铺之后 `import getmedia.platform_qr` 照样能起（旧模块还在），只有用到新模块时才炸。
@@ -230,6 +235,32 @@ sqlite3 "file:路径.db?mode=ro&immutable=1" "…"
   `venv/bin/pip` 会因 shebang 指向旧 release 而装进旧环境）。
 
 **Android**
+- **`remember(key) { dao.xxx() }` 里的查询参数必须进 key**（0.1.58 踩到）：媒体库的
+  `allWithTimeRange(account, query, startMs, endMs)` 当时只写了 `remember(account)`，
+  打字只改一个没人读的变量，界面永远显示第一次进页面那次查询的结果——表现就是
+  「搜索框输什么都没反应」，而且**日期筛选一起坏**（排序和音频/视频筛选在内存里过滤，
+  所以只有这两个坏，更容易误判成"搜索本身有问题"）。现在用
+  `produceState(initialValue = emptyList(), account, query, startMs, endMs)`：key 变了就重订阅，
+  但值保留到新结果回来，不会每按一键闪一次空列表。
+- **删除与上传之间有窗口**（0.1.58）：上传器先拍候选快照再逐条 POST，一批几十条、每条还可能
+  429 退避几十秒。用户在这期间删掉一条时，它还没有 `serverId`，`canQueueCloudDelete` 判否、
+  云端删除队列里一条都没有；上传器随后照样把它 create 上去，`writeBack` 发现行没了就
+  **静默 return**——结果是本机 34 / 云端 35，另一台手机和网页都把它拉回来。现在：①create 前
+  按 id 重读一次，行没了就不发；②`writeBack` 发现行已删且服务器是**新建**（`created=true`）时，
+  补一条 `queueCreatedButDeleted`（目标 id 与版本取服务器刚返回的那一行），下一轮重放删掉。
+  判据：nginx 里**一条 DELETE 都没有**、手机设置页也没有「N 项云端删除排队中」，
+  而服务器该行的 `created_at` 晚于本地文件时间——三条凑齐就是这个竞态。
+- `CLOUD_ONLY`（云端有、本机没文件）的行**也要**能连云端一起删：以前只认
+  `SYNCED`/`PENDING_UP`，删掉只删本机，下一轮拉取又把它插回来（「删了又长回来」）。
+- **备份卡片的"红字"有两个来源，别混**（0.1.58）：`dirty` 以前同时表示「内容变了没到 10 分钟
+  窗口」和「上传失败」，卡片一律写「上次备份失败，将在下次打开时重试」。用户刚删完一首就看到
+  红字"失败"，点「立即备份」（force 绕过窗口）又好了——反馈里的「一直是无法备份，只有点立即
+  备份才有用」就是这个。现在等窗口记 `pendingMs`（中性色「有改动待备份，稍后自动上传」），
+  `dirty` 只留给真失败并带上 `lastError`。
+- **`reconcileLastBackup` 会清 `lastAtMs`**：`api.list()` 里没有本机记着的 `lastId` 时，
+  整条"上次备份"记录（含时间、条数）会被清掉。写备份相关单测时，假 transport 的 `list()`
+  返回空列表会让"上次成功时间"凭空变 0，看起来像 bug——测试里把 `restoreDecision` 设成
+  `RESTORE_KEEP_LOCAL`，就不会走那次核对。
 - **本机数据按账号隔离（0.1.49 起）**，动任何读曲库的代码前先想清楚该用哪个口径：
   `allOf(account)` 严格本账号（界面列表）、`allVisible(account)` 本账号 + `accountKey IS NULL`
   （同步判重/上传/归档/改名草稿）、`allNow()` 全库（只给迁移与测试）。**行 id 里拌了账号**
@@ -261,6 +292,15 @@ sqlite3 "file:路径.db?mode=ro&immutable=1" "…"
   `runCheck` 会走 `resolveRestoreDecision` → `api.list()`，于是"我调用的那条路"根本没被测到
   （表现是掐掉被测代码后测试仍然绿）。把 `restoreDecision` 设成 `RESTORE_KEEP_LOCAL` 才是真机
   的常态：决策早落地、内容没变，`runCheck` 在 `shouldUpload` 就返回、一次网络请求都不发。
+- **「点播放」在单曲上就是一次下载，失败原因不能吞（0.1.58）**：`queueItems` 里 `tracks.size == 1`
+  时会当场 `cloudSync.download(...)`，这条路的 `runCatching {}.getOrNull()` 把异常丢掉之后，界面只剩
+  一句「这 1 个都没下载到本机，先在列表里点『下载缺的 1 项』」——用户刚点的就是下载入口，等于让他
+  再点一次；真正的失败原因（抖音风控 403 / 作品不可见 / 没有可下载地址 / 身份不符）一个字都没露。
+  现在单曲分支把 `ErrorText.humanMessage` 存进 `failure`，失败时直接报「下载失败：<原因>」，并
+  `DiagnosticsStore.event("下载失败", ...)` 落一条诊断（提示条只停几秒，事后要能导出对账）；
+  「去列表里点下载」那句只留给**整批入队**（那条路确实没试过下载）。加这条提示时顺带发现：
+  `DiagnosticsStore.operation` 只在异常冒出来时记失败，被 `runCatching` 吞掉的失败在诊断档案里
+  是「操作完成」——排查这类"界面说失败了但日志干净"的问题先看有没有 `runCatching`。
 - `org.json.optString` 对 JSON `null` 返回字符串 `"null"`，`ifBlank` 拦不住 → 用统一的 `JSONObject.text()`。
 - versionCode 同号或降号，覆盖安装会被系统拒绝。
 - Robolectric 里 `runBlocking` 占主线程时，`withContext(Dispatchers.Main)` 会死锁，测试要
@@ -272,7 +312,7 @@ sqlite3 "file:路径.db?mode=ro&immutable=1" "…"
 
 接手后第一次动手前：
 
-- [ ] 跑一遍前端 `npm test` 和服务端 `pytest`，确认与 §2 的基线一致（vitest 268 / pytest 560 passed、52 skipped；Android full 742 / free 458）。
+- [ ] 跑一遍前端 `npm test` 和服务端 `pytest`，确认与 §2 的基线一致（vitest 268 / pytest 561 passed、52 skipped；Android full 758 / free 469）。
 - [ ] `git status` 干净、`git log -1` 对得上 §0。
 - [ ] 确认这次改动属于 §4 的哪一类，**按对应流程走完整套**，不要只改代码不部署。
 - [ ] 改完在 `docs/STATUS.local.md` 顶部补一节（起因/改动/部署/验证），并提交。

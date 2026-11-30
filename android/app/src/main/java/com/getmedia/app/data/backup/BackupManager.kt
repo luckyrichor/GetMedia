@@ -47,6 +47,10 @@ object BackupManager {
         val lastTracks: Int = 0,
         val lastId: String? = null,
         val dirty: Boolean = false,
+        /** 内容变过、只等 10 分钟窗口（不是失败）；>0 时状态行说"有改动待备份"。 */
+        val pendingMs: Long = 0,
+        /** 上次上传失败的原因，给状态行括号里用；没有就是 null。 */
+        val lastError: String? = null,
         val blocked: String? = null,
         val unsupported: Boolean = false,
         val busy: Boolean = false,
@@ -664,9 +668,13 @@ object BackupManager {
                 // 内容和上次那份一模一样：手动点「立即备份」也得说一句，否则像没反应。
                 // 自动触发时静默——用户根本没在看这一页。
                 if (force && snapshot.fingerprint == stored.lastHash) hint("内容和上次一样，不用备份")
-                // 变过了但还没到窗口：先标脏，跨启动也能记住"欠一次"
-                if (snapshot.fingerprint != stored.lastHash && !stored.dirty) {
-                    p.update(session.loginName) { it.copy(dirty = true) }
+                // 变过了但还没到窗口：这是「欠一次上传」，**不是失败**。以前这里写 dirty，
+                // 卡片就显示「上次备份失败」——刚删完一首的用户看到红字会以为坏了。
+                // 现在记成 pendingMs（到点自动传），dirty 只留给真正的失败。
+                if (snapshot.fingerprint != stored.lastHash) {
+                    p.update(session.loginName) {
+                        it.copy(dirty = false, pendingMs = stored.lastAtMs + BackupRules.WINDOW_MS)
+                    }
                 }
                 return
             }
@@ -685,6 +693,8 @@ object BackupManager {
                         lastId = uploaded.id,
                         lastTracks = snapshot.counts.tracks,
                         dirty = false,
+                        pendingMs = 0,
+                        lastError = null,
                         blocked = null,
                         unsupported = false,
                     )
@@ -699,10 +709,10 @@ object BackupManager {
             } catch (error: Throwable) {
                 when (val outcome = BackupOutcome.of(error)) {
                     BackupOutcome.TooLarge ->
-                        p.update(session.loginName) { it.copy(blocked = BackupPrefs.BLOCKED_TOO_LARGE, dirty = false) }
+                        p.update(session.loginName) { it.copy(blocked = BackupPrefs.BLOCKED_TOO_LARGE, dirty = false, pendingMs = 0) }
 
                     is BackupOutcome.Invalid -> {
-                        p.update(session.loginName) { it.copy(blocked = BackupPrefs.BLOCKED_INVALID, dirty = false) }
+                        p.update(session.loginName) { it.copy(blocked = BackupPrefs.BLOCKED_INVALID, dirty = false, pendingMs = 0) }
                         // 422 必须留下原因，否则只能靠复现抓包才能知道哪条数据不合规
                         DiagnosticsStore.event("数据备份", "422：${outcome.detail}", false)
                     }
@@ -713,9 +723,12 @@ object BackupManager {
                     // 限频：不是失败。上一次成功的记录（时间/条数/id）一律不动，
                     // 只记一个"到点之前别再说失败"的时间点，供设置页显示。
                     BackupOutcome.RateLimited -> p.update(session.loginName) {
-                        it.copy(throttleUntilMs = System.currentTimeMillis() + BackupRules.WINDOW_MS)
+                        it.copy(throttleUntilMs = System.currentTimeMillis() + BackupRules.WINDOW_MS, pendingMs = 0)
                     }
-                    is BackupOutcome.Failed -> p.update(session.loginName) { it.copy(dirty = true) }
+                    // 真的失败了：留 dirty（下个窗口再试），并把原因带上给状态行
+                    is BackupOutcome.Failed -> p.update(session.loginName) {
+                        it.copy(dirty = true, pendingMs = 0, lastError = outcome.message)
+                    }
 
                     // 会话失效交给账号模块；已完成不会从这里出来
                     BackupOutcome.Unauthorized -> Unit
@@ -757,20 +770,29 @@ object BackupManager {
         } else {
             stored
         }
+        // 等窗口的时间点过了就清掉：那一轮要么已经传上去（pendingMs 被成功分支清掉），
+        // 要么马上会被 tick 再算一次。不清的话状态行会一直挂着"有改动待备份"。
+        val settled = if (s.pendingMs in 1 until now) {
+            p.update(session.loginName) { it.copy(pendingMs = 0) }
+        } else {
+            s
+        }
         // 待重新同意协议时既不问也不显示：恢复决策要在同意之后（同首次登录告知）。
         val pending = pendingCloudBackup.takeIf { !session.consentRequired }
         _state.value = UiState(
             loggedIn = true,
-            enabled = s.enabled,
-            lastAtMs = s.lastAtMs,
-            lastTracks = s.lastTracks,
-            lastId = s.lastId,
-            dirty = s.dirty,
-            blocked = s.blocked,
-            unsupported = s.unsupported,
+            enabled = settled.enabled,
+            lastAtMs = settled.lastAtMs,
+            lastTracks = settled.lastTracks,
+            lastId = settled.lastId,
+            dirty = settled.dirty,
+            pendingMs = settled.pendingMs,
+            lastError = settled.lastError,
+            blocked = settled.blocked,
+            unsupported = settled.unsupported,
             busy = _state.value.busy,
-            throttleUntilMs = s.throttleUntilMs,
-            noticePending = !s.noticeShown && !session.consentRequired,
+            throttleUntilMs = settled.throttleUntilMs,
+            noticePending = !settled.noticeShown && !session.consentRequired,
             // 一次性提示要跨过 publish：`runCheck` 里刚说完"内容没变"，finally 就 publish，
             // 不带上这句的话界面永远收不到。
             hint = _state.value.hint,

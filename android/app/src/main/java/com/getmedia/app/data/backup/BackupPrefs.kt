@@ -20,8 +20,19 @@ class BackupPrefs(context: Context) {
         val lastId: String? = null,
         /** 上次上传的曲目数，状态行「上次备份：N 首」用。 */
         val lastTracks: Int = 0,
-        /** 内容变过但还没传上去（跨启动保留）。 */
+        /** 内容变过但还没传上去（跨启动保留）。**只表示上传失败**，等窗口用 [pendingMs]。 */
         val dirty: Boolean = false,
+        /**
+         * 内容变过、只差 10 分钟窗口（ms 时间点）；0 表示没有。
+         *
+         * 与 [dirty] 分开是因为两者在界面上完全不是一回事：等窗口是"马上就好"，
+         * 失败是"出问题了"。以前共用一个 dirty，卡片一律写「上次备份失败，将在下次打开时
+         * 重试」，用户刚删完一首就看到红字"失败"，点「立即备份」又好了——反馈里说的
+         * 「一直是无法备份，只有点立即备份才有用」就是这个（0.1.58 修）。
+         */
+        val pendingMs: Long = 0,
+        /** 上次上传失败的一句话原因（网络不可用 / 服务器暂时不可用…）；成功后清空。 */
+        val lastError: String? = null,
         /** 首次登录的告知弹窗是否已显示过。 */
         val noticeShown: Boolean = false,
         /** 被服务端停用的原因；有值时常驻显示，重启不清。 */
@@ -50,6 +61,8 @@ class BackupPrefs(context: Context) {
         lastId = prefs.getString(key(account, "last_id"), null),
         lastTracks = prefs.getInt(key(account, "last_tracks"), 0),
         dirty = prefs.getBoolean(key(account, "dirty"), false),
+        pendingMs = prefs.getLong(key(account, "pending_until"), 0),
+        lastError = prefs.getString(key(account, "last_error"), null),
         noticeShown = prefs.getBoolean(key(account, "notice_shown"), false),
         blocked = prefs.getString(key(account, "blocked"), null),
         unsupported = prefs.getBoolean(key(account, "unsupported"), false),
@@ -66,6 +79,8 @@ class BackupPrefs(context: Context) {
             .putString(key(account, "last_id"), state.lastId)
             .putInt(key(account, "last_tracks"), state.lastTracks)
             .putBoolean(key(account, "dirty"), state.dirty)
+            .putLong(key(account, "pending_until"), state.pendingMs)
+            .putString(key(account, "last_error"), state.lastError)
             .putBoolean(key(account, "notice_shown"), state.noticeShown)
             .putString(key(account, "blocked"), state.blocked)
             .putBoolean(key(account, "unsupported"), state.unsupported)

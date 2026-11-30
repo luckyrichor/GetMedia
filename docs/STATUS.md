@@ -9,10 +9,10 @@
 
 | 项 | 现状 |
 |---|---|
-| Android | `free` / `full` **0.1.57 / versionCode 58**（tag `v0.1.57`），两台手机已装 |
+| Android | `free` / `full` **0.1.58 / versionCode 59**（构建已出，等真机安装；两台手机现装 0.1.57） |
 | 服务端 | release `20261129-4`，schema **23**，无待部署改动 |
 | 线上协议 | 隐私 **v5**、用户协议 **v2** |
-| 测试基线 | Android full **751** / free **467**（0 failed）、vitest **268**、pytest **560 passed / 52 skipped** |
+| 测试基线 | Android full **758** / free **469**（0 failed）、vitest **268**、pytest **561 passed / 52 skipped** |
 
 最近一轮（服务端 + 网页，APK 未动）：**定时任务也能选输出格式、也能「指定起点」**。网页端加了
 输出格式多选（跟着音频/视频给候选，与批量提取页同一套规则），选取方式补「指定起点」+ 起点序号 +

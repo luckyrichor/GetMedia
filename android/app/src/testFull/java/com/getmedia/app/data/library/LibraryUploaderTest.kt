@@ -302,4 +302,76 @@ class LibraryUploaderTest {
         assertNotNull(db.trackDao().byId(row.id))
         assertNull(requireNotNull(db.trackDao().byId(row.id)).serverId)
     }
+
+    // ---------- 边传边删（0.1.58 真机：本机 34 / 云端 35）----------
+
+    /**
+     * 候选是整批开始时拍的快照，一次批量几十条、每条还要躲 429 退避，窗口能拖到几十秒。
+     * 用户在这期间删掉一条时，**不能再把它创建上去**：删的时候它还没有 `serverId`，
+     * 进不了云端删除队列，一旦建上去就变成"本机没有、云端有"的孤儿。
+     */
+    @Test fun rowDeletedDuringBatchIsNotCreated() = runBlocking {
+        val first = track(title = "第一条", localPath = file().absolutePath, videoId = "BV1aa411c7mD")
+        val second = track(title = "第二条", localPath = file().absolutePath, videoId = "BV1bb411c7mD")
+        insert(first, second)
+        val transport = object : LibraryUploadTransport {
+            val sent = mutableListOf<String>()
+            override suspend fun create(entry: UploadEntry): CreatedTrack {
+                sent += entry.title
+                // 这一条上传期间，用户删掉了另一条（DAO 不保证顺序，删"另一条"才稳）
+                db.trackDao().delete(if (entry.title == first.title) second.id else first.id)
+                return created(title = entry.title, id = 901)
+            }
+        }
+
+        LibraryUploader(db, transport, account).upload()
+
+        assertEquals("已经删掉的那条不能再发创建请求", 1, transport.sent.size)
+    }
+
+    /**
+     * 更窄的那个窗口：create 已经发出去、服务器也建好了，行才被删。
+     *
+     * 这种时候云端那一行必须跟着删——以前 `writeBack` 发现行没了就直接 return，
+     * 云端那一行于是永远留着，另一台手机和网页都会把它拉回来。
+     */
+    @Test fun rowDeletedWhileCreateIsInFlightQueuesCloudRemoval() = runBlocking {
+        val row = track(title = "春涧", localPath = file().absolutePath, videoId = "BV1cc411c7mD")
+        insert(row)
+        val transport = object : LibraryUploadTransport {
+            override suspend fun create(entry: UploadEntry): CreatedTrack {
+                // 服务器已经建好（created=true, id=900, seq=77），本机行此刻被删
+                db.trackDao().delete(row.id)
+                return created(title = entry.title, id = 900)
+            }
+        }
+
+        LibraryUploader(db, transport, account).upload()
+
+        assertNull("行确实已经删了", db.trackDao().byId(row.id))
+        val key = com.getmedia.app.data.local.LocalIds.key("bilibili", "BV1cc411c7mD", 1)
+        val queued = requireNotNull(db.libraryAuxDao().removal(account, "bilibili", key)) {
+            "云端刚建出来的那一行必须排进删除队列，否则它会永远留在云端"
+        }
+        assertEquals(900L, queued.remoteId)
+        assertEquals(77L, queued.expectedSeq)
+        assertEquals(LibraryMark.REMOVAL_QUEUED, queued.state)
+    }
+
+    /** 服务器本来就有同键行（`created=false`）：那不是我们造出来的孤儿，不排删除。 */
+    @Test fun adoptedRowIsNotQueuedForRemovalWhenDeletedMidFlight() = runBlocking {
+        val row = track(title = "别人的行", localPath = file().absolutePath, videoId = "BV1dd411c7mD")
+        insert(row)
+        val transport = object : LibraryUploadTransport {
+            override suspend fun create(entry: UploadEntry): CreatedTrack {
+                db.trackDao().delete(row.id)
+                return created(title = entry.title, created = false, id = 902)
+            }
+        }
+
+        LibraryUploader(db, transport, account).upload()
+
+        val key = com.getmedia.app.data.local.LocalIds.key("bilibili", "BV1dd411c7mD", 1)
+        assertNull(db.libraryAuxDao().removal(account, "bilibili", key))
+    }
 }

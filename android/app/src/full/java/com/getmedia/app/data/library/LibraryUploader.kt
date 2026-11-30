@@ -67,6 +67,11 @@ class LibraryUploader(
         var stopReason = ""
 
         for (track in list) {
+            // 候选是整批开始时拍下来的快照，一次批量可能有几十条、每条还要躲 429 退避，
+            // 窗口能拖到几十秒。用户正好在这期间删掉一条时，**不能再把它创建上去**：
+            // 删的时候它还没有 serverId，进不了云端删除队列，一旦建上去就变成
+            // "本机没有、云端有"的孤儿（0.1.58 真机：本机 34 / 云端 35）。
+            if (db.trackDao().byId(track.id) == null) continue
             val created = try {
                 createWithBackoff(track)
             } catch (e: LibrarySyncException) {
@@ -83,7 +88,7 @@ class LibraryUploader(
                     }
                 }
             }
-            writeBack(track.id, created)
+            writeBack(track, created)
             if (created.created) uploaded++ else adopted++
         }
 
@@ -99,8 +104,38 @@ class LibraryUploader(
         transport.create(entryOf(track))
     }
 
-    private suspend fun writeBack(id: Long, created: CreatedTrack) = db.withTransaction {
-        val current = db.trackDao().byId(id)?.takeIf(::eligible) ?: return@withTransaction
+    /**
+     * 把服务器返回的身份写回本机行。
+     *
+     * [snapshot] 是发起 create 时用的那一份行（可能已经被删掉了，只剩身份信息可用）。
+     *
+     * 行不在了有两种可能，处理完全相反：
+     * - 服务器这一行也是新建的（`created.created`）：是本机刚造出来的孤儿，**补一条删除意图**，
+     *   下一轮重放把它从云端删掉；
+     * - 服务器本来就有同键行：不是我们建的，什么都不用做。
+     */
+    private suspend fun writeBack(snapshot: TrackEntity, created: CreatedTrack) = db.withTransaction {
+        val id = snapshot.id
+        val current = db.trackDao().byId(id)
+        if (current == null) {
+            LibraryLocalEdits.queueCreatedButDeleted(db, account, snapshot, created, nowMs())
+            return@withTransaction
+        }
+        if (!eligible(current)) {
+            // 行还在但状态在这几十秒里变了（改名 → `LIB_PENDING_UP`、被脱钩等）：
+            // 绑定照写，状态与标题一个字都不动，否则服务器那一行会变成没人认识的孤儿。
+            if (current.serverId == null) {
+                db.trackDao().updateExisting(
+                    current.copy(
+                        serverId = created.track.id,
+                        serverSeq = created.track.updatedSeq,
+                        serverPage = created.track.page,
+                        accountKey = current.accountKey ?: account,
+                    ),
+                )
+            }
+            return@withTransaction
+        }
         val server = created.track
         db.trackDao().updateExisting(
             current.copy(
