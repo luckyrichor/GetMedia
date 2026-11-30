@@ -168,13 +168,18 @@ def test_segments_limit():
 
 def test_snap_to_keyframes():
     keys = [0.0, 1.0, 2.0, 3.0]
-    # 起点退到前一个关键帧、终点推到后一个关键帧：用户要的那段一定在里面
+    # 起点退到前一个关键帧、最后一段的终点推到后一个关键帧
     assert ff.snap_to_keyframes([(400, 1400)], keys, duration_ms=4000) == [(0, 2000)]
     assert ff.snap_to_keyframes([(0, 1000)], keys, duration_ms=4000) == [(0, 1000)]
     # 尾巴超出最后一个关键帧：收到文件时长
     assert ff.snap_to_keyframes([(2500, 3900)], keys, duration_ms=4000) == [(2000, 4000)]
-    # 同一个关键帧区间里切两刀 → 吸附后重叠，合并成一段
-    assert ff.snap_to_keyframes([(100, 400), (500, 900)], keys, duration_ms=4000) == [(0, 1000)]
+    # 两段之间的间隔里有 2.0 这个关键帧：中间段的终点收到前一个关键帧，间隔照样剪得掉
+    assert ff.snap_to_keyframes([(0, 2500), (3500, 4000)], keys, duration_ms=4000) == [
+        (0, 2000), (3000, 4000)]
+    # 间隔比关键帧间隔还短（1.0 与 2.0 之间没有关键帧）：两段会贴上 → 空列表 = 切不了
+    assert ff.snap_to_keyframes([(1000, 1400), (1600, 2000)], keys, duration_ms=4000) == []
+    # 某一段吸附后不足 200 ms：同样切不了
+    assert ff.snap_to_keyframes([(100, 400), (3000, 4000)], keys, duration_ms=4000) == []
     # 没有关键帧信息就原样返回（调用方会退回输出侧 seek）
     assert ff.snap_to_keyframes([(400, 1400)], []) == [(400, 1400)]
 
@@ -259,6 +264,21 @@ def test_gap_shorter_than_keyframe_interval_asks_for_precise(env, video):
     assert done["status"] == "done", done
     # 精确模式是逐段重编码，间隔真的剪掉了：两段各 1 秒、去掉 0.2 秒的间隔
     assert done["duration_sec"] == pytest.approx(1.8, abs=0.25)
+
+
+@needs_ffmpeg
+def test_gap_wider_than_keyframe_interval_is_really_cut(env, tmp_path):
+    """间隔里有关键帧时，快速模式真的能把它剪掉：中间段的终点收到前一个关键帧，
+    最后一段照常往后推，两段之间留下真正的间隔。"""
+    src = make_video(tmp_path / "gop2.mp4", seconds=6, gop=20)   # 关键帧 0 / 2 / 4 秒
+    tid = upload_track(env, src, media_type="video", duration=6.0)
+    r = submit(env, {"source": {"kind": "track", "track_id": tid},
+                     "segments": [[0, 2500], [4500, 5000]]})
+    job = wait(env, r.json()["id"])
+    assert job["status"] == "done", job
+    # 吸附成 (0,2000) + (4000,6000)：去掉的 2–4 秒是真的没了，不是并成一段
+    assert job["duration_sec"] == pytest.approx(4.0, abs=0.4)
+    assert ff.probe_duration(_track_file(env, job["result_track_id"])) == pytest.approx(4.0, abs=0.5)
 
 
 @needs_ffmpeg

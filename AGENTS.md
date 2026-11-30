@@ -78,7 +78,7 @@ python3 tools/scan_forbidden.py heavy android/app/src/main android/app/src/free 
 | 服务端 | release `20261130-main-5`（确切 SHA 见发布记录 `DEPLOY-SOURCE`），SQLite schema 线上 **25** / 代码 **25**（v24 = 备份去重的 `metadata_backups.content_hash` + 索引；v25 = 网页端剪辑的 `trim_jobs`），运行中 |
 | 线上协议 | 隐私说明 **v5**、用户协议 **v2**；`LibrarySyncGate.MIN_PRIVACY_FOR_SYNC = 5` |
 | 账号等级 | `free` / `full`（可有时效，默认 6 个月）/ `admin`（唯一 `luckyrichor`，永久） |
-| 测试基线 | Android **full 788 / free 485**（全 0 failed）、网页 vitest **334**、pytest **745 passed / 56 skipped** |
+| 测试基线 | Android **full 788 / free 485**（全 0 failed）、网页 vitest **334**、pytest **746 passed / 56 skipped** |
 
 ### 语音合成（TTS）主干部署（2026-11-30）
 
@@ -212,11 +212,12 @@ python3 tools/scan_forbidden.py heavy android/app/src/main android/app/src/free 
   `trim_api.py`（`POST /v2/trim`、`GET /v2/trim`、`GET /v2/trim/{id}`、`POST /v2/trim/{id}/cancel`、
   `GET /v2/trim/waveform`、`GET /v2/trim/thumbs`，owner 及以上），schema **25** 新增 `trim_jobs`；
   剪辑只读写文件、**不动配额**，临时目录任务结束即清。前端新增 `owner-app/src/trim.tsx`（画布时间轴、
-  段列表、试听、按文件进度）。测试：`test_trim.py` 23 例、`trim.test.tsx` 10 例，pytest **745 passed /
+  段列表、试听、按文件进度）。测试：`test_trim.py` 24 例、`trim.test.tsx` 10 例，pytest **746 passed /
   56 skipped**、vitest **334**；管理台 gzip 84.4 KB，`scripts/size.mjs` 的 owner 上限 80 → 88 KB。
   生产 release `20261130-main-5`（线上 schema 25），管理台 `index-CiJAIUgg.js` / `style-BpSs94F8.css`；
   部署后冒烟发现快速模式（`-c copy`）会把每段拉长到「前一个关键帧 → 请求终点」（请求 4 秒切出 10 秒），
-  已改成先把切点吸附到关键帧、吸附后「其实没剪成」时回 409 `need_precise` 让用户勾精确，
+  已改成先把切点吸附到关键帧（起点退到前一个；最后一段终点推到后一个，中间段终点收到前一个），
+  「其实没剪成」时回 409 `need_precise` 让用户勾精确，
   并去掉会把开头推出空白的 `-avoid_negative_ts make_zero`，时长改为量出来的真实值；
   回退：`current` 指回 `20261130-main-3` + 重启 `getmedia-api`（旧代码不认 `trim_jobs`，留着无害）。
 

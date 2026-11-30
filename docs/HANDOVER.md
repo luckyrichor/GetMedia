@@ -215,10 +215,10 @@ sqlite3 "file:路径.db?mode=ro&immutable=1" "…"
 
 | 项 | 结论 |
 |---|---|
-| 快速 vs 精确 | 快速 = `-c copy`，但**先把切点吸附到关键帧**（起点退、终点推）；不吸附时 ffmpeg 会把每段拉长到「前一个关键帧 → 请求终点」（请求 4 秒切出过 10 秒）；「整段切不动」「间隔比关键帧间隔还短」两种情况直接 409 `need_precise` 让用户勾精确；**音频一律重编码 AAC**，视频只有勾「精确到帧」才 x264 |
+| 快速 vs 精确 | 快速 = `-c copy`，但**先把切点吸附到关键帧**（起点退到前一个；最后一段终点推到后一个，中间段终点收到前一个）；不吸附时 ffmpeg 会把每段拉长到「前一个关键帧 → 请求终点」（请求 4 秒切出过 10 秒）；某段吸附后不足 200 ms、或两段之间没有关键帧（间隔剪不掉）直接 409 `need_precise` 让用户勾精确；**音频一律重编码 AAC**，视频只有勾「精确到帧」才 x264 |
 | 另存 vs 覆盖 | 另存 = 新建 `platform='local'` 的条目（`video_id` 为 `local-…`）；覆盖 = 换文件**并更新 `duration_sec`**；仅元数据条目覆盖返回 409 `overwrite_needs_file`，前端置灰 |
 | 配额 | 剪辑只读写文件，**不走 `ensure_room`**：既不新增占用，也不挤别人的缓存；临时目录任务结束即清 |
-| 测试 | `server/tests/test_trim.py` 23 例，pytest 全量 **745 passed / 56 skipped**；`owner-app/tests/trim.test.tsx` 10 例，vitest **334** |
+| 测试 | `server/tests/test_trim.py` 24 例，pytest 全量 **746 passed / 56 skipped**；`owner-app/tests/trim.test.tsx` 10 例，vitest **334** |
 | 产物体积 | 管理台 JS+CSS gzip **84.4 KB**（改动前 78.4），`web/scripts/size.mjs` 的 owner 上限 80 → **88 KB**；再涨要拆包，别再抬 |
 | 部署 | release `20261130-main-5`，线上 schema **25**，管理台 `index-CiJAIUgg.js` / `style-BpSs94F8.css`；`main-4` 是同日被 `main-5` 替下的中间版本（冒烟发现时长翻倍） |
 | 回退 | `current` 指回 `20261130-main-3` 并重启 `getmedia-api`，管理台换回上一份静态产物；旧代码不认 `trim_jobs` 表，留着无害 |

@@ -199,40 +199,44 @@ def keyframe_times(path: Path, *, timeout: float = 120.0) -> list[float] | None:
 
 def snap_to_keyframes(segments: list[tuple[int, int]], keys: list[float],
                       *, duration_ms: int | None = None) -> list[tuple[int, int]]:
-    """把段的两端吸附到关键帧：起点退到**前一个**关键帧，终点推到**后一个**关键帧。
+    """把段的两端吸附到关键帧，返回吸附后的段；切不了时返回空列表。
 
     为什么必须吸附：``-c copy`` 只能在关键帧上起切。输入侧 ``-ss`` 落在两个关键帧之间时，
     ffmpeg 会从**前一个关键帧**开始拷，``-t`` 却按请求的起点算——实测请求 4 秒能切出
     10 秒（每段都被悄悄拉长到"前一个关键帧 → 请求终点"）。与其让 ffmpeg 自作主张，
     不如先把端点对齐好，切出来的时长就是真的。
 
-    终点为什么往后推而不是往前收：往后推保证**用户要的那段一定在里面**（多留一点画面），
-    往前收会悄悄换成别的内容——少几秒能接受，切错段不能。
+    对齐规则：
+    - 起点一律退到**前一个**关键帧；
+    - 最后一段的终点推到**后一个**关键帧（宁可多留一点画面，也不要把用户要的尾巴切掉）；
+    - 中间段的终点收到**前一个**关键帧——往后推会把后面那段要剪掉的间隔吃掉。
+
+    两种"其实没剪成"的情况返回空列表，由调用方报 ``need_precise``：某一段吸附后长度
+    不足下限；相邻两段吸附后贴上（说明两段之间的间隔里一个关键帧都没有，剪不掉）。
     """
     if not keys:
         return segments
     key_ms = sorted({int(round(k * 1000)) for k in keys})
     out: list[tuple[int, int]] = []
-    for start, end in segments:
+    last = len(segments) - 1
+    for index, (start, end) in enumerate(segments):
         i = bisect_right(key_ms, start) - 1
         begin = key_ms[i] if i >= 0 else 0
-        j = bisect_left(key_ms, end)
-        finish = key_ms[j] if j < len(key_ms) else (duration_ms if duration_ms is not None else end)
+        if index == last:
+            j = bisect_left(key_ms, end)
+            finish = key_ms[j] if j < len(key_ms) else (duration_ms if duration_ms is not None else end)
+        else:
+            j = bisect_right(key_ms, end) - 1
+            finish = key_ms[j] if j >= 0 else 0
         if duration_ms is not None:
             finish = min(finish, duration_ms)
-        if finish - begin >= MIN_SEGMENT_MS:
-            out.append((begin, finish))
-    if not out:
-        return []
-    # 吸附后相邻两段可能重叠（同一个关键帧区间里切了两刀），并起来
-    out.sort()
-    merged: list[list[int]] = [list(out[0])]
-    for begin, finish in out[1:]:
-        if begin <= merged[-1][1]:
-            merged[-1][1] = max(merged[-1][1], finish)
-        else:
-            merged.append([begin, finish])
-    return [(a, b) for a, b in merged]
+        if finish - begin < MIN_SEGMENT_MS:
+            return []
+        out.append((begin, finish))
+    for (_, prev_end), (next_begin, _) in zip(out, out[1:]):
+        if next_begin <= prev_end:
+            return []
+    return out
 
 
 def _cut(src: Path, dest: Path, start: int, end: int, *, maps: list[str], codec: list[str],
@@ -273,12 +277,9 @@ def run(src: Path, out_dir: Path, segments: list[tuple[int, int]], media_type: s
         else:
             snapped = snap_to_keyframes(segments, keys, duration_ms=total_ms)
             if not snapped:
-                raise TrimError("need_precise", "这一段里没有可切的关键帧，勾选「精确到帧」再试", 409)
-            # 吸附后段数变少 = 用户要剪掉的某段间隔被关键帧吃掉了（两段并成了一段），
-            # 那一段就等于没剪。这种情况必须说清楚，不能默默给一个"没剪掉"的结果。
-            if len(snapped) < len(segments):
                 raise TrimError("need_precise",
-                                "快速模式只能按关键帧切，这两段之间的间隔剪不掉；勾选「精确到帧」再试", 409)
+                                "快速模式只能按关键帧切，这几段切不出来（间隔太短或关键帧太稀疏）；"
+                                "勾选「精确到帧」再试", 409)
             # 关键帧稀疏到"整段都切不动"（吸附后就是整个文件）：这时候给用户一个
             # 原样返回的文件只会让人以为剪成功了，不如直接说清楚要勾精确。
             if (total_ms and len(snapped) == 1 and snapped[0] == (0, total_ms)
