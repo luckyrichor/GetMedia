@@ -16,7 +16,7 @@ release `20261130-main-1`。源提交 SHA 见发布记录 `DEPLOY-SOURCE`。
 
 | 部分 | 状态 |
 |---|---|
-| Android | free / full 两个包，`0.1.60 / versionCode 61`（构建已出，等真机安装）；播放列表入队顺序、启动自检与播放器重连监听已修，媒体库排序按钮显示当前字段（见 §7）；**本机数据按账号隔离**（见 §7 第 1 条）；登录页记住账号（密码 Keystore 加密，见 §7） |
+| Android | free / full 两个包，`0.1.61 / versionCode 62`（构建已出；0.1.60 已装两台手机，0.1.61 待装）；播放列表入队顺序、启动自检与播放器重连监听已修，媒体库排序按钮显示当前字段（见 §7）；**本机数据按账号隔离**（见 §7 第 1 条）；登录页记住账号（密码 Keystore 加密，见 §7） |
 | 服务端 | release `20261130-main-1`（`main` 上的 squash 合并提交，确切 SHA 见发布记录 `DEPLOY-SOURCE`），SQLite schema **23**（v22 = 扫码登录的 `platform_auth_sessions.qr_key`；v23 = 定时任务的 `formats` / `start_n` / `direction`），运行中；平台授权只剩扫码（B 站）与粘贴 Cookie，`webview` 已删除 |
 | 账号等级 | `free` / `full`（可有时效，默认 6 个月）/ `admin`（唯一 `luckyrichor`，永久） |
 | 线上协议 | 隐私说明 **v5**、用户协议 **v2**（2026-11-27 生效） |
