@@ -185,6 +185,27 @@ export function LibraryPage() {
   const [upNote, setUpNote] = useState('');
   const [upErr, setUpErr] = useState<string[]>([]);
 
+  /**
+   * 是否有**筛选条件**在用（搜索 / 平台 / 存放方式 / 只看有文件 / 起止日期）。
+   *
+   * 只用来决定「重置筛选」露不露面，所以判定必须和 `filtered` 里的过滤条件**逐条对齐**：
+   * 多算一条会无缘无故露出按钮，少算一条会出现"明明筛过却清不掉"。
+   * 类型标签（音频/视频）不算——它是在两个库之间切换，不是在收紧同一个列表。
+   * 排序也不算——它不筛掉任何条目。
+   */
+  const filtering =
+    q.trim() !== '' || platform !== 'all' || storage !== 'all' || onlyFile || from !== '' || to !== '';
+
+  /** 一次清空全部筛选条件，回到刚进页面时的筛选项。 */
+  function resetFilters() {
+    setQ('');
+    setPlatform('all');
+    setStorage('all');
+    setOnlyFile(false);
+    setFrom('');
+    setTo('');
+  }
+
   /** 逐个文件串行：失败不中断，最后汇总「成功 x，失败 y」并列出原因。 */
   async function uploadMany(list: File[]) {
     if (!list.length) return;
@@ -551,6 +572,13 @@ export function LibraryPage() {
               }}
               onFlip={() => setSortDir((d) => (d === 'asc' ? 'desc' : 'asc'))}
             />
+            {/* 一用上筛选就出现在行尾，一次清空全部条件回到初始状态。
+                没有筛选时整块不渲染，行里不留一个点了没反应的空按钮。 */}
+            {filtering && (
+              <button type="button" class="btn btn-ghost small filters-reset" onClick={resetFilters}>
+                重置筛选
+              </button>
+            )}
           </div>
 
           {/* 选择栏常驻、高度固定：勾选后内容换成批量动作，但**不改变高度**，
@@ -591,6 +619,13 @@ export function LibraryPage() {
               <p class="small muted">
                 {storage === 'all' ? '换个关键词，或放宽时间范围。' : '换个关键词，或把存放方式切回「全部存放方式」。'}
               </p>
+              {/* 筛出空列表时最容易卡住：条件散在五六个控件里，不知道是哪一个把结果筛没了。
+                  这里直接给一个出口，不用回头逐个试。 */}
+              {filtering && (
+                <button type="button" class="btn btn-ghost small" onClick={resetFilters}>
+                  重置筛选
+                </button>
+              )}
             </Empty>
           ) : (
             <ul class="tracks">

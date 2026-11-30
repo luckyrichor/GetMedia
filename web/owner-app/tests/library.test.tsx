@@ -764,6 +764,60 @@ describe('媒体库', () => {
     expect(check().disabled).toBe(false);
   });
 
+  test('重置筛选：没有筛选时不出现，一用上就出现，点一下把搜索/平台/存放方式/日期/只看有文件全部清掉', async () => {
+    server(ownerRoutes({
+      [LIST]: {
+        json: {
+          items: [
+            track(1, { storage: 'archive' }),
+            track(2, { storage: 'cache', title: '缓存那条' }),
+            track(3, { storage: 'metadata', has_file: false, bytes: 0 }),
+          ],
+          count: 3,
+        },
+      },
+    }));
+    mount('/library');
+    await until(() => text().includes('曲目 3'));
+
+    const reset = () => document.querySelector('.filters .filters-reset') as HTMLButtonElement | null;
+    const check = () => document.querySelector('.filters input[type="checkbox"]') as HTMLInputElement;
+    const titles = () => Array.from(document.querySelectorAll('.track-title')).map((e) => e.textContent);
+
+    // 刚进页面：没有任何筛选，行尾不该多一个点了没反应的按钮
+    expect(reset()).toBeNull();
+
+    // 搜索一有内容就出现
+    await typeInto(document.querySelector('input[type="search"]')!, '缓存');
+    await until(() => titles().length === 1);
+    expect(reset()).not.toBeNull();
+
+    // 点一下：搜索清空、列表回到全部
+    await click(reset()!);
+    await until(() => titles().length === 3);
+    expect((document.querySelector('input[type="search"]') as HTMLInputElement).value).toBe('');
+    expect(reset()).toBeNull();
+
+    // 同时叠四个条件（平台 + 存放方式 + 日期 + 只看有文件）再一次性清掉
+    await chooseSelect('按存放方式筛选', '服务器缓存');
+    await until(() => titles().length === 1 && titles()[0] === '缓存那条');
+    await act(async () => {
+      const from = document.querySelector('input[aria-label="起始日期"]') as HTMLInputElement;
+      from.value = '2020-01-01';
+      from.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await until(() => reset() !== null);
+    // 存放方式选的是「服务器缓存」：勾选框被自动取消并置灰，重置后要能重新勾
+    expect(check().disabled).toBe(true);
+
+    await click(reset()!);
+    await until(() => titles().length === 3);
+    expect(check().disabled).toBe(false);
+    expect(check().checked).toBe(false);
+    expect((document.querySelector('input[aria-label="起始日期"]') as HTMLInputElement).value).toBe('');
+    expect(reset()).toBeNull();
+  });
+
   test('空库与读取失败两种状态', async () => {
     server(ownerRoutes({ [LIST]: { json: { items: [], count: 0 } } }));
     mount('/library');
