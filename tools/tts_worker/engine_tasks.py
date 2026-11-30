@@ -8,7 +8,7 @@ from threading import Event
 from .config import WorkerConfig
 from .models import ModelRegistry
 from .paths import assert_chain_safe, ensure_dir, is_reparse_point
-from .process import ProcessRunner
+from .process import ProcessResult, ProcessRunner
 from .safezip import ZipLimits, extract_zip
 
 
@@ -64,6 +64,52 @@ class JobCancelled(RuntimeError):
     pass
 
 
+# 判定"这一轮算失败"的日志特征。进程退出码为 0 但日志里出现这些，同样按失败处理：
+# 前四条都是 Applio / onnxruntime 吞掉异常后照常退出的情况。
+FAILURE_MARKERS = (
+    "Traceback (most recent call last)",
+    "Training failed for model",
+    "Error: Training worker process failed",
+    "CPU fallback",
+    "Failed to create CUDAExecutionProvider",
+)
+
+
+def explain_failure(phase: str, result: ProcessResult) -> str:
+    """把子进程的失败翻译成用户能照着做的一句话。
+
+    作业日志里保留原始输出；这里只决定页面上显示什么。判断顺序按"越具体越靠前"，
+    因为 CUDA OOM 的日志里通常也带着 CUDAExecutionProvider 字样。
+    """
+    tail = (result.tail or "").lower()
+
+    if result.timed_out:
+        return f"{phase}失败：运行超过允许的最长时间，已被强制结束。缩短音频或减少训练轮数后重试。"
+    if result.returncode == 127:
+        return f"{phase}失败：处理程序启动不了。检查 worker.env 里的 Python / Applio 路径是否还在。"
+    if "cuda out of memory" in tail or "outofmemoryerror" in tail:
+        return f"{phase}失败：显存不足。先关掉占用显卡的程序（游戏、浏览器硬件加速、其他推理任务）再重试；音频太长也可以先裁短。"
+    if "failed to allocate memory" in tail:
+        return f"{phase}失败：显存不足以分配推理缓冲区。关掉占用显卡的程序，或换更小的分段参数后重试。"
+    if "failed to create cudaexecutionprovider" in tail or (
+            "cudaexecutionprovider" in tail and "not in available providers" in tail):
+        return f"{phase}失败：GPU 初始化失败。检查 NVIDIA 驱动是否正常、显卡是否被独占，必要时重启工作机。"
+    if "no space left on device" in tail or "errno 28" in tail:
+        return f"{phase}失败：工作机磁盘空间不足。清理 E:\\TTS\\work 或 tasks 下的旧作业后重试。"
+    if "cpu fallback" in tail:
+        return f"{phase}失败：GPU 不可用，流程拒绝退回 CPU 慢慢跑。检查显卡与驱动后重试。"
+    if any(marker in tail for marker in ("no such file or directory", "filenotfounderror",
+                                         "cannot find the file", "can't open")):
+        return f"{phase}失败：模型或输入文件缺失。检查 models 目录和上传的文件是否完整。"
+    if "training failed for model" in tail or "training worker process failed" in tail:
+        return f"{phase}失败：训练进程异常退出。常见原因是显存不足或训练素材太少，作业日志末尾有具体原因。"
+    if "traceback (most recent call last)" in tail:
+        return f"{phase}失败：处理程序报错退出。作业日志末尾有完整堆栈，可据此定位。"
+    if result.returncode:
+        return f"{phase}失败（退出码 {result.returncode}）。作业日志末尾有输出，可据此排查。"
+    return f"{phase}失败，请查看日志。"
+
+
 def _number(params, key, default, minimum, maximum, numeric_type):
     value = params.get(key, default)
     if isinstance(value, bool) or not isinstance(value, numeric_type) or not minimum <= value <= maximum:
@@ -113,11 +159,8 @@ def run_engine(config: WorkerConfig, models: ModelRegistry, job: dict, inputs: l
             timeout=config.command_timeout)
         if result.cancelled or cancel.is_set():
             raise JobCancelled("作业已取消")
-        failures = ("Traceback (most recent call last)", "Training failed for model",
-                    "Error: Training worker process failed", "CPU fallback",
-                    "Failed to create CUDAExecutionProvider")
-        if not result.ok or any(marker in result.tail for marker in failures):
-            raise RuntimeError(f"{phase}失败，请查看日志")
+        if not result.ok or any(marker in result.tail for marker in FAILURE_MARKERS):
+            raise RuntimeError(explain_failure(phase, result))
 
     if kind in {"separate", "convert"}:
         if len(inputs) != 1 or inputs[0].suffix.lower() not in AUDIO:

@@ -302,3 +302,87 @@ def test_ensure_layout_rechecks_overlap_before_mkdir(tmp_path):
         config.ensure_layout()
     assert not config.work_dir.exists()
     assert not config.models_dir.exists()
+
+
+def _failed(tail="", returncode=1, timed_out=False):
+    from tools.tts_worker.process import ProcessResult
+    return ProcessResult(argv=["x"], returncode=returncode, timed_out=timed_out, tail=tail)
+
+
+@pytest.mark.parametrize("tail,returncode,timed_out,want", [
+    # 显存不足必须排在"CUDAExecutionProvider"之前：真实 OOM 日志里两者常常一起出现
+    ("torch.OutOfMemoryError: CUDA out of memory. Tried to allocate 2.00 GiB\n"
+     "Failed to create CUDAExecutionProvider", 1, False, "显存不足"),
+    ("Failed to allocate memory for requested buffer of size 67108864", 1, False,
+     "显存不足以分配推理缓冲区"),
+    ("... Failed to create CUDAExecutionProvider ...", 1, False, "GPU 初始化失败"),
+    ("CUDAExecutionProvider is not in available providers", 1, False, "GPU 初始化失败"),
+    ("OSError: [Errno 28] No space left on device", 1, False, "磁盘空间不足"),
+    ("CPU fallback", 1, False, "拒绝退回 CPU"),
+    ("FileNotFoundError: [Errno 2] No such file or directory: 'model.pth'", 1, False,
+     "模型或输入文件缺失"),
+    ("Error: Training worker process failed", 1, False, "训练进程异常退出"),
+    ("Traceback (most recent call last):\n  File ...", 1, False, "作业日志末尾有完整堆栈"),
+    ("", 2, False, "退出码 2"),
+    ("", 0, False, "请查看日志"),
+])
+def test_failure_message_names_the_cause(tail, returncode, timed_out, want):
+    from tools.tts_worker.engine_tasks import explain_failure
+    message = explain_failure("GPU 分离", _failed(tail, returncode, timed_out))
+    assert want in message
+    assert message.startswith("GPU 分离失败")
+
+
+def test_timeout_message_is_not_a_generic_log_hint():
+    from tools.tts_worker.engine_tasks import explain_failure
+    message = explain_failure("训练模型", _failed("", 1, timed_out=True))
+    assert "超过允许的最长时间" in message
+    assert "日志" not in message
+
+
+def test_start_failure_points_at_the_configured_path():
+    from tools.tts_worker.engine_tasks import explain_failure
+    message = explain_failure("声音转换", _failed("", 127))
+    assert "worker.env" in message
+
+
+def _failed(tail="", returncode=1, timed_out=False):
+    from tools.tts_worker.process import ProcessResult
+    return ProcessResult(argv=["x"], returncode=returncode, timed_out=timed_out, tail=tail)
+
+
+@pytest.mark.parametrize("tail,returncode,timed_out,want", [
+    # 显存不足必须排在"CUDAExecutionProvider"之前：真实 OOM 日志里两者常常一起出现
+    ("torch.OutOfMemoryError: CUDA out of memory. Tried to allocate 2.00 GiB\n"
+     "Failed to create CUDAExecutionProvider", 1, False, "显存不足"),
+    ("Failed to allocate memory for requested buffer of size 67108864", 1, False,
+     "显存不足以分配推理缓冲区"),
+    ("... Failed to create CUDAExecutionProvider ...", 1, False, "GPU 初始化失败"),
+    ("CUDAExecutionProvider is not in available providers", 1, False, "GPU 初始化失败"),
+    ("OSError: [Errno 28] No space left on device", 1, False, "磁盘空间不足"),
+    ("CPU fallback", 1, False, "拒绝退回 CPU"),
+    ("FileNotFoundError: [Errno 2] No such file or directory: 'model.pth'", 1, False,
+     "模型或输入文件缺失"),
+    ("Error: Training worker process failed", 1, False, "训练进程异常退出"),
+    ("Traceback (most recent call last):\n  File ...", 1, False, "作业日志末尾有完整堆栈"),
+    ("", 2, False, "退出码 2"),
+    ("", 0, False, "请查看日志"),
+])
+def test_failure_message_names_the_cause(tail, returncode, timed_out, want):
+    from tools.tts_worker.engine_tasks import explain_failure
+    message = explain_failure("GPU 分离", _failed(tail, returncode, timed_out))
+    assert want in message
+    assert message.startswith("GPU 分离失败")
+
+
+def test_timeout_message_is_not_a_generic_log_hint():
+    from tools.tts_worker.engine_tasks import explain_failure
+    message = explain_failure("训练模型", _failed("", 1, timed_out=True))
+    assert "超过允许的最长时间" in message
+    assert "日志" not in message
+
+
+def test_start_failure_points_at_the_configured_path():
+    from tools.tts_worker.engine_tasks import explain_failure
+    message = explain_failure("声音转换", _failed("", 127))
+    assert "worker.env" in message
