@@ -85,7 +85,11 @@ def locations() -> dict:
         while depth:
             depth += {"{": 1, "}": -1}.get(text[j], 0)
             j += 1
-        out[m.group(1)] = text[m.end():j - 1]
+        body = text[m.end():j - 1]
+        snippet = "include /etc/nginx/snippets/getmedia-tts-page.conf;"
+        if snippet in body:
+            body = body.replace(snippet, read("nginx/getmedia-tts-page.conf"))
+        out[m.group(1)] = body
     return out
 
 
@@ -96,6 +100,8 @@ def test_snippet_locations_cover_expected_paths():
         # P6 新增：owner 通道 + 内部探测 + 统一 404 + owner 静态页（P5b）
         "^~ /getmedia/owner/api/", "= /_getmedia_owner_check",
         "^~ /getmedia/owner/", "@gm_owner_hidden",
+        "= /_getmedia_tts_check", "= /getmedia/owner/tts", "^~ /getmedia/owner/tts/",
+        "^~ /getmedia/owner/api/v2/tts/",
     }
     # 所有非精确的前缀 location 都用 ^~，避免被同一 server 块里其他项目的正则 location 抢走；
     # 具名 location（@…）是 error_page 目标，不参与 URI 匹配，单独放行。
@@ -107,7 +113,7 @@ def test_every_content_location_has_security_headers_and_log():
     for name, body in locations().items():
         # = /getmedia 只是 308 跳转；@ 具名 location 只在内部跳转时使用；
         # = /_getmedia_owner_check 是 auth_request 的内部子请求，不对外、不记日志。
-        if name == "= /getmedia" or name.startswith("@") or name == "= /_getmedia_owner_check":
+        if name == "= /getmedia" or name.startswith("@") or "internal;" in body:
             continue
         for h in ("Content-Security-Policy", "X-Content-Type-Options", "Referrer-Policy", "X-Robots-Tag"):
             assert re.search(rf'add_header {h} ".+" always;', body), (name, h)

@@ -32,3 +32,7 @@
 它起一个真实 nginx 和一个假上游，在一个模拟的"共用 443 块"里 include 本目录的模板，验证：
 白名单、前缀剥离、`X-Forwarded-For` 覆盖、请求体大小、限流、静态回退、下载限制、
 访问日志不含 Cookie/会话头/查询串，以及不影响同一块里其他项目的路径与限流状态码。
+
+## 语音合成
+
+Windows Worker、GetMedia 管理台接线、私有传输和回退步骤见 [语音合成与 Windows Worker](../docs/tts-worker.md)。

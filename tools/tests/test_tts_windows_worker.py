@@ -1,0 +1,304 @@
+from pathlib import Path
+import os
+import subprocess
+import sys
+import textwrap
+import zipfile
+from dataclasses import replace
+
+import pytest
+
+from tools.tts_worker.config import ConfigError, load_config
+from tools.tts_worker.manifest import default_file_path
+from tools.tts_worker.paths import PathSafetyError, WorkerLock, resolve_transfer_path, sanitize_component
+from tools.tts_worker.progress import ProgressParser
+from tools.tts_worker.safezip import AUDIO_EXTENSIONS, ZipSafetyError, extract_zip
+
+
+def test_unicode_upload_has_safe_unique_disk_name(tmp_path):
+    first = default_file_path("a" * 32, "声源 音频.wav")
+    second = default_file_path("b" * 32, "声源 音频.wav")
+    assert first != second
+    assert resolve_transfer_path(tmp_path, first).name.endswith("声源 音频.wav")
+    assert sanitize_component("CON").upper() != "CON"
+    assert sanitize_component("  练习: 1. ") == "练习_ 1"
+
+
+@pytest.mark.parametrize("path", [
+    "../input/a.wav", "input/../a.wav", "input/COM¹.wav", "input/NUL.txt",
+    "input/disk:a.wav", "C:/input/foo.wav", "input/item. ", "input/a?.wav",
+])
+def test_worker_rejects_unsafe_windows_paths(tmp_path, path):
+    with pytest.raises(PathSafetyError):
+        resolve_transfer_path(tmp_path, path)
+
+
+def test_worker_rejects_directory_symlink(tmp_path):
+    task = tmp_path / "task"
+    task.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (task / "input").symlink_to(outside, target_is_directory=True)
+    with pytest.raises(PathSafetyError):
+        resolve_transfer_path(task, "input/escape.wav")
+
+
+def test_dataset_zip_cannot_write_outside_or_supply_weights(tmp_path):
+    for filename in ("../escape.wav", "weights.pth"):
+        archive = tmp_path / "dataset.zip"
+        with zipfile.ZipFile(archive, "w") as file:
+            file.writestr(filename, b"sample")
+        with pytest.raises(ZipSafetyError):
+            extract_zip(archive, tmp_path / "dataset", allowed_extensions=AUDIO_EXTENSIONS)
+        assert not (tmp_path / "escape.wav").exists()
+
+
+def test_unicode_index_writer_uses_python_path_for_non_ascii_workspace(tmp_path):
+    # Windows Faiss opens narrow paths, so the worker runs Applio's index script under a
+    # wrapper that serialises the index and writes the real (Unicode) path from Python.
+    from tools.tts_worker.engine_tasks import INDEX_ENTRY
+
+    (tmp_path / "faiss.py").write_text(textwrap.dedent("""
+        class VectorIOWriter:
+            def __init__(self):
+                self.data = b""
+        def write_index(index, writer):
+            writer.data = b"IDX:" + index
+        def vector_to_array(data):
+            return memoryview(data)
+    """), encoding="utf-8")
+    workspace = tmp_path / "中文 目录" / "训练"
+    workspace.mkdir(parents=True)
+    target = workspace / "voice.index"
+    source = tmp_path / "extract_entry.py"
+    source.write_text(f"import faiss\nfaiss.write_index(b'voice', {str(target)!r})\n", encoding="utf-8")
+    result = subprocess.run(
+        [sys.executable, "-B", "-c", INDEX_ENTRY, str(source), str(workspace), "Auto"],
+        capture_output=True, text=True, timeout=30,
+        env={**os.environ, "PYTHONPATH": str(tmp_path)},
+    )
+    assert result.returncode == 0, result.stderr
+    assert target.read_bytes() == b"IDX:voice"
+
+
+def test_actual_applio_batch_logs_measure_epoch_progress():
+    parser = ProgressParser(total_epochs=2)
+    assert parser.observe("100%|█████| 8/8") is None
+    assert parser.observe("voice | epoch=1 | step=4 | batch=4/8") == 25
+    assert parser.observe("voice | epoch=1 | step=8 | time=00:01") == 50
+    assert parser.observe("voice | epoch=2 | step=12 | batch=4/8") == 75
+
+
+def test_parallel_worker_lock_is_released(tmp_path):
+    path = Path(tmp_path) / "worker.lock"
+    with WorkerLock(path):
+        with pytest.raises(RuntimeError), WorkerLock(path):
+            pass
+    with WorkerLock(path):
+        pass
+
+
+def _load(root, **env):
+    return load_config({"GETMEDIA_TTS_ROOT": str(root), **env})
+
+
+def test_directory_defaults_keep_existing_layout(tmp_path):
+    config = _load(tmp_path)
+    assert config.tasks_dir == tmp_path / "tasks"
+    assert config.work_dir == tmp_path / "work"
+    assert config.temp_dir == tmp_path / "work" / "temp"
+    assert config.imports_dir == tmp_path / "work" / "imports"
+    assert config.cache_dir == tmp_path / "work" / "cache"
+    assert config.models_dir == tmp_path / "models"
+    assert config.run_dir == tmp_path / "run"
+    assert config.logs_dir == tmp_path / "logs"
+
+
+def test_directory_overrides_are_relative_to_root(tmp_path):
+    config = _load(
+        tmp_path,
+        GETMEDIA_TTS_TASKS_DIR="data/tasks",
+        GETMEDIA_TTS_MODELS_DIR="data/models",
+        GETMEDIA_TTS_RUN_DIR="data/run",
+        GETMEDIA_TTS_WORK_DIR="scratch",
+        GETMEDIA_TTS_TEMP_DIR="scratch/tmp",
+        GETMEDIA_TTS_CACHE_DIR="scratch/hf-cache",
+    )
+    assert config.tasks_dir == tmp_path / "data" / "tasks"
+    assert config.models_dir == tmp_path / "data" / "models"
+    assert config.run_dir == tmp_path / "data" / "run"
+    assert config.work_dir == tmp_path / "scratch"
+    assert config.temp_dir == tmp_path / "scratch" / "tmp"
+    assert config.cache_dir == tmp_path / "scratch" / "hf-cache"
+    # Not configured: still follows the (overridden) work directory.
+    assert config.imports_dir == tmp_path / "scratch" / "imports"
+
+
+def test_directory_override_accepts_absolute_path_below_root(tmp_path):
+    target = tmp_path / "data" / "tasks"
+    config = _load(tmp_path, GETMEDIA_TTS_TASKS_DIR=str(target))
+    assert config.tasks_dir == target
+
+
+@pytest.mark.parametrize("variable", [
+    "GETMEDIA_TTS_TASKS_DIR",
+    "GETMEDIA_TTS_MODELS_DIR",
+    "GETMEDIA_TTS_RUN_DIR",
+    "GETMEDIA_TTS_WORK_DIR",
+    "GETMEDIA_TTS_TEMP_DIR",
+    "GETMEDIA_TTS_CACHE_DIR",
+])
+@pytest.mark.parametrize("value", ["../outside", "data/../../outside"])
+def test_directory_override_cannot_escape_root(tmp_path, variable, value):
+    root = tmp_path / "root"
+    root.mkdir()
+    with pytest.raises(ConfigError):
+        _load(root, **{variable: value})
+    with pytest.raises(ConfigError):
+        _load(root, **{variable: str(tmp_path / "outside")})
+    with pytest.raises(ConfigError):
+        _load(root, **{variable: str(root)})
+    assert not (tmp_path / "outside").exists()
+
+
+def test_directory_override_rejects_links_before_creating_anything(tmp_path):
+    root = tmp_path / "root"
+    root.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (root / "jump").symlink_to(outside, target_is_directory=True)
+    (root / "linked-tasks").symlink_to(outside, target_is_directory=True)
+
+    with pytest.raises(ConfigError):
+        _load(root, GETMEDIA_TTS_TASKS_DIR="jump/tasks")
+    with pytest.raises(ConfigError):
+        _load(root, GETMEDIA_TTS_CACHE_DIR="linked-tasks")
+
+    assert list(outside.iterdir()) == []
+    assert sorted(p.name for p in root.iterdir()) == ["jump", "linked-tasks"]
+
+
+def test_load_config_creates_nothing_and_layout_creates_dirs(tmp_path):
+    root = tmp_path / "root"
+    root.mkdir()
+    config = _load(root, GETMEDIA_TTS_TASKS_DIR="data/tasks")
+    assert not config.tasks_dir.exists()
+    assert not config.work_dir.exists()
+
+    config.ensure_layout()
+    for path in (config.tasks_dir, config.work_dir, config.temp_dir, config.imports_dir,
+                 config.cache_dir, config.models_dir, config.run_dir, config.logs_dir):
+        assert path.is_dir()
+
+
+def test_ensure_layout_validates_all_directories_before_mkdir(tmp_path):
+    root = tmp_path / "root"
+    root.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (root / "jump").symlink_to(outside, target_is_directory=True)
+    config = replace(_load(root), dir_overrides={"tasks": root / "jump" / "tasks"})
+
+    with pytest.raises(PathSafetyError):
+        config.ensure_layout()
+    assert not config.work_dir.exists()
+    assert not config.models_dir.exists()
+    assert list(outside.iterdir()) == []
+
+
+def test_blank_directory_override_keeps_default(tmp_path):
+    config = _load(tmp_path, GETMEDIA_TTS_TASKS_DIR="   ")
+    assert config.tasks_dir == tmp_path / "tasks"
+
+
+@pytest.mark.parametrize(("variable", "value"), [
+    # tasks and models must not equal, contain, or sit inside each other
+    ("GETMEDIA_TTS_TASKS_DIR", "models"),
+    ("GETMEDIA_TTS_TASKS_DIR", "models/voice"),
+    ("GETMEDIA_TTS_MODELS_DIR", "tasks"),
+    ("GETMEDIA_TTS_MODELS_DIR", "tasks/voice"),
+    # ...nor share a directory with any other writable location
+    ("GETMEDIA_TTS_TASKS_DIR", "work/tasks"),
+    ("GETMEDIA_TTS_TASKS_DIR", "run/tasks"),
+    ("GETMEDIA_TTS_TASKS_DIR", "work/temp/hold"),
+    ("GETMEDIA_TTS_TASKS_DIR", "work/cache/hold"),
+    ("GETMEDIA_TTS_TASKS_DIR", "logs/hold"),
+    ("GETMEDIA_TTS_MODELS_DIR", "work/models"),
+    ("GETMEDIA_TTS_MODELS_DIR", "run/models"),
+    ("GETMEDIA_TTS_MODELS_DIR", "work/temp/hold"),
+    ("GETMEDIA_TTS_MODELS_DIR", "work/cache/hold"),
+    ("GETMEDIA_TTS_MODELS_DIR", "work/imports/hold"),
+    # models must not contain the run/work/temp/cache locations either
+    ("GETMEDIA_TTS_RUN_DIR", "models/run"),
+    ("GETMEDIA_TTS_WORK_DIR", "models/work"),
+    ("GETMEDIA_TTS_TEMP_DIR", "models/temp"),
+    ("GETMEDIA_TTS_CACHE_DIR", "models/cache"),
+])
+def test_tasks_and_models_cannot_overlap_writable_directories(tmp_path, variable, value):
+    root = tmp_path / "root"
+    root.mkdir()
+    with pytest.raises(ConfigError):
+        _load(root, **{variable: value})
+    assert list(root.iterdir()) == []
+
+
+def test_tasks_and_models_cannot_nest_when_both_are_configured(tmp_path):
+    root = tmp_path / "root"
+    root.mkdir()
+    with pytest.raises(ConfigError):
+        _load(root, GETMEDIA_TTS_TASKS_DIR="data", GETMEDIA_TTS_MODELS_DIR="data/models")
+    with pytest.raises(ConfigError):
+        _load(root, GETMEDIA_TTS_TASKS_DIR="data/models", GETMEDIA_TTS_MODELS_DIR="data")
+
+
+def test_tasks_and_models_cannot_contain_other_writable_directories(tmp_path):
+    root = tmp_path / "root"
+    root.mkdir()
+    with pytest.raises(ConfigError):
+        _load(root, GETMEDIA_TTS_TASKS_DIR="data", GETMEDIA_TTS_TEMP_DIR="data/tmp")
+    with pytest.raises(ConfigError):
+        _load(root, GETMEDIA_TTS_MODELS_DIR="data", GETMEDIA_TTS_RUN_DIR="data/run")
+    assert list(root.iterdir()) == []
+
+
+def test_work_local_temp_and_cache_stay_legal(tmp_path):
+    root = tmp_path / "root"
+    root.mkdir()
+    config = _load(
+        root,
+        GETMEDIA_TTS_WORK_DIR="scratch",
+        GETMEDIA_TTS_TEMP_DIR="scratch/temp",
+        GETMEDIA_TTS_CACHE_DIR="scratch/cache",
+        GETMEDIA_TTS_TASKS_DIR="data/tasks",
+        GETMEDIA_TTS_MODELS_DIR="data/models",
+    )
+    config.ensure_layout()
+    assert config.tasks_dir.is_dir()
+    assert config.models_dir.is_dir()
+    assert config.temp_dir.is_dir()
+    assert config.cache_dir.is_dir()
+
+
+def test_directory_target_that_is_a_file_fails_before_creation(tmp_path):
+    root = tmp_path / "root"
+    root.mkdir()
+    (root / "tasks").write_text("not a directory", encoding="utf-8")
+    with pytest.raises(ConfigError):
+        _load(root)
+    assert not (root / "work").exists()
+
+    (root / "data").mkdir()
+    (root / "data" / "tasks").write_text("not a directory", encoding="utf-8")
+    with pytest.raises(ConfigError):
+        _load(root, GETMEDIA_TTS_TASKS_DIR="data/tasks")
+    assert not (root / "work").exists()
+
+
+def test_ensure_layout_rechecks_overlap_before_mkdir(tmp_path):
+    root = tmp_path / "root"
+    root.mkdir()
+    config = replace(_load(root), dir_overrides={"tasks": root / "models"})
+    with pytest.raises(ConfigError):
+        config.ensure_layout()
+    assert not config.work_dir.exists()
+    assert not config.models_dir.exists()

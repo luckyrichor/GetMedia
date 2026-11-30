@@ -80,6 +80,19 @@ python3 tools/scan_forbidden.py heavy android/app/src/main android/app/src/free 
 | 账号等级 | `free` / `full`（可有时效，默认 6 个月）/ `admin`（唯一 `luckyrichor`，永久） |
 | 测试基线 | Android **full 751 / free 467**（全 0 failed）、网页 vitest **268**、pytest **560 passed / 52 skipped** |
 
+### 语音合成（TTS）阶段记录（2026-11-29）
+
+管理台「语音合成」页 + 服务端任务索引/队列/暂存 + Windows Worker 已接通并完成端到端验收，**尚未发布生产**。
+运行、配置与回退步骤见 [docs/tts-worker.md](docs/tts-worker.md)。
+
+- **E2E**：`.agent-tasks/tts-live-smoke/run-6-follow-through.log` 记 `E2E PASS`——训练产出 `model.pth` / `model.index`，
+  下载双端 SHA-256 一致，ACK 后暂存清空，登记后模型已出现在转换模型列表。Codex 另行核对 Windows 原件 SHA 匹配；
+  Windows 侧 `E:\TTS\PROGRESS.md` 已回查写好。
+- **功能面**：任务名搜索、队列、训练默认 40 kHz、Worker 子目录可配（`GETMEDIA_TTS_*_DIR`）以及越界/互相嵌套等边界测试均已核对。
+- **网页**：独立 Chromium 验收了管理员上传、重新打开任务、搜索，以及 full 用户无权访问；`build:owner` 与 **282** 项测试通过。
+- **Python**：补齐本机 Android SDK 环境变量后，`server/tests` 和 `tools/tests` 全量 **719 项通过**，包含 Unicode FAISS 回归。
+- **来源**：`b1f70bb` + 未提交改动。CodeBuddy 实施，Codex 独立核验。生产 `20261129-4` 健康，TTS 等用户明确同意后发布。
+
 ### 0.1.48 这一版做了什么
 
 1. **删本机导入的条目，云端那份也一起删**——`LibraryLocalEdits.canQueueCloudDelete` 原来最后一句是
@@ -169,6 +182,9 @@ python3 tools/scan_forbidden.py heavy android/app/src/main android/app/src/free 
   流水账写 `docs/STATUS.local.md`（本机，不入库）。CLAUDE.md 只有一行 `@AGENTS.md`，不重复维护正文。
 
 ## 更新日志
+
+- 2026-11-29：补「语音合成（TTS）阶段记录」——E2E 训练→下载校验→ACK→登记已通过，网页/后端/边界测试与独立 Chromium 验收
+  均核对，生产发布待用户同意。运行与回退见 [docs/tts-worker.md](docs/tts-worker.md)。
 
 - 2026-11-28：**0.1.48 / vc 49 已发布**（tag `v0.1.48`，GitHub Release 只挂免费版，两台手机已装）。
   本版修掉「手机上删本机导入的条目、云端那份没删」（`localIdentity` 补上 `local` 行的队列身份）、

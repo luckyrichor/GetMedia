@@ -17,12 +17,14 @@ import { SectionIcon } from './icons';
 export interface Section {
   path: string;
   label: string;
-  /** 交付阶段：5c 反馈与媒体库 / 5d 提取、批量、定时、Agent / 5e 授权与维护 / 5f AI / 5g 等级与后台 */
-  phase: '5c' | '5d' | '5e' | '5f' | '5g';
+  /** 交付阶段：5c 反馈与媒体库 / 5d 提取、批量、定时、Agent / 5e 授权与维护 / 5f AI / 5g 等级与后台 / 5h 语音合成 */
+  phase: '5c' | '5d' | '5e' | '5f' | '5g' | '5h';
   /** 这一栏已经有真实页面（否则渲染占位页） */
   done?: boolean;
   /** 仅管理员可见（`full` 账号看不到这一栏，也不能直接进） */
   adminOnly?: boolean;
+  /** 再收紧到唯一账号：只有该 login_name 能看导航、概览卡与直接访问（服务端仍独立校验）。 */
+  adminLogin?: string;
   blurb: string;
   /** 已有的后端接口；标 `待建` 的是这一阶段要新增的 */
   endpoints: { method: string; path: string; note: string }[];
@@ -164,7 +166,33 @@ export const SECTIONS: Section[] = [
       { method: 'POST', path: '/v2/recreations/gc', note: '清理到期项目文件（保留记录）' },
     ],
     missing: '不能删除项目、不能下载产物（只给播放与"标记已保存"）；进度是 worker 自己写的百分比，没有分阶段说明；服务端默认关闭（`GETMEDIA_AI_ENABLED=false`），关闭时整页只读。',
-  },  {
+  },
+  {
+    path: '/tts',
+    label: '语音合成',
+    phase: '5h',
+    done: true,
+    adminOnly: true,
+    adminLogin: 'luckyrichor',
+    blurb: '把素材交给 Windows 上的 TTS worker：分离音轨、转换音色、训练模型，下载产物并校验。',
+    endpoints: [
+      { method: 'GET', path: '/v2/tts/access', note: '页面级探针，固定 204（未开通也算存在）' },
+      { method: 'GET', path: '/v2/tts/state', note: 'worker 状态、能力、任务与暂存占用；未配置时 503' },
+      { method: 'POST', path: '/v2/tts/tasks', note: '新建任务（name）' },
+      { method: 'PUT', path: '/v2/tts/tasks/{id}/files', note: '原始字节上传，文件名走查询串' },
+      { method: 'POST', path: '/v2/tts/tasks/{id}/jobs', note: 'separate / convert / train 入队' },
+      { method: 'GET', path: '/v2/tts/jobs/{id}', note: '单个任务详情（含完整日志尾）' },
+      { method: 'POST', path: '/v2/tts/jobs/{id}/cancel', note: '请求取消执行中的任务' },
+      { method: 'POST', path: '/v2/tts/jobs/{id}/register', note: '训练成功后注册为可用模型' },
+      { method: 'POST', path: '/v2/tts/files/{id}/restore', note: '从 Windows 重新取回已持久化的文件' },
+      { method: 'GET', path: '/v2/tts/files/{id}/download', note: '原始字节下载' },
+      { method: 'POST', path: '/v2/tts/files/{id}/ack', note: '确认落盘后删除服务器暂存' },
+      { method: 'DELETE', path: '/v2/tts/tasks/{id}', note: '确认后排队删除 Windows 任务' },
+      { method: 'DELETE', path: '/v2/tts/files/{id}', note: '确认后排队删除 Windows 文件' },
+    ],
+    missing: '下载在浏览器端校验 sha256；能流式写盘时直接写入（Chrome/Edge），否则退回 blob 下载并要求你确认已保存后才 ack。页面不接触 Windows 路径；删除只是排队，真正删除在 worker 侧执行。',
+  },
+  {
     path: '/feedback',
     label: '反馈邮件箱',
     phase: '5c',
@@ -200,10 +228,13 @@ export function sectionFor(path: string): Section | null {
   return SECTIONS.find((s) => s.path === path) ?? null;
 }
 
-/** 当前账号能看到的栏目：`adminOnly` 的只给管理员，其余所有能进管理台的等级都能看。 */
-export function visibleSections(tier: string | null | undefined): Section[] {
+/** 当前账号能看到的栏目：`adminOnly` 的只给管理员；带 `adminLogin` 的再要求登录名完全一致。
+ *  两个条件是「且」——避免以后把需要特定账号的页面误开给所有管理员。 */
+export function visibleSections(tier: string | null | undefined, loginName?: string | null): Section[] {
   const admin = isAdmin(tier);
-  return SECTIONS.filter((s) => !s.adminOnly || admin);
+  return SECTIONS.filter(
+    (s) => (!s.adminOnly || admin) && (!s.adminLogin || s.adminLogin === loginName),
+  );
 }
 
 const GB = 1024 ** 3;
@@ -219,7 +250,7 @@ const ttlParts = (s: number) =>
 /** 概览：五张只读的配置卡（值全部来自 `/v2/config/owner`，服务端定，页面上改不了）
  *  + 一排「栏目」入口卡。卡片不做 hover 抬升与手型光标——它们点了没反应，
  *  长得像按钮就会骗人。 */
-export function Overview({ cfg, tier }: { cfg: OwnerConfig; tier: string }) {
+export function Overview({ cfg, tier, loginName }: { cfg: OwnerConfig; tier: string; loginName: string }) {
   const ttl = ttlParts(cfg.cache_ttl_seconds);
   const cache = gbParts(cfg.cache_quota_bytes);
   const archive = gbParts(cfg.archive_quota_bytes);
@@ -260,7 +291,7 @@ export function Overview({ cfg, tier }: { cfg: OwnerConfig; tier: string }) {
       <section class="ov-section" aria-labelledby="ov-sections">
         <h2 id="ov-sections">栏目</h2>
         <ul class="sec-grid">
-          {visibleSections(tier).map((s) => (
+          {visibleSections(tier, loginName).map((s) => (
             <li>
               {/* 整张卡是一个 <a>：中键 / Ctrl+点击能在新标签页打开（Link 只接管普通左键）。
                   说明文字最多两行，全文放 tooltip。 */}

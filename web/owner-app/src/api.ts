@@ -8,6 +8,7 @@
  */
 import { createApi } from '@shared/api';
 import type { Me } from '@shared/api';
+import { ApiError, NetworkError } from '@shared/errors';
 
 export interface OwnerConfig {
   cache_ttl_seconds: number;
@@ -559,6 +560,132 @@ export interface Recreation {
   runs?: RecreationRun[];
 }
 
+// ---------------- 语音合成（TTS，仅 admin 且 login_name=luckyrichor） ----------------
+export type TtsFileKind = 'input' | 'output';
+export type TtsTaskState =
+  | 'created' | 'preparing' | 'running' | 'succeeded' | 'failed' | 'cancelled' | 'interrupted';
+
+export interface TtsFile {
+  id: string;
+  name: string;
+  /** 服务端内部相对路径，对浏览器不透明；页面不解析、不拼接。 */
+  path: string;
+  size: number;
+  sha256: string;
+  ready: boolean;
+  kind: TtsFileKind;
+  job_id: string | null;
+  staged: boolean;
+  transfer_error?: string | null;
+}
+
+export type TtsJobKind = 'separate' | 'convert' | 'train';
+export type TtsJobState =
+  | 'queued' | 'preparing' | 'running' | 'uploading_result'
+  | 'succeeded' | 'failed' | 'cancelled' | 'interrupted';
+
+export interface TtsJob {
+  id: string;
+  task_id: string;
+  kind: TtsJobKind;
+  status: TtsJobState;
+  progress: number | null;
+  phase: string;
+  created_at: number;
+  started_at: number | null;
+  ended_at: number | null;
+  error: string | null;
+  params: Record<string, unknown>;
+  input_ids: string[];
+  /** 只有 `GET /jobs/{id}` 会带完整日志；列表里的 state 不带。 */
+  log?: string;
+  cancel_requested: boolean;
+  registered_at?: number | null;
+}
+
+export interface TtsTask {
+  id: string;
+  name: string;
+  created_at: number;
+  files: TtsFile[];
+  jobs: TtsJob[];
+  status: TtsTaskState | string;
+}
+
+export interface TtsSeparation {
+  id: string;
+  label: string;
+  stems: string[];
+}
+
+export interface TtsVoice {
+  id: string;
+  label: string;
+  index: boolean;
+}
+
+export interface TtsPretrained {
+  id: string;
+  label: string;
+  sample_rate: number;
+}
+
+export interface TtsCapabilities {
+  separation: TtsSeparation[];
+  voice: TtsVoice[];
+  pretrained: TtsPretrained[];
+  f0_methods: string[];
+  formats: string[];
+}
+
+export interface TtsWorker {
+  online: boolean;
+  active_job: string | null;
+  gpu: Record<string, unknown> | null;
+  capabilities: TtsCapabilities;
+}
+
+export interface TtsState {
+  worker: TtsWorker;
+  tasks: TtsTask[];
+  staging: { used: number; limit: number };
+}
+
+export interface TtsJobBody {
+  kind: TtsJobKind;
+  input_ids: string[];
+  params: Record<string, unknown>;
+}
+
+/** 大上传/下载不走 `createApi`（它只处理 JSON 与 FormData），这里保留裸 fetch：
+ *  Cookie 仍然由浏览器自动携带，写操作照旧带 CSRF 头。 */
+async function rawRequest(path: string, init: RequestInit = {}): Promise<Response> {
+  let res: Response;
+  try {
+    res = await fetch(`${BASE}/api${path}`, {
+      credentials: 'same-origin',
+      cache: 'no-store',
+      referrerPolicy: 'no-referrer',
+      ...init,
+    });
+  } catch {
+    throw new NetworkError();
+  }
+  if (res.ok) return res;
+  let data: unknown = null;
+  try {
+    data = await res.json();
+  } catch {
+    data = null;
+  }
+  const body = (data && typeof data === 'object' ? data : {}) as { detail?: unknown; code?: unknown };
+  throw new ApiError(
+    res.status,
+    typeof body.code === 'string' ? body.code : `http_${res.status}`,
+    typeof body.detail === 'string' && body.detail ? body.detail : '请求失败',
+  );
+}
+
 export const ownerApi = {
   /** 认证探针：匿名与非 owner 在边缘都被回成 404，只有 owner 能拿到 200。 */
   config: () => api.request<OwnerConfig>('GET', '/v2/config/owner'),
@@ -802,6 +929,45 @@ export const ownerApi = {
     return api.request<{ projects: number; freed_bytes: number; days: number; dry_run: boolean }>(
       'POST', `/v2/recreations/gc?${q}`);
   },
+
+  // ---------- 语音合成（TTS，仅 admin 且 login_name=luckyrichor） ----------
+  // `/access` 固定 204（即使功能未开启），供边缘做页面级 auth_request；
+  // 其余接口未配置时统一 503，页面据此显示「未开通」而不是当成故障。
+  ttsAccess: () => api.request<void>('GET', '/v2/tts/access'),
+  ttsState: () => api.request<TtsState>('GET', '/v2/tts/state'),
+  ttsCreateTask: (name: string) =>
+    api.request<TtsTask>('POST', '/v2/tts/tasks', { name }),
+  ttsCreateJob: (taskId: string, body: TtsJobBody) =>
+    api.request<TtsJob>('POST', `/v2/tts/tasks/${encodeURIComponent(taskId)}/jobs`, body),
+  ttsJob: (jobId: string) =>
+    api.request<TtsJob>('GET', `/v2/tts/jobs/${encodeURIComponent(jobId)}`),
+  ttsCancelJob: (jobId: string) =>
+    api.request<{ ok: boolean }>('POST', `/v2/tts/jobs/${encodeURIComponent(jobId)}/cancel`),
+  ttsRegister: (jobId: string, name: string) =>
+    api.request<{ ok: boolean }>('POST', `/v2/tts/jobs/${encodeURIComponent(jobId)}/register`, { name }),
+  ttsRestore: (fileId: string) =>
+    api.request<{ ok: boolean }>('POST', `/v2/tts/files/${encodeURIComponent(fileId)}/restore`),
+  ttsAck: (fileId: string, size: number, sha256: string) =>
+    api.request<{ ok: boolean }>('POST', `/v2/tts/files/${encodeURIComponent(fileId)}/ack`, { size, sha256 }),
+  ttsDeleteTask: (taskId: string) =>
+    api.request<{ ok: boolean }>('DELETE', `/v2/tts/tasks/${encodeURIComponent(taskId)}?confirm=true`),
+  ttsDeleteFile: (fileId: string) =>
+    api.request<{ ok: boolean }>('DELETE', `/v2/tts/files/${encodeURIComponent(fileId)}?confirm=true`),
+  /** 原始字节上传：`name` 走查询串，body 就是文件本身（不是 multipart）。 */
+  ttsUploadFile: async (taskId: string, file: File): Promise<TtsFile> => {
+    const res = await rawRequest(
+      `/v2/tts/tasks/${encodeURIComponent(taskId)}/files?name=${encodeURIComponent(file.name)}`,
+      {
+        method: 'PUT',
+        body: file,
+        headers: { 'X-GetMedia-CSRF': '1', 'Content-Type': 'application/octet-stream' },
+      },
+    );
+    return (await res.json()) as TtsFile;
+  },
+  /** 原始字节下载：调用方负责校验 sha256、落盘与 ack。 */
+  ttsDownload: (fileId: string) =>
+    rawRequest(`/v2/tts/files/${encodeURIComponent(fileId)}/download`),
 };
 
 /** AI 产物与源视频：直接交给 `<video>` 播，不经过 fetch。 */

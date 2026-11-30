@@ -95,6 +95,7 @@ class Settings:
     creator_cookie_dir: Path
     media_dir: Path
     cache_dir: Path
+    tts_dir: Path
     bind: str = "127.0.0.1:8700"
     cookie_path: str = "/getmedia/"
     # 平台凭据（Cookie）加密：AES-256-GCM，密钥只从 GETMEDIA_CRED_KEY 读。
@@ -167,6 +168,19 @@ class Settings:
     # AI 素材与产物的保留天数：到期只删文件、保留记录（status=expired），见 recreations.gc。
     # 14 天：一次 200 MiB 素材 + 产物在 3 GiB 里大约能放 7 个项目，按两周缓存的节奏够用。
     ai_retention_days: int = 14
+    # Windows TTS：默认关闭。关闭时浏览器接口一律 503，工作机接口不启动。
+    # 暂存目录只存输入/输出的服务端副本，真实路径由 uuid 拼出，不接触浏览器提供的名字。
+    tts_enabled: bool = False
+    tts_staging_limit_bytes: int = 1024**3   # 服务端暂存总上限
+    tts_max_file_bytes: int = 100 * 1024**2         # 单文件上限
+    tts_lease_seconds: int = 90                   # 工作机动作租约；到期未续 = 中断
+    tts_online_seconds: int = 60                  # 心跳多久内算在线
+    tts_retention_seconds: int = 86400            # 回传暂存副本保留秒数
+    tts_log_tail_chars: int = 16000               # 事件日志只保留最近一段（全量在工作机磁盘）
+    # 唯一允许使用 TTS 的账号（等级仍必须是 admin），以及工作机共享令牌/允许的来源地址。
+    # 令牌只从环境读取，repr 不含值。
+    tts_worker_token: str = field(default="", repr=False)
+    tts_worker_hosts: tuple = ()
     # 运维
     deletion_cooldown_days: int = 7
     retention_days: int = 30          # 审计 / 限流 / 活跃明细
@@ -252,6 +266,7 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
         creator_cookie_dir=Path(env.get("GETMEDIA_CREATOR_COOKIE_DIR", str(data_dir / "creator-cookies"))),
         media_dir=Path(env.get("GETMEDIA_MEDIA_DIR", str(data_dir / "media"))),
         cache_dir=Path(env.get("GETMEDIA_CACHE_DIR", str(data_dir / "cache"))),
+        tts_dir=Path(env.get("GETMEDIA_TTS_DIR", str(data_dir / "tts"))),
         bind=env.get("GETMEDIA_BIND", "127.0.0.1:8700"),
         # 管理台页面在 /getmedia/owner/，Cookie 必须对整个 /getmedia/ 生效；
         # 以前靠 nginx proxy_cookie_path 改写，现在默认值就带上，部署方式换了也不受影响。
@@ -275,6 +290,15 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
         douyin_browser=_bool_env(env, "GETMEDIA_DOUYIN_BROWSER", False),
         ai_enabled=_bool_env(env, "GETMEDIA_AI_ENABLED", False),
         ai_retention_days=_int_env(env, "GETMEDIA_AI_RETENTION_DAYS", 14, 1, 365),
+        tts_enabled=_bool_env(env, "GETMEDIA_TTS_ENABLED", False),
+        tts_staging_limit_bytes=_int_env(env, "GETMEDIA_TTS_STAGING_MB", 1024, 1, 1048576) * 1024**2,
+        tts_max_file_bytes=_int_env(env, "GETMEDIA_TTS_MAX_FILE_MB", 100, 1, 102400) * 1024**2,
+        tts_lease_seconds=_int_env(env, "GETMEDIA_TTS_LEASE_SECONDS", 90, 10, 3600),
+        tts_online_seconds=_int_env(env, "GETMEDIA_TTS_ONLINE_SECONDS", 60, 10, 600),
+        tts_retention_seconds=_int_env(env, "GETMEDIA_TTS_RETENTION_SECONDS", 86400, 60, 31_536_000),
+        tts_log_tail_chars=_int_env(env, "GETMEDIA_TTS_LOG_CHARS", 16000, 1000, 200000),
+        tts_worker_token=env.get("GETMEDIA_TTS_WORKER_TOKEN", ""),
+        tts_worker_hosts=tuple(h.strip() for h in env.get("GETMEDIA_TTS_WORKER_HOSTS", "").split(",") if h.strip()),
         douyin_browser_headless=_bool_env(env, "GETMEDIA_DOUYIN_BROWSER_HEADLESS", True),
         douyin_browser_channel=env.get("GETMEDIA_DOUYIN_BROWSER_CHANNEL", ""),
         mail=load_mail(env),
@@ -298,6 +322,7 @@ def testing_settings(root: Path, legal_dir: Path | None = None) -> Settings:
         creator_cookie_dir=root / "creator-cookies",
         media_dir=root / "media",
         cache_dir=root / "cache",
+        tts_dir=root / "tts",
         credential_key=b"0123456789abcdef0123456789abcdef",
         argon_memory_kib=64,
         argon_iterations=1,

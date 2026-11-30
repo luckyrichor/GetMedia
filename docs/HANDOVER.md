@@ -183,6 +183,20 @@ sqlite3 "file:路径.db?mode=ro&immutable=1" "…"
 > 2026-11-27 之前的四项待办（上传入口、Cookie 路径、B 站短链 `b23.tv`/`?p=N`、运维页「只记清单」→「元数据」）
 > 都已在 0.1.38 这一批做完，不要再按旧的 `docs/STATUS.local.md` 里"下个版本待办"照着做一遍。
 
+### 6.1 语音合成（TTS）阶段记录（2026-11-29）
+
+管理台「语音合成」页、服务端任务索引/队列/暂存、Windows Worker 已接通并完成端到端验收，**未发布生产**。
+运行、配置、目录覆盖与回退步骤见 [docs/tts-worker.md](tts-worker.md)。
+
+| 项 | 结论 |
+|---|---|
+| 端到端 | `.agent-tasks/tts-live-smoke/run-6-follow-through.log` 记 **`E2E PASS`**：训练产出 `model.pth` / `model.index`（`sha256` 见日志），下载双端一致，ACK 后清暂存，登记后模型出现在转换模型列表。Codex 另行核对 Windows 原件 SHA 匹配；`E:\TTS\PROGRESS.md` 已回查写好 |
+| 功能与边界 | 任务名搜索、队列、训练默认 40 kHz、Worker 子目录可配（`GETMEDIA_TTS_*_DIR`）、越界/跨盘/互相嵌套的拒绝路径，测试都已核对 |
+| 网页验收 | 独立 Chromium 跑过管理员上传、重新打开任务、搜索，以及 full 用户无权访问；`build:owner` 通过，**282** 项测试全绿 |
+| Python | 补齐本机 Android SDK 环境变量后，`server/tests` 和 `tools/tests` 全量 **719 项通过**，包含 Unicode FAISS 回归 |
+| 部署状态 | 生产 `20261129-4` 健康；TTS **等用户明确同意后再发**，回退路径见 tts-worker.md §恢复与移除 |
+| 来源 | `b1f70bb` + 未提交改动。CodeBuddy 实施，Codex 独立核验 |
+
 ---
 
 ## 7. 踩过的坑（省时间用）
