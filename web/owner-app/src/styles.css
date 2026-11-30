@@ -1789,3 +1789,74 @@ td.zero .bytes-u { color: inherit; }
 @media (max-width: 900px) {
   .ex-filters .filter-line > .seg { flex-wrap: wrap; height: auto; width: 100%; }
 }
+
+/* ---- 语音合成（TTS）：刷新反馈、任务列表、素材与执行记录 ----
+   这页内容窄、按钮多。桌面端把「文件名 / 轻量元信息 / 操作」压在一行；
+   窄屏只把操作区折到下一行，任何一段都不横向溢出。 */
+.tts-refresh { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.tts-refresh .btn { white-space: nowrap; }
+.tts-refresh [role="status"]:empty { display: none; }
+
+/* 新建任务：输入框和按钮按输入框底边对齐（两边都保留 .field 的 10px 下边距） */
+.tts-create-row { align-items: flex-end; }
+.tts-create-field { flex: 1 1 18rem; min-width: 0; }
+.tts-create-field > label { font-size: 0.82rem; color: var(--muted); }
+.tts-create-row .btn { margin-bottom: 10px; white-space: nowrap; }
+
+.tts-section-head { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+.tts-section-head h2 { margin: 22px 0 8px; }
+
+.tts-task-head { flex-wrap: wrap; }
+.tts-task-no {
+  flex: none; min-width: 1.4rem; color: var(--muted);
+  font-size: 0.82rem; font-variant-numeric: tabular-nums;
+}
+.tts-task-meta { margin-top: 2px; }
+
+.tts-file-list { margin-top: 4px; }
+.tts-file-row {
+  display: grid; grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 6px 12px; align-items: center; padding: 8px 0;
+  border-bottom: 1px dashed var(--line);
+}
+.tts-file-row:last-child { border-bottom: 0; }
+.tts-file-row > .tag { margin-top: 2px; }
+.tts-file-main {
+  display: grid; grid-template-columns: minmax(0, max-content) max-content;
+  gap: 2px 10px; align-items: center; min-width: 0;
+}
+.tts-file-name { line-height: 1.45; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tts-file-meta {
+  display: flex; flex-wrap: wrap; gap: 2px 10px;
+  color: var(--muted); font-size: 0.78rem; font-variant-numeric: tabular-nums;
+}
+.tts-file-error { grid-column: 1 / -1; margin: 4px 0 0; overflow-wrap: anywhere; }
+.tts-file-actions {
+  display: flex; flex-wrap: wrap; gap: 6px; align-items: center; justify-content: flex-end;
+}
+.tts-file-actions .btn { white-space: nowrap; }
+
+.tts-job-list { margin-top: 4px; }
+.tts-job-row {
+  display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center;
+  padding: 8px 0; border-bottom: 1px dashed var(--line);
+}
+.tts-job-row:last-child { border-bottom: 0; }
+.tts-job-kind { font-weight: 600; white-space: nowrap; }
+.tts-job-meta {
+  display: flex; flex: 1 1 18rem; flex-wrap: wrap; gap: 2px 12px;
+  align-items: center; min-width: 0; color: var(--muted);
+  font-size: 0.8rem; font-variant-numeric: tabular-nums;
+}
+.tts-job-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-left: auto; }
+.tts-job-actions .btn { white-space: nowrap; }
+.tts-job-error { flex-basis: 100%; margin: 0; overflow-wrap: anywhere; }
+
+@media (max-width: 640px) {
+  .tts-file-row { grid-template-columns: auto minmax(0, 1fr); }
+  .tts-file-main { grid-template-columns: minmax(0, 1fr); }
+  /* 窄屏没有横向空间省略：文件名换行显示，避免一整段被截到看不出是哪份 */
+  .tts-file-name { white-space: normal; overflow: visible; text-overflow: clip; overflow-wrap: anywhere; }
+  .tts-file-actions { grid-column: 1 / -1; justify-content: flex-start; }
+  .tts-job-actions { margin-left: 0; }
+}

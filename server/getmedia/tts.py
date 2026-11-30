@@ -18,6 +18,7 @@ import json
 import os
 import re
 import shutil
+import unicodedata
 import uuid
 from pathlib import Path
 from typing import Literal, Optional
@@ -50,6 +51,12 @@ _SHA_RE = re.compile(r"^[0-9a-f]{64}$")
 _BOOT_RE = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
 _TOKEN_RE = r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
 _CTRL = re.compile(r"[\x00-\x1f\x7f]")
+
+# 新建任务名的白名单。只用于 create_task；文件/模型/清单里的旧名字继续走
+# validate_name，避免收紧历史数据。
+_TASK_NAME_MAX = 120
+_TASK_NAME_DOTS = frozenset("·・‧•･⋅")
+_TASK_NAME_DETAIL = "任务名只能包含文字、数字、空格、连字符、下划线和中点"
 
 
 class TtsError(Exception):
@@ -94,6 +101,35 @@ def validate_name(value, field: str = "名字") -> str:
     if not out:
         raise TtsError(422, "invalid_name", f"{field}不能为空")
     return out
+
+
+def validate_task_name(value) -> str:
+    """新建任务名的白名单校验。
+
+    允许各语种文字、数字、组合记号、ASCII 空格、连字符、下划线和常见中点；
+    其余标点、控制符、其他空白一律拒绝。**不裁剪、不替换**输入，避免悄悄把
+    坏名字洗成另一个名字。历史任务只在展示时读取，不经过这里。
+    """
+    if not isinstance(value, str) or not value:
+        raise TtsError(422, "invalid_task_name", "任务名不能为空")
+    if len(value) > _TASK_NAME_MAX:
+        raise TtsError(422, "invalid_task_name", f"任务名不能超过 {_TASK_NAME_MAX} 个字符")
+    if value != value.strip():
+        raise TtsError(422, "invalid_task_name", "任务名首尾不能有空白")
+    has_text = False
+    for ch in value:
+        category = unicodedata.category(ch)
+        if category[0] in ("L", "N"):
+            has_text = True
+        elif category[0] == "M":
+            continue
+        elif ch == " " or ch in "-_" or ch in _TASK_NAME_DOTS:
+            continue
+        else:
+            raise TtsError(422, "invalid_task_name", _TASK_NAME_DETAIL)
+    if not has_text:
+        raise TtsError(422, "invalid_task_name", "任务名不能只有符号或空格")
+    return value
 
 
 def validate_boot(value) -> str:
@@ -353,7 +389,7 @@ class TtsService:
 
     def create_task(self, name: str) -> dict:
         self._ensure_ready()
-        name = validate_name(name, "任务名")
+        name = validate_task_name(name)
         tid, now = new_id(), self.now()
         with self.engine.begin() as c:
             c.execute(text("INSERT INTO tts_tasks(id,name,status,created_at,updated_at)"

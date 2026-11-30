@@ -99,6 +99,14 @@ python3 tools/scan_forbidden.py heavy android/app/src/main android/app/src/free 
 - **回退**：按本机发布记录将 `current` 指回 `20261130-tts-1`，重启本次切换的 GetMedia 单元，再核对 API 与 Worker 心跳。
 - **来源**：`main`（squash 合并 `feature/tts-windows-worker` 净变更）；CodeBuddy 实施，Codex 独立核验。
 
+### TTS 任务名白名单与管理台整理（feature/tts-task-names-and-ui，2026-11-30）
+
+- 代码工作区为 `feature/tts-task-names-and-ui`，基于远端 `main` 的 `2c20686`。页面和校验改动待发布。
+- 新建任务名走前后端同一白名单：各语种文字、数字、组合记号、ASCII 空格、连字符、下划线和常见中点，最多 120 个 Unicode 字符；控制符、代码样式符号、路径符号、其他空白和只有符号的名字返回可读 422。旧任务名、文件名、模型名与库存恢复仍走原规则，不收紧。
+- Windows 新任务目录用纯 ASCII 的 `task-<原任务 ID>`，原有任务仍按 ID 后缀和相对路径查找。已在 Windows 改名 9 个中文目录，代码改动留在开发分支。
+- 管理台 TTS 页整理刷新反馈、常显任务总数、稳定编号、多任务独立展开、素材/执行记录布局与短 ID 隐藏；保留权限、删除确认、下载 SHA-256 校验和任务历史。
+- 验证命令：`pytest -q server/tests/test_tts_*.py server/tests/test_admin_api.py server/tests/test_feedback_admin.py server/tests/test_tiers_config.py tools/tests/test_tts_windows_worker.py`；`npm test`、`npm run typecheck`、`npm run build:owner`（在 `web/` 下）。本轮网页 322 项、Python 专项 199 项通过。
+
 ### 0.1.48 这一版做了什么
 
 1. **删本机导入的条目，云端那份也一起删**——`LibraryLocalEdits.canQueueCloudDelete` 原来最后一句是

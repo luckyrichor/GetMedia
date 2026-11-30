@@ -143,6 +143,18 @@ def test_inventory_skips_traversal_paths(tts_env):
         assert c.execute(text("SELECT COUNT(*) FROM tts_files WHERE task_id=:t"), {"t": tid}).scalar_one() == 0
 
 
+def test_inventory_keeps_legacy_task_names(tts_env):
+    """清单恢复不受新建白名单影响：Windows 上已有的旧显示名原样保留。"""
+    env = tts_env
+    tid = uuid.uuid4().hex
+    name = "旧名字（v1）/ 保留"
+    r = env.wclient.post("/worker/tts/inventory", headers=env.wh, json={"boot_id": "b1", "tasks": [{
+        "id": tid, "name": name, "created_at": env.clock.t, "files": [], "jobs": []}]})
+    assert r.status_code == 200 and r.json()["tasks_added"] == 1
+    state = env.app.state.tts.state()
+    assert state["tasks"][0]["name"] == name
+
+
 def test_concurrent_poll_only_claims_once(tts_env):
     env = tts_env
     task, fid, job, action = _job(env)

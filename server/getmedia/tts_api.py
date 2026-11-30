@@ -22,7 +22,8 @@ _MAX_NAME = 255
 
 class TaskBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    name: str = Field(min_length=1, max_length=_MAX_NAME)
+    # 空白与超长交给 TtsService.validate_task_name，保持与其他业务 422 相同的可读文案。
+    name: str = Field(max_length=_MAX_NAME)
 
 
 class JobBody(BaseModel):

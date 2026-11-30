@@ -200,37 +200,37 @@ describe('语音合成', () => {
     expect(text()).toContain('分离 1 · 音色 1 · 预训练 1 · 格式 2');
   });
 
-  test('搜索状态下新建任务：清空关键字并展开新任务', async () => {
+  test('搜索状态下新建任务：清空关键字、展开新任务且不收起已展开项', async () => {
     let created = false;
+    const old = task({ id: 't1', name: '旧任务', status: 'draft', files: [], jobs: [] });
+    const fresh = task({ id: 't9', name: '新任务', status: 'draft', files: [], jobs: [] });
     server(ttsRoutes({
-      [STATE]: () => ({
-        json: state({
-          tasks: created
-            ? [task({ id: 't9', name: '新任务', status: 'draft', files: [], jobs: [] })]
-            : [task({ id: 't1', name: '旧任务', status: 'draft', files: [], jobs: [] })],
-        }),
-      }),
+      [STATE]: () => ({ json: state({ tasks: created ? [old, fresh] : [old] }) }),
       'POST /v2/tts/tasks': () => {
         created = true;
-        return { json: task({ id: 't9', name: '新任务', status: 'draft', files: [], jobs: [] }) };
+        return { json: fresh };
       },
     }));
     mount('/tts');
     await until(() => text().includes('旧任务'));
+    await click(button('展开'));
+    await until(() => text().includes('素材与产物'));
 
     const search = document.querySelector('input[aria-label="搜索任务名"]') as HTMLInputElement;
     await typeInto(search, '旧');
     expect(visibleTaskNames()).toEqual(['旧任务']);
 
     await typeInto(
-      document.querySelector('input[placeholder="例如：旁白第一版"]') as HTMLInputElement,
+      document.querySelector('#tts-task-name') as HTMLInputElement,
       '新任务',
     );
     await click(button('新建任务'));
     await until(() => text().includes('已新建任务「新任务」'));
     await until(() => visibleTaskNames().includes('新任务'));
-    expect(search.value).toBe('');
-    expect(text()).toContain('素材与产物');
+    const cleared = document.querySelector('input[aria-label="搜索任务名"]') as HTMLInputElement;
+    expect(cleared.value).toBe('');
+    // 旧任务保持展开，新任务也自动展开
+    expect(text().match(/素材与产物/g)?.length).toBe(2);
   });
 
   test('新建任务、上传时核对 sha256、按能力选项入队分离任务', async () => {
@@ -247,7 +247,7 @@ describe('语音合成', () => {
     await until(() => text().includes('旁白第一版'));
 
     // 新建任务
-    const name = document.querySelector('input[type="text"]') as HTMLInputElement;
+    const name = document.querySelector('#tts-task-name') as HTMLInputElement;
     await act(async () => {
       name.value = '旁白';
       name.dispatchEvent(new Event('input', { bubbles: true }));
@@ -381,8 +381,8 @@ describe('语音合成', () => {
     mount('/tts');
     await until(() => text().includes('旁白第一版'));
     await click(button('展开'));
-    await until(() => text().includes('下载并校验'));
-    await click(button('下载并校验'));
+    await until(() => text().includes('下载'));
+    await click(button('下载'));
     await until(() => text().includes('已交给浏览器保存：out.wav'));
 
     expect(calls.some((c) => c.path === '/v2/tts/files/o1/ack')).toBe(false);
@@ -400,8 +400,8 @@ describe('语音合成', () => {
     mount('/tts');
     await until(() => text().includes('旁白第一版'));
     await click(button('展开'));
-    await until(() => text().includes('下载并校验'));
-    await click(button('下载并校验'));
+    await until(() => text().includes('下载'));
+    await click(button('下载'));
     await until(() => text().includes('下载大小或 SHA-256 校验失败'));
     expect(text()).not.toContain('已交给浏览器保存');
     expect(calls.some((c) => c.path === '/v2/tts/files/o1/ack')).toBe(false);
@@ -422,13 +422,137 @@ describe('语音合成', () => {
     mount('/tts');
     await until(() => text().includes('旁白第一版'));
     await click(button('展开'));
-    await until(() => text().includes('下载并校验'));
-    await click(button('下载并校验'));
+    await until(() => text().includes('下载'));
+    await click(button('下载'));
     await until(() => calls.some((c) => c.path === '/v2/tts/files/o1/ack'));
 
     expect(write).toHaveBeenCalled();
     expect(close).toHaveBeenCalled();
     expect(abort).not.toHaveBeenCalled();
     expect(text()).not.toContain('请确认保存成功');
+  });
+
+  test('新建任务名：坏字符直接提示，不发创建请求', async () => {
+    server(ttsRoutes({ [STATE]: { json: state({ tasks: [] }) } }));
+    mount('/tts');
+    await until(() => text().includes('还没有语音任务'));
+    const input = document.querySelector('#tts-task-name') as HTMLInputElement;
+
+    await typeInto(input, '任务/续');
+    await click(button('新建任务'));
+    expect(text()).toContain('任务名只能包含文字、数字、空格、连字符、下划线和中点。');
+    expect(calls.some((c) => c.path === '/v2/tts/tasks')).toBe(false);
+
+    await typeInto(input, '任务 ');
+    await click(button('新建任务'));
+    expect(text()).toContain('任务名首尾不能有空白。');
+
+    await typeInto(input, '-_-');
+    await click(button('新建任务'));
+    expect(text()).toContain('任务名不能只有符号或空格。');
+    expect(calls.some((c) => c.path === '/v2/tts/tasks')).toBe(false);
+  });
+
+  test('刷新按钮：点击立刻显示刷新中，完成有短反馈，失败留在页面上', async () => {
+    let stateCalls = 0;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    server(ttsRoutes({
+      [STATE]: async () => {
+        stateCalls += 1;
+        if (stateCalls === 1) return { json: state() };
+        await gate;
+        return { json: state({ tasks: [task({ status: 'done', jobs: [job({ status: 'succeeded' })] })] }) };
+      },
+    }));
+    mount('/tts');
+    await until(() => text().includes('旁白第一版'));
+
+    await click(button('刷新'));
+    expect(text()).toContain('刷新中…');
+    expect(text()).not.toContain('已刷新');
+    release();
+    await until(() => text().includes('已刷新 ·'));
+    expect(text()).not.toContain('刷新中…');
+
+    // 第二次手动刷新失败：保留任务列表，但给出可见反馈
+    server(ttsRoutes({
+      [STATE]: () => ({ status: 500, json: { detail: '服务器忙', code: 'busy' } }),
+    }));
+    await click(button('刷新'));
+    await until(() => text().includes('刷新失败：服务器忙'));
+    expect(text()).toContain('旁白第一版');
+  });
+
+  test('任务编号稳定：搜索只隐藏，不改变原序号；标题旁常显总数', async () => {
+    const ids = ['a'.repeat(32), 'b'.repeat(32), 'c'.repeat(32)];
+    server(ttsRoutes({
+      [STATE]: { json: state({ tasks: [
+        task({ id: ids[0], name: '甲任务', files: [], jobs: [] }),
+        task({ id: ids[1], name: '乙任务', files: [], jobs: [] }),
+        task({ id: ids[2], name: '丙任务', files: [], jobs: [] }),
+      ] }) },
+    }));
+    mount('/tts');
+    await until(() => text().includes('丙任务'));
+    const numbers = () => Array.from(document.querySelectorAll('.tts-task-no'))
+      .filter((el) => !(el.closest('li.job') as HTMLElement)?.hidden)
+      .map((el) => el.textContent?.trim());
+
+    expect(text()).toContain('共 3 个任务');
+    expect(numbers()).toEqual(['1', '2', '3']);
+    const search = document.querySelector('input[aria-label="搜索任务名"]') as HTMLInputElement;
+    await typeInto(search, '乙');
+    expect(visibleTaskNames()).toEqual(['乙任务']);
+    expect(numbers()).toEqual(['2']);
+    expect(text()).not.toContain(ids[1]!.slice(0, 8));
+  });
+
+  test('可同时展开多个任务，收起一个不影响另一个', async () => {
+    server(ttsRoutes({
+      [STATE]: { json: state({ tasks: [
+        task({ id: 't1', name: '甲任务', files: [], jobs: [] }),
+        task({ id: 't2', name: '乙任务', files: [], jobs: [] }),
+      ] }) },
+    }));
+    mount('/tts');
+    await until(() => text().includes('乙任务'));
+    const panels = () => text().match(/素材与产物/g)?.length ?? 0;
+    expect(panels()).toBe(0);
+
+    await click(button('展开'));
+    await until(() => panels() === 1);
+    await click(button('展开'));
+    await until(() => panels() === 2);
+
+    await click(button('收起'));
+    await until(() => panels() === 1);
+    expect(text()).toContain('乙任务');
+  });
+
+  test('执行记录不显示短作业 ID，去掉重复阶段，已登记与错误可见', async () => {
+    const taskId = '0123456789abcdef0123456789abcdef';
+    const jobId = 'badc0ffee0ddf00d0123456789abcdef';
+    server(ttsRoutes({
+      [STATE]: { json: state({ tasks: [task({
+        id: taskId, name: '记录检查', status: 'running',
+        files: [],
+        jobs: [job({
+          id: jobId, kind: 'train', status: 'succeeded', phase: 'succeeded',
+          registered_at: 1_800_000_500, error: null,
+        })],
+      })] }) },
+    }));
+    mount('/tts');
+    await until(() => text().includes('记录检查'));
+    await click(button('展开'));
+    await until(() => text().includes('执行记录'));
+
+    expect(text()).not.toContain(taskId.slice(0, 8));
+    expect(text()).not.toContain(jobId.slice(0, 8));
+    expect(text()).toContain('已完成');
+    expect(text()).toContain('训练模型');
+    expect(text()).toContain('已登记');
+    expect(text()).not.toContain('succeeded');
   });
 });

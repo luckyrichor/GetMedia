@@ -14,6 +14,7 @@
  */
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { isApiError, messageFor } from '@shared/errors';
+import { taskNameProblem } from '@shared/validate';
 import {
   ownerApi,
   type TtsCapabilities,
@@ -74,6 +75,21 @@ const PAGE_POLL_MS = 3000;
 function showErr(e: unknown): string {
   if (e instanceof Error && e.name === 'Error' && e.message) return e.message;
   return messageFor(e);
+}
+
+/** 手动刷新完成后的短反馈，例如「已刷新 · 14:03:22」。 */
+function clockText(now = new Date()): string {
+  const two = (n: number) => String(n).padStart(2, '0');
+  return `${two(now.getHours())}:${two(now.getMinutes())}:${two(now.getSeconds())}`;
+}
+
+/** 阶段与状态是同一件事时不重复显示；worker 传来的英文状态先翻成中文。 */
+function phaseText(job: TtsJob): string {
+  const raw = (job.phase ?? '').trim();
+  if (!raw) return '';
+  const label = JOB_STATE[raw] ?? raw;
+  const status = JOB_STATE[job.status] ?? job.status;
+  return label === status ? '' : label;
 }
 
 /** 浏览器端 SHA-256。只用 WebCrypto，不引第三方实现。 */
@@ -173,36 +189,51 @@ export function TtsPage() {
   const [err, setErr] = useState('');
   const [note, setNote] = useState('');
   const [name, setName] = useState('');
+  const [nameErr, setNameErr] = useState('');
   const [busy, setBusy] = useState(false);
-  const [openId, setOpenId] = useState<string | null>(null);
+  const [openIds, setOpenIds] = useState<Set<string>>(new Set());
   const [query, setQuery] = useState('');
+  const [refreshing, setRefreshing] = useState(false);
+  const [refreshNote, setRefreshNote] = useState('');
   const alive = useRef(true);
   const timer = useRef<number | null>(null);
+  /** 手动刷新期间跳过后台轮询；序号让晚到的旧响应不能覆盖新响应。 */
+  const manual = useRef(false);
+  const seq = useRef(0);
 
-  async function load(initial = false) {
+  async function load(initial = false, manualLoad = false): Promise<boolean> {
+    const mine = ++seq.current;
     try {
       const next = await ownerApi.ttsState();
-      if (!alive.current) return;
+      if (!alive.current || mine !== seq.current) return false;
       setState(next);
       setPhase('ok');
       if (initial) setErr('');
+      return true;
     } catch (e) {
-      if (!alive.current) return;
+      if (!alive.current || mine !== seq.current) return false;
+      const message = messageFor(e);
       if (isApiError(e) && e.status === 503) {
         setPhase('off');
-        setErr(messageFor(e));
+        setErr(message);
+      } else if (manualLoad) {
+        // 手动刷新失败给出明确反馈，但已显示的页面不被换成整页错误。
+        setErr(`刷新失败：${message}`);
       } else if (initial) {
         setPhase('error');
-        setErr(messageFor(e));
+        setErr(message);
       }
       // 轮询偶发失败不把已显示的页面换成错误页；下一次轮询会自己恢复。
+      return false;
     }
   }
 
   useEffect(() => {
     alive.current = true;
     void load(true);
-    timer.current = window.setInterval(() => void load(false), PAGE_POLL_MS);
+    timer.current = window.setInterval(() => {
+      if (!manual.current) void load(false);
+    }, PAGE_POLL_MS);
     return () => {
       alive.current = false;
       if (timer.current !== null) window.clearInterval(timer.current);
@@ -210,21 +241,40 @@ export function TtsPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  async function createTask() {
-    const n = name.trim();
-    if (!n) {
-      setErr('先给任务起个名字。');
-      return;
+  async function refreshNow() {
+    if (manual.current) return;
+    manual.current = true;
+    setRefreshing(true);
+    setRefreshNote('');
+    setErr('');
+    try {
+      const ok = await load(false, true);
+      if (ok && alive.current) setRefreshNote(`已刷新 · ${clockText()}`);
+    } finally {
+      manual.current = false;
+      setRefreshing(false);
     }
+  }
+
+  async function createTask() {
+    const bad = taskNameProblem(name);
+    setNameErr(bad ?? '');
+    if (bad) return;
     setBusy(true);
     setErr('');
     setNote('');
     try {
-      const t = await ownerApi.ttsCreateTask(n);
+      const t = await ownerApi.ttsCreateTask(name);
       setName('');
+      setNameErr('');
       // 搜索框里可能还留着旧关键字；清掉才能看到刚建好的任务并保持展开。
       setQuery('');
-      setOpenId(t.id);
+      // 只追加新任务，不收起用户已经展开的其他任务。
+      setOpenIds((prev) => {
+        const next = new Set(prev);
+        next.add(t.id);
+        return next;
+      });
       setNote(`已新建任务「${t.name}」。下一步上传素材，或直接用已有文件建任务。`);
       await load();
     } catch (e) {
@@ -234,13 +284,22 @@ export function TtsPage() {
     }
   }
 
+  function toggleTask(id: string) {
+    setOpenIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
+
   if (phase === 'loading') return <Loading what="语音合成" />;
   if (phase === 'error') return <ErrorBox message={err} retry={() => void load(true)} />;
 
   if (phase === 'off') {
     return (
       <>
-        <PageHead title="语音合成" sub="Windows TTS worker · 仅唯一管理员可用" />
+        <PageHead title="语音合成" />
         <div class="alert warn">
           <strong>语音合成当前不可用。</strong> {err || '服务端还没有配置 TTS。'}
           <p class="small muted" style="margin:6px 0 0">
@@ -267,6 +326,7 @@ export function TtsPage() {
   const shown = tasks.filter(matches);
   // 系统状态按全部任务的作业统计，不受上面的任务名搜索影响。
   const allJobs = tasks.flatMap((t) => t.jobs);
+  const activeJob = worker?.active_job ? allJobs.find((j) => j.id === worker.active_job) : undefined;
   const queuedJobs = allJobs.filter((j) => j.status === 'queued').length;
   const runningJobs = allJobs.filter(
     (j) => j.status === 'preparing' || j.status === 'running' || j.status === 'uploading_result',
@@ -276,8 +336,15 @@ export function TtsPage() {
     <>
       <PageHead
         title="语音合成"
-        sub="Windows TTS worker · 仅唯一管理员可用"
-        actions={<button type="button" class="btn btn-ghost small" onClick={() => void load()}>刷新</button>}
+        actions={
+          <div class="tts-refresh">
+            <button type="button" class="btn btn-ghost small" disabled={refreshing}
+                    onClick={() => void refreshNow()}>
+              {refreshing ? '刷新中…' : '刷新'}
+            </button>
+            <span class="small muted" role="status">{refreshNote}</span>
+          </div>
+        }
       />
 
       {note && <div class="alert info small">{note}</div>}
@@ -292,7 +359,7 @@ export function TtsPage() {
         <div class="metric">
           <div class="metric-k">当前执行</div>
           <div class="metric-v">
-            {worker?.active_job ? <code>{worker.active_job.slice(0, 8)}</code> : '空闲'}
+            {worker?.active_job ? (activeJob ? JOB_LABEL[activeJob.kind] : '执行中') : '空闲'}
           </div>
           <div class="small muted">排队作业 {queuedJobs} 个 · 执行中 {runningJobs} 个</div>
           <div class="small muted">{worker?.online ? '心跳正常' : '等 worker 上线后才能执行'}</div>
@@ -325,34 +392,38 @@ export function TtsPage() {
 
       <h2>新建任务</h2>
       <div class="panel-card">
-        <div class="field-row">
-          <label class="field">
-            <span>任务名（只用于显示，不会变成 Windows 路径）</span>
+        <div class="field-row tts-create-row">
+          <div class="field tts-create-field">
+            <label for="tts-task-name">任务名</label>
             <input
+              id="tts-task-name"
               type="text"
-              maxLength={120}
+              aria-invalid={Boolean(nameErr)}
+              aria-describedby={nameErr ? 'tts-task-name-error' : undefined}
               value={name}
-              placeholder="例如：旁白第一版"
-              onInput={(e) => setName((e.target as HTMLInputElement).value)}
+              onInput={(e) => {
+                setName((e.target as HTMLInputElement).value);
+                if (nameErr) setNameErr('');
+              }}
               onKeyDown={(e) => {
-                if (e.key === 'Enter' && !busy) void createTask();
+                if (e.key === 'Enter' && !e.isComposing && !busy) void createTask();
               }}
             />
-          </label>
-          <button type="button" class="btn" disabled={busy || !name.trim()} onClick={() => void createTask()}>
+            {nameErr && <p id="tts-task-name-error" class="field-err" role="alert">{nameErr}</p>}
+          </div>
+          <button type="button" class="btn tts-create-btn" disabled={busy || !name} onClick={() => void createTask()}>
             新建任务
           </button>
         </div>
-        <p class="small muted">
-          任务文件夹由服务端生成（显示名 + 唯一编号），上传的文件用不透明文件编号落盘，页面不提交任何路径。
-        </p>
       </div>
 
-      <h2>任务</h2>
+      <div class="tts-section-head">
+        <h2>任务</h2>
+        <span class="small muted">共 {tasks.length} 个任务</span>
+      </div>
       {tasks.length === 0 ? (
         <Empty>
           <strong>还没有语音任务</strong>
-          <p class="small muted">先在上面新建一个任务，再上传素材并选择分离、转换或训练。</p>
         </Empty>
       ) : (
         <>
@@ -366,24 +437,25 @@ export function TtsPage() {
                 value={query}
                 onInput={(e) => setQuery((e.target as HTMLInputElement).value)}
               />
-              <span class="small muted nowrap">
-                {needle ? `匹配 ${shown.length} / ${tasks.length} 个任务` : `共 ${tasks.length} 个任务`}
-              </span>
+              {needle && (
+                <span class="small muted nowrap">匹配 {shown.length} / {tasks.length} 个任务</span>
+              )}
               {query && (
                 <button type="button" class="text-btn" onClick={() => setQuery('')}>清空搜索</button>
               )}
             </div>
           </div>
           <ul class="jobs">
-            {tasks.map((t) => (
+            {tasks.map((t, index) => (
               <TaskCard
                 key={t.id}
+                index={index}
                 task={t}
                 caps={caps}
                 online={worker?.online ?? false}
-                open={openId === t.id}
+                open={openIds.has(t.id)}
                 hidden={!matches(t)}
-                onToggle={() => setOpenId(openId === t.id ? null : t.id)}
+                onToggle={() => toggleTask(t.id)}
                 onChanged={() => load()}
               />
             ))}
@@ -391,7 +463,6 @@ export function TtsPage() {
           {shown.length === 0 && (
             <Empty>
               <strong>没有匹配的任务</strong>
-              <p class="small muted">没有任务名包含「{query.trim()}」的任务。</p>
             </Empty>
           )}
         </>
@@ -408,7 +479,8 @@ function JobTag({ status }: { status: string }) {
   return <span class={cls}>{JOB_STATE[status] ?? status}</span>;
 }
 
-function TaskCard({ task, caps, online, open, hidden, onToggle, onChanged }: {
+function TaskCard({ index, task, caps, online, open, hidden, onToggle, onChanged }: {
+  index: number;
   task: TtsTask;
   caps: TtsCapabilities;
   online: boolean;
@@ -416,7 +488,7 @@ function TaskCard({ task, caps, online, open, hidden, onToggle, onChanged }: {
   /** 搜索时只隐藏，不卸载：展开状态、未提交的表单和已取到的日志都留在原处。 */
   hidden: boolean;
   onToggle: () => void;
-  onChanged: () => Promise<void>;
+  onChanged: () => Promise<unknown>;
 }) {
   const [busy, setBusy] = useState(false);
   const [uploading, setUploading] = useState(false);
@@ -750,8 +822,9 @@ function TaskCard({ task, caps, online, open, hidden, onToggle, onChanged }: {
   const inputOptions = inputs.map((f) => ({ value: f.id, label: f.name, hint: fmtBytes(f.size) }));
 
   return (
-    <li class={open ? 'job on' : 'job'} hidden={hidden}>
-      <div class="job-head">
+    <li class={open ? 'job tts-task on' : 'job tts-task'} hidden={hidden}>
+      <div class="job-head tts-task-head">
+        <span class="tts-task-no" aria-label={`第 ${index + 1} 个任务`}>{index + 1}</span>
         <button
           type="button"
           class="btn btn-ghost small"
@@ -764,9 +837,8 @@ function TaskCard({ task, caps, online, open, hidden, onToggle, onChanged }: {
         <span class="grow ellipsis" title={task.name}>{task.name}</span>
         <span class="small muted nowrap">{relTime(task.created_at)}</span>
       </div>
-      <div class="small muted">
-        <code>{task.id.slice(0, 8)}</code>
-        {' · '}{task.files.length} 个文件 · {task.jobs.length} 个作业
+      <div class="small muted tts-task-meta">
+        {task.files.length} 个文件 · {task.jobs.length} 个作业
         {' · '}建于 {fmtTime(task.created_at)}
       </div>
 
@@ -795,7 +867,7 @@ function TaskCard({ task, caps, online, open, hidden, onToggle, onChanged }: {
           <h3>素材与产物</h3>
           <div class="field-row">
             <label class="field">
-              <span>上传素材（原始字节，浏览器先算 sha256 再上传）</span>
+              <span>上传素材</span>
               <input
                 ref={fileRef}
                 type="file"
@@ -807,49 +879,48 @@ function TaskCard({ task, caps, online, open, hidden, onToggle, onChanged }: {
             {uploading && <span class="small muted">正在上传并校验…</span>}
           </div>
           {task.files.length === 0 ? (
-            <p class="small muted">还没有文件。上传后等 worker 处理为「就绪」。</p>
+            <p class="small muted">暂无文件</p>
           ) : (
-            <ul class="plain tight">
+            <ul class="plain tight tts-file-list">
               {task.files.map((f) => (
-                <li class="item-row">
+                <li class="tts-file-row">
                   <span class={f.kind === 'output' ? 'tag ok' : 'tag'}>{f.kind === 'output' ? '产物' : '素材'}</span>
-                  <span class="grow ellipsis" title={`${f.name}\nsha256 ${f.sha256}`}>
-                    {f.name}
-                    <span class="small muted">
-                      {' · '}{fmtBytes(f.size)}
-                      {' · '}{f.ready ? '就绪' : '处理中'}
-                      {f.staged ? ' · 已暂存' : ''}
-                    </span>
-                  </span>
-                  {f.transfer_error && <span class="small field-err">{f.transfer_error}</span>}
-                  {f.kind === 'output' && f.ready && f.staged && (
-                    <button
-                      type="button"
-                      class="btn btn-ghost small"
-                      disabled={busy || downloading !== null}
-                      onClick={() => void download(f)}
-                    >
-                      {downloading === f.id ? '下载中…' : '下载并校验'}
+                  <div class="tts-file-main">
+                    <div class="tts-file-name" title={`${f.name}\nsha256 ${f.sha256}`}>{f.name}</div>
+                    <div class="tts-file-meta">
+                      <span>{fmtBytes(f.size)}</span>
+                      <span>{f.ready ? '就绪' : '处理中'}</span>
+                      {f.staged && <span>已暂存</span>}
+                    </div>
+                    {f.transfer_error && <p class="field-err tts-file-error">{f.transfer_error}</p>}
+                  </div>
+                  <div class="tts-file-actions">
+                    {f.kind === 'output' && f.ready && f.staged && (
+                      <button
+                        type="button"
+                        class="btn btn-ghost small"
+                        disabled={busy || downloading !== null}
+                        onClick={() => void download(f)}
+                      >
+                        {downloading === f.id ? '下载中…' : '下载'}
+                      </button>
+                    )}
+                    {((f.kind === 'output' && f.ready && !f.staged)
+                      || (f.kind === 'input' && !f.ready && f.staged && f.transfer_error)) && (
+                      <button type="button" class="btn btn-ghost small" disabled={busy || !online}
+                              onClick={() => void restore(f)}>
+                        {f.ready ? '重新获取' : '重试'}
+                      </button>
+                    )}
+                    <button type="button" class="btn btn-danger small" disabled={busy}
+                            onClick={() => setConfirmFile(f)}>
+                      删除
                     </button>
-                  )}
-                  {((f.kind === 'output' && f.ready && !f.staged)
-                    || (f.kind === 'input' && !f.ready && f.staged && f.transfer_error)) && (
-                    <button type="button" class="btn btn-ghost small" disabled={busy || !online}
-                            onClick={() => void restore(f)}>
-                      {f.ready ? '重新获取' : '重试传输'}
-                    </button>
-                  )}
-                  <button type="button" class="btn btn-danger small" disabled={busy}
-                          onClick={() => setConfirmFile(f)}>
-                    删除
-                  </button>
+                  </div>
                 </li>
               ))}
             </ul>
           )}
-          <p class="small muted">
-            产物下载会先在浏览器里核对 sha256；校验失败或大小不符时不会保存，也不会通知服务器删除暂存。
-          </p>
 
           <h3>新建处理任务</h3>
           <div class="panel-card">
@@ -1041,44 +1112,51 @@ function TaskCard({ task, caps, online, open, hidden, onToggle, onChanged }: {
 
           <h3>执行记录</h3>
           {task.jobs.length === 0 ? (
-            <p class="small muted">还没有执行记录。</p>
+            <p class="small muted">暂无执行记录</p>
           ) : (
-            <ul class="plain tight">
-              {task.jobs.map((j) => (
-                <li class="item-row">
-                  <JobTag status={j.status} />
-                  <span class="grow">
-                    {JOB_LABEL[j.kind] ?? j.kind} <code>{j.id.slice(0, 8)}</code>
-                    {typeof j.progress === 'number' ? ` · ${Math.round(j.progress)}%` : ''}
-                    {j.phase ? <span class="small muted"> · {j.phase}</span> : ''}
-                    <span class="small muted">
-                      {' · '}{j.created_at ? fmtTime(j.created_at) : '—'}
-                      {j.error ? ` · ${j.error}` : ''}
-                      {j.cancel_requested && j.status !== 'cancelled' ? ' · 已请求取消' : ''}
-                    </span>
-                  </span>
-                  <button type="button" class="btn btn-ghost small"
-                          onClick={() => setLogId(logId === j.id ? null : j.id)}>
-                    {logId === j.id ? '收起日志' : '日志'}
-                  </button>
-                  {(j.status === 'queued' || j.status === 'preparing' || j.status === 'running' || j.status === 'uploading_result') && (
-                    <button type="button" class="btn btn-ghost small" disabled={busy}
-                            onClick={() => void cancelJob(j)}>
-                      取消
-                    </button>
-                  )}
-                  {j.kind === 'train' && j.status === 'succeeded' && j.registered_at && <span class="small muted">已登记</span>}
-                  {j.kind === 'train' && j.status === 'succeeded' && !j.registered_at && (
-                    <button type="button" class="btn btn-ghost small" disabled={busy}
-                            onClick={() => {
-                              setRegisterFor(j);
-                              setRegisterName(String(j.params.name ?? ''));
-                            }}>
-                      注册模型
-                    </button>
-                  )}
-                </li>
-              ))}
+            <ul class="plain tight tts-job-list">
+              {task.jobs.map((j) => {
+                const phase = phaseText(j);
+                const active = j.status === 'queued' || j.status === 'preparing'
+                  || j.status === 'running' || j.status === 'uploading_result';
+                return (
+                  <li class="tts-job-row">
+                    <JobTag status={j.status} />
+                    <span class="tts-job-kind">{JOB_LABEL[j.kind] ?? j.kind}</span>
+                    <div class="tts-job-meta">
+                      {typeof j.progress === 'number' && <span>{Math.round(j.progress)}%</span>}
+                      {phase && <span>{phase}</span>}
+                      <span>{j.created_at ? fmtTime(j.created_at) : '—'}</span>
+                      {j.cancel_requested && j.status !== 'cancelled' && <span>已请求取消</span>}
+                      {j.kind === 'train' && j.status === 'succeeded' && j.registered_at && (
+                        <span class="tag ok">已登记</span>
+                      )}
+                    </div>
+                    <div class="tts-job-actions">
+                      <button type="button" class="btn btn-ghost small"
+                              onClick={() => setLogId(logId === j.id ? null : j.id)}>
+                        {logId === j.id ? '收起日志' : '日志'}
+                      </button>
+                      {active && (
+                        <button type="button" class="btn btn-ghost small" disabled={busy}
+                                onClick={() => void cancelJob(j)}>
+                          取消
+                        </button>
+                      )}
+                      {j.kind === 'train' && j.status === 'succeeded' && !j.registered_at && (
+                        <button type="button" class="btn btn-ghost small" disabled={busy}
+                                onClick={() => {
+                                  setRegisterFor(j);
+                                  setRegisterName(String(j.params.name ?? ''));
+                                }}>
+                          注册模型
+                        </button>
+                      )}
+                    </div>
+                    {j.error && <p class="field-err tts-job-error">{j.error}</p>}
+                  </li>
+                );
+              })}
             </ul>
           )}
           {logId && openJob && (
