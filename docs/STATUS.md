@@ -11,6 +11,7 @@
 |---|---|
 | Android | `free` / `full` **0.1.65 / versionCode 66**（构建已出；0.1.60 是最后一版上过手机的，0.1.61–0.1.65 待装） |
 | 服务端 | release `20261130-main-3`（源提交 `a8fbdfa`），schema **24**，语音合成更新已上线 |
+| 管理台 | 语音合成任务管理页改版，产物 `index-e3A-C5HV.js` / `style-B_S_G92X.css` |
 | 线上协议 | 隐私 **v5**、用户协议 **v2** |
 | 测试基线 | Android full **788** / free **485**（0 failed）、vitest **285**、pytest **684 passed / 56 skipped** |
 

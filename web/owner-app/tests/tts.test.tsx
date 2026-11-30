@@ -61,7 +61,7 @@ function state(over: Record<string, unknown> = {}) {
 function visibleTaskNames(): string[] {
   return Array.from(document.querySelectorAll('li.job'))
     .filter((el) => !(el as HTMLElement).hidden)
-    .map((el) => el.querySelector('.job-head .grow')?.textContent?.trim() ?? '');
+    .map((el) => el.querySelector('.tts-task-title h3')?.textContent?.trim() ?? '');
 }
 
 async function typeInto(el: HTMLInputElement, value: string) {
@@ -453,7 +453,7 @@ describe('语音合成', () => {
     expect(calls.some((c) => c.path === '/v2/tts/tasks')).toBe(false);
   });
 
-  test('刷新按钮：点击立刻显示刷新中，完成有短反馈，失败留在页面上', async () => {
+  test('刷新按钮：点击立刻显示刷新中，完成移除加载态，失败留在页面上', async () => {
     let stateCalls = 0;
     let release!: () => void;
     const gate = new Promise<void>((resolve) => { release = resolve; });
@@ -472,7 +472,8 @@ describe('语音合成', () => {
     expect(text()).toContain('刷新中…');
     expect(text()).not.toContain('已刷新');
     release();
-    await until(() => text().includes('已刷新 ·'));
+    await until(() => !text().includes('刷新中…'));
+    expect(text()).not.toContain('已刷新');
     expect(text()).not.toContain('刷新中…');
 
     // 第二次手动刷新失败：保留任务列表，但给出可见反馈
@@ -524,10 +525,15 @@ describe('语音合成', () => {
     await until(() => panels() === 1);
     await click(button('展开'));
     await until(() => panels() === 2);
+    expect(button('加入队列').disabled).toBe(true);
+    expect(text()).toContain('请先上传可用素材，并等待就绪。');
 
     await click(button('收起'));
     await until(() => panels() === 1);
     expect(text()).toContain('乙任务');
+    await click(button('全部收起'));
+    await until(() => panels() === 0);
+    expect(button('全部收起').disabled).toBe(true);
   });
 
   test('执行记录不显示短作业 ID，去掉重复阶段，已登记与错误可见', async () => {

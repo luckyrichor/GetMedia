@@ -107,6 +107,12 @@ python3 tools/scan_forbidden.py heavy android/app/src/main android/app/src/free 
 - 管理台 TTS 页整理刷新反馈、常显任务总数、稳定编号、多任务独立展开、素材/执行记录布局与短 ID 隐藏；保留权限、删除确认、下载 SHA-256 校验和任务历史。
 - 合并版验证通过 199 项 Python 专项、324 项网页测试和管理台构建。验证命令为 `pytest -q server/tests/test_tts_*.py server/tests/test_admin_api.py server/tests/test_feedback_admin.py server/tests/test_tiers_config.py tools/tests/test_tts_windows_worker.py`，以及在 `web/` 下运行 `npm run build:owner` 和 `npm test -- --maxWorkers=1`。
 
+### 语音合成管理页改版（2026-11-30）
+
+- 管理台按系统概览、任务列表、任务卡内的素材与产物 → 新建处理 → 执行记录组织。展开卡有主题色色条，保留多卡展开和搜索，增加全部收起；新建后焦点移到新任务，手动刷新只显示进行中或失败反馈。
+- 状态用文字和语义色圆点，文件名中间省略并可查看全名，错误和日志放在对应记录内。空任务标明上传步骤，无就绪素材时提示入队条件。
+- 改动定位于 `web/owner-app/src/pages/tts.tsx` 与 `styles.css`。沿用原 API、任务参数、文件校验及删除确认。运行 324 项网页测试、管理台构建、体积检查，并用 Chromium 检查 1440、390 和 320 px、深色、键盘操作和多种数据状态。
+
 ### 0.1.48 这一版做了什么
 
 1. **删本机导入的条目，云端那份也一起删**——`LibraryLocalEdits.canQueueCloudDelete` 原来最后一句是
@@ -198,6 +204,8 @@ python3 tools/scan_forbidden.py heavy android/app/src/main android/app/src/free 
   流水账写 `docs/STATUS.local.md`（本机，不入库）。CLAUDE.md 只有一行 `@AGENTS.md`，不重复维护正文。
 
 ## 更新日志
+
+- 2026-11-30：语音合成任务管理页布局与交互改版。管理台独立发布和回退方式见 [交接说明](docs/HANDOVER.md) 与本机发布记录。
 
 - 2026-11-30：Codex 直接将 `main@a8fbdfa` 发布到生产 `20261130-main-3`。API、TTS transport、管理台静态产物及 Windows Worker 新心跳均已核验，SQLite schema 24。回退记录见本机 `docs/STATUS.local.md`。
 

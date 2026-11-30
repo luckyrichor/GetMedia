@@ -387,6 +387,8 @@ GetMedia/
 
 **语音合成生产更新（2026-11-30）**：Codex 直接部署 `main@a8fbdfa` 至 `20261130-main-3`，schema **24**。管理台为 `index-DLyEbGm3.js` / `style-CuZziKWY.css`。API、TTS transport 与 Windows Worker 新心跳通过核验。
 
+**语音合成任务管理页改版（2026-11-30）**：管理台独立产物 `index-e3A-C5HV.js` / `style-B_S_G92X.css`，加入独立展开卡、全部收起、统一状态、就绪提示及窄屏布局。接口、Worker 与 Android 发版流程未发生变更。
+
 **下一次 `full` 构建 `versionCode` 必须 ≥ 57**；按 §14.1 的约定，`full` 另起 `1.0.0 / 100` 之后各自独立递增。
    - **两个包怎么打**：正式包 `./gradlew :app:assembleFullRelease`；预览包 `./gradlew :app:assembleFullPreview`。`preview` 是独立构建类型（同名源集 `src/preview`），自带 `.preview` 包名与「GetMedia 新版」桌面名，同签名可覆盖安装、与正式包并存。只在预览包出现的代码（如「重置云端恢复决策」诊断入口）必须放 `src/preview`，`main` 里只能留一个由 debug/release 空实现占位的调用点——正式包 APK 里不得出现它的代码或文案。
 8. **续期任务交接（GetMedia 上线后，由用户手动执行）**：
