@@ -1949,8 +1949,7 @@ td.zero .bytes-u { color: inherit; }
 }
 .tts-page .tts-task.on {
   margin-block: 5px;
-  border-color: var(--tts-accent-line);
-  border-inline-start: 4px solid var(--tts-accent);
+  border: 4px solid var(--tts-accent);
   box-shadow: var(--shadow-2);
 }
 .tts-task-head {
@@ -1962,7 +1961,7 @@ td.zero .bytes-u { color: inherit; }
   border-radius: calc(var(--tts-radius) - 1px);
 }
 .tts-task.on .tts-task-head {
-  border-radius: calc(var(--tts-radius) - 1px) calc(var(--tts-radius) - 1px) 0 0;
+  border-radius: calc(var(--tts-radius) - 4px) calc(var(--tts-radius) - 4px) 0 0;
   border-bottom: 1px solid var(--tts-accent-line);
   background: var(--tts-tint);
 }
@@ -2012,6 +2011,16 @@ td.zero .bytes-u { color: inherit; }
   font-size: .81rem;
 }
 .tts-empty strong { color: var(--text); font-weight: 630; }
+.tts-empty-upload { width: 100%; font-family: inherit; cursor: pointer; }
+.tts-empty-upload:enabled:hover,
+.tts-empty-upload:focus-visible {
+  color: var(--tts-accent);
+  background: var(--tts-tint);
+  border-color: var(--tts-accent);
+}
+.tts-empty-upload:enabled:active { background: color-mix(in srgb, var(--tts-tint) 90%, var(--tts-accent)); }
+.tts-empty-upload:disabled { opacity: .65; cursor: not-allowed; }
+
 .tts-file-list, .tts-job-list { border: 1px solid var(--line); border-radius: 10px; }
 .tts-file-row, .tts-job-row {
   display: grid;

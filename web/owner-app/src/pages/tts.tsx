@@ -897,7 +897,11 @@ function TaskCard({ index, task, caps, online, open, hidden, onToggle, onChanged
             </div>
             {uploading && <span class="tts-muted" role="status">正在上传并校验…</span>}
             {task.files.length === 0 ? (
-              <div class="tts-empty"><strong>暂无文件</strong><span>用「上传素材」添加文件。</span></div>
+              <button type="button" class="tts-empty tts-empty-upload" disabled={uploading || busy}
+                      onClick={() => fileRef.current?.click()}>
+                <strong>暂无文件</strong>
+                <span>点击此处选择要上传的文件</span>
+              </button>
             ) : (
               <ul class="tts-file-list">
                 {task.files.map((f) => (
