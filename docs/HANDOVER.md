@@ -1,7 +1,7 @@
 # GetMedia 接手说明（面向下一个 Agent）
 
 写于 2026-11-27，最后更新 2026-11-30。`feature/tts-windows-worker` 已 squash 合入 `main`，生产服务端为
-release `20261130-main-5`（网页端剪辑，含关键帧吸附修正，schema 25）。源提交 SHA 见发布记录 `DEPLOY-SOURCE`。
+release `20261130-main-6`（网页端剪辑，含关键帧吸附修正，schema 25）。源提交 SHA 见发布记录 `DEPLOY-SOURCE`。
 
 本文件是**接手入口**，只讲"怎么接着干"。历史流水账在 `docs/STATUS.local.md`（本机，不入库），
 方案与契约在 `docs/PLAN.md` / `docs/contracts/`。**旧文档与本文件冲突时，以本文件为准。**
@@ -17,7 +17,7 @@ release `20261130-main-5`（网页端剪辑，含关键帧吸附修正，schema 
 | 部分 | 状态 |
 |---|---|
 | Android | free / full 两个包，`0.1.65 / versionCode 66`（构建已出；0.1.60 是最后一版上过手机的，0.1.61–0.1.65 待装）；新版本提醒改为「进前台即查 + 前台每小时 + 后台 6 小时闹钟」，通知同版本一天最多一条（见 §7）；播放列表入队顺序、启动自检与播放器重连监听已修，媒体库排序按钮显示当前字段（见 §7）；**本机数据按账号隔离**（见 §7 第 1 条）；登录页记住账号（密码 Keystore 加密，见 §7） |
-| 服务端 | release `20261130-main-5`（确切 SHA 见发布记录 `DEPLOY-SOURCE`），SQLite schema 线上 **25** / 代码 **25**（v22 = 扫码登录的 `platform_auth_sessions.qr_key`；v23 = 定时任务的 `formats` / `start_n` / `direction`；v24 = 备份去重的 `metadata_backups.content_hash` + 索引；v25 = 网页端剪辑的 `trim_jobs`），运行中；平台授权只剩扫码（B 站）与粘贴 Cookie，`webview` 已删除 |
+| 服务端 | release `20261130-main-6`（确切 SHA 见发布记录 `DEPLOY-SOURCE`），SQLite schema 线上 **25** / 代码 **25**（v22 = 扫码登录的 `platform_auth_sessions.qr_key`；v23 = 定时任务的 `formats` / `start_n` / `direction`；v24 = 备份去重的 `metadata_backups.content_hash` + 索引；v25 = 网页端剪辑的 `trim_jobs`），运行中；平台授权只剩扫码（B 站）与粘贴 Cookie，`webview` 已删除 |
 | 账号等级 | `free` / `full`（可有时效，默认 6 个月）/ `admin`（唯一 `luckyrichor`，永久） |
 | 线上协议 | 隐私说明 **v5**、用户协议 **v2**（2026-11-27 生效） |
 | 线上管理台 | `index-CiJAIUgg.js` / `style-BpSs94F8.css`（2026-11-30 **网页端剪辑**：媒体库 / 单个提取 / 批量提取三处都能剪音频与视频，弹窗里画时间轴（波形或缩略图，1×–64× 缩放）、多段拼接、`mm:ss.mmm` 输入、只放保留段的试听、另存为新条目或覆盖服务器文件（仅元数据的条目只能另存）、视频默认关键帧快速切也可选精确重编码、批量按类型一套段应用到每个文件且逐个改名；服务端 `trim.py` + `trim_api.py` + `trim_jobs` 表。此前：语音合成页改用四边加粗的独立展开卡，空文件区可直接选择素材，按上传、处理和记录呈现，保留多卡展开与搜索，支持全部收起；媒体库新增「重置筛选」：一用上筛选就出现在「全选 / 本页 N 项」那一行的最右侧，一次清空搜索/平台/存放方式/只看有文件/起止日期；空状态里也给同一个出口。2026-11-30 新增「语音合成」页，仅指定管理员可见，匿名地址 404；定时任务页新增「输出格式」多选与「指定起点」；导航顺序：概览、权限管理、邀请码、平台授权、媒体库、单个提取、批量提取、定时任务、Agent、AI 视频、语音合成、反馈邮件箱、库维护；其中权限管理 / 邀请码 / 反馈邮件箱 / 库维护仅管理员可见，手输地址按「页面不存在」处理，**接口也只认管理员**；平台授权页支持 B 站扫码登录，卡片右上角不再显示平台 id。此前：单个提取页：作品名两行截断 + 点击展开、右击复制、分页 5/10/20、宽屏表头吸顶、作者列收窄；两页的「存放与输出」拆成「存放」+「格式」；媒体库页改版 + 三个列表页的 SWR 缓存（内存 + sessionStorage）+ gate 两个请求并行，`src/swr.ts` 是缓存层，见 STATUS.local 2026-11-28 条目） |
@@ -197,7 +197,7 @@ sqlite3 "file:路径.db?mode=ro&immutable=1" "…"
 | 功能与边界 | 任务名搜索、队列、训练默认 40 kHz、Worker 子目录可配（`GETMEDIA_TTS_*_DIR`）、越界/跨盘/互相嵌套的拒绝路径，测试都已核对 |
 | 网页验收 | 独立 Chromium 跑过管理员上传、重新打开任务、搜索，以及 full 用户无权访问；`build:owner` 通过，**282** 项测试全绿 |
 | Python | 补齐本机 Android SDK 环境变量后，`server/tests` 和 `tools/tests` 全量 **719 项通过**，包含 Unicode FAISS 回归 |
-| 部署状态 | 生产 release `20261130-main-1` 健康；API 健康、主库 schema 23；匿名 `/getmedia/owner/tts` 与 owner TTS API 均 404，公开配置 200；Windows Worker 实际心跳与能力清单（分离 5 / 声音 2 / f0 3 / 格式 5）已确认（发布当时的状态；现为 `20261130-main-4` / schema 25，见 §0） |
+| 部署状态 | 生产 release `20261130-main-1` 健康；API 健康、主库 schema 23；匿名 `/getmedia/owner/tts` 与 owner TTS API 均 404，公开配置 200；Windows Worker 实际心跳与能力清单（分离 5 / 声音 2 / f0 3 / 格式 5）已确认（发布当时的状态；现为 `20261130-main-6` / schema 25，见 §0） |
 | 本版回退 | 按本机 `docs/STATUS.local.md` 恢复旧管理台首页及 Windows Worker 包，将 API 与 TTS transport 切回 `20261130-main-2`，重启后核对 API 与 Worker 心跳 |
 | 来源 | `main`（squash 合并 `feature/tts-windows-worker` 净变更）。首次 TTS 发布 `20261130-tts-1` 对应功能分支提交 `a8b0df5`。CodeBuddy 实施，Codex 独立核验 |
 
@@ -220,7 +220,7 @@ sqlite3 "file:路径.db?mode=ro&immutable=1" "…"
 | 配额 | 剪辑只读写文件，**不走 `ensure_room`**：既不新增占用，也不挤别人的缓存；临时目录任务结束即清 |
 | 测试 | `server/tests/test_trim.py` 24 例，pytest 全量 **746 passed / 56 skipped**；`owner-app/tests/trim.test.tsx` 10 例，vitest **334** |
 | 产物体积 | 管理台 JS+CSS gzip **84.4 KB**（改动前 78.4），`web/scripts/size.mjs` 的 owner 上限 80 → **88 KB**；再涨要拆包，别再抬 |
-| 部署 | release `20261130-main-5`，线上 schema **25**，管理台 `index-CiJAIUgg.js` / `style-BpSs94F8.css`；`main-4` 是同日被 `main-5` 替下的中间版本（冒烟发现时长翻倍） |
+| 部署 | release `20261130-main-6`，线上 schema **25**，管理台 `index-CiJAIUgg.js` / `style-BpSs94F8.css`；`main-4` / `main-5` 是同日被替下的中间版本（冒烟先发现时长翻倍，再发现"终点一律后推"会把间隔吃掉） |
 | 回退 | `current` 指回 `20261130-main-3` 并重启 `getmedia-api`，管理台换回上一份静态产物；旧代码不认 `trim_jobs` 表，留着无害 |
 
 ## 7. 踩过的坑（省时间用）

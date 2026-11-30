@@ -10,7 +10,7 @@
 | 项 | 现状 |
 |---|---|
 | Android | `free` / `full` **0.1.65 / versionCode 66**（构建已出；0.1.60 是最后一版上过手机的，0.1.61–0.1.65 待装） |
-| 服务端 | release `20261130-main-5`（网页端剪辑 + 关键帧吸附修正），schema **25**（新增 `trim_jobs`） |
+| 服务端 | release `20261130-main-6`（网页端剪辑 + 关键帧吸附修正），schema **25**（新增 `trim_jobs`） |
 | 管理台 | 媒体库 / 单个提取 / 批量提取都能剪辑音频与视频（多段拼接、另存或覆盖、快速或精确），产物 `index-CiJAIUgg.js` / `style-BpSs94F8.css` |
 | 线上协议 | 隐私 **v5**、用户协议 **v2** |
 | 测试基线 | Android full **788** / free **485**（0 failed）、vitest **334**、pytest **746 passed / 56 skipped** |
