@@ -18,6 +18,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.assertWidthIsAtLeast
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
@@ -295,12 +296,14 @@ class LibraryToolbarLayoutTest {
     }
 
     /**
-     * 类型改成下拉：按钮上只有当前类型，点开才有音频/视频两项。
-     * 选当前项不做任何事；选另一项要回调。
+     * 类型是**一键切换**：按钮上写当前类型，点一下就回调另一个，不再有下拉菜单。
+     *
+     * 用户原话：「不用下拉，改成点击那个按钮就切换，比如当前是音频，点击音频按钮就切换为视频，
+     * 反过来也一样」。所以这里钉三件事：点一次只回调一次、回调的是「另一个」、菜单项不存在。
      */
     @Test
     @Config(sdk = [33], qualifiers = "w320dp-h640dp-xhdpi")
-    fun kindDropdownListsBothAndPicks() {
+    fun kindTogglesBetweenAudioAndVideo() {
         val picked = mutableListOf<MediaKind>()
         rule.setContent {
             MaterialTheme {
@@ -318,21 +321,42 @@ class LibraryToolbarLayoutTest {
                 )
             }
         }
-        // 默认不展开：两个选项都不在界面上（这正是省下来的宽度）。
-        rule.onNodeWithTag(LibraryToolbarTags.kind(MediaKind.VIDEO)).assertDoesNotExist()
+        // 按钮上就是当前类型，且没有下拉菜单里的那些项。
         rule.onNodeWithTag(LibraryToolbarTags.KIND).assertIsDisplayed()
+        rule.onNodeWithTag(LibraryToolbarTags.KIND).assertTextContains("音频")
+        rule.onNodeWithTag(LibraryToolbarTags.kind(MediaKind.VIDEO)).assertDoesNotExist()
+        rule.onNodeWithTag(LibraryToolbarTags.kind(MediaKind.AUDIO)).assertDoesNotExist()
+
+        // 当前是音频：点一下直接切到视频，不弹菜单。
         rule.onNodeWithTag(LibraryToolbarTags.KIND).performClick()
-        rule.onNodeWithTag(LibraryToolbarTags.kind(MediaKind.AUDIO)).assertIsDisplayed()
-        rule.onNodeWithTag(LibraryToolbarTags.kind(MediaKind.VIDEO)).assertIsDisplayed()
-        // 当前类型同样只靠勾，不写「（当前）」。
-        rule.onNodeWithText("音频（当前）").assertDoesNotExist()
-        // 点当前项：菜单关掉，不回调。
-        rule.onNodeWithTag(LibraryToolbarTags.kind(MediaKind.AUDIO)).performClick()
-        assert(picked.isEmpty()) { "点当前类型不该回调，实际 $picked" }
-        // 再点开，选视频。
+        assert(picked == listOf(MediaKind.VIDEO)) { "音频点一下应回调 VIDEO，实际 $picked" }
+        rule.onNodeWithTag(LibraryToolbarTags.kind(MediaKind.VIDEO)).assertDoesNotExist()
+    }
+
+    /** 反过来：当前是视频时点一下要回到音频，而不是再回视频。 */
+    @Test
+    @Config(sdk = [33], qualifiers = "w320dp-h640dp-xhdpi")
+    fun kindTogglesBackFromVideo() {
+        val picked = mutableListOf<MediaKind>()
+        rule.setContent {
+            MaterialTheme {
+                LibraryToolbar(
+                    timer = null,
+                    sortField = SortField.MANUAL,
+                    sortAsc = false,
+                    importing = false,
+                    kind = MediaKind.VIDEO,
+                    onPickKind = { picked += it },
+                    onToggleDirection = {},
+                    onPickField = {},
+                    onImport = {},
+                    onCancelTimer = {},
+                )
+            }
+        }
+        rule.onNodeWithTag(LibraryToolbarTags.KIND).assertTextContains("视频")
         rule.onNodeWithTag(LibraryToolbarTags.KIND).performClick()
-        rule.onNodeWithTag(LibraryToolbarTags.kind(MediaKind.VIDEO)).performClick()
-        assert(picked == listOf(MediaKind.VIDEO)) { "应只回调一次 VIDEO，实际 $picked" }
+        assert(picked == listOf(MediaKind.AUDIO)) { "视频点一下应回调 AUDIO，实际 $picked" }
     }
 
     /**
@@ -374,36 +398,6 @@ class LibraryToolbarLayoutTest {
         }
     }
 
-    /** 类型下拉同理：勾贴着「音频 / 视频」，不贴着菜单右边。 */
-    @Test
-    @Config(sdk = [33], qualifiers = "w384dp-h854dp-xhdpi")
-    fun kindCheckHugsItsLabel() {
-        rule.setContent {
-            MaterialTheme {
-                LibraryToolbar(
-                    timer = null,
-                    sortField = SortField.MANUAL,
-                    sortAsc = false,
-                    importing = false,
-                    kind = MediaKind.AUDIO,
-                    onPickKind = {},
-                    onToggleDirection = {},
-                    onPickField = {},
-                    onImport = {},
-                    onCancelTimer = {},
-                )
-            }
-        }
-        rule.onNodeWithTag(LibraryToolbarTags.KIND).performClick()
-        assertCheckHugsLabel(
-            "音频",
-            LibraryToolbarTags.kind(MediaKind.AUDIO),
-            LibraryToolbarTags.kindOptionLabel(MediaKind.AUDIO),
-            LibraryToolbarTags.kindCheck(MediaKind.AUDIO),
-        )
-        rule.onNodeWithTag(LibraryToolbarTags.kindCheck(MediaKind.VIDEO), useUnmergedTree = true)
-            .assertDoesNotExist()
-    }
 
     /**
      * 勾的左右两个间距：

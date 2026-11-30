@@ -223,55 +223,36 @@ private fun SortChip(
 }
 
 /**
- * 「音频 / 视频」合并成一个下拉按钮：按钮上只显示当前类型，点开再选另一个。
+ * 「音频 / 视频」是一个**一键切换**的按钮：按钮上写当前类型，点一下就换成另一个。
  *
- * 原来是两个并排的 FilterChip，白占一块宽度；切到视频又多一个「显示画面」，
- * 一行放不下就把「导入」挤到第二行。合成一个按钮后省下的宽度正好留给「显示画面」。
- * 始终有一个类型被选中，不存在「都不选」的状态；点当前类型不做任何事。
+ * 原来是下拉——先点开菜单再选另一项。只有两个状态，多这一层纯属多余，用户明确要求改成
+ * 直接切换：当前是音频，点一下就变视频，反过来也一样。所以这里没有菜单、没有「选中态」，
+ * 点当前类型等于切到另一个，不存在「都不选」的中间状态。
+ * 右侧放 `⇄` 而不是下拉箭头：箭头会让人以为还有一层菜单要点。
  */
 @Composable
 private fun KindPicker(kind: MediaKind, onPickKind: (MediaKind) -> Unit) {
-    var menu by remember { mutableStateOf(false) }
     val shape = RoundedCornerShape(12.dp)
+    val next = if (kind == MediaKind.AUDIO) MediaKind.VIDEO else MediaKind.AUDIO
     // 和排序、导入同一套外观：透明底 + outline 描边 + 12dp 圆角 + 32dp 高，点击热区撑到 48dp。
     Box(
-        Modifier.testTag(LibraryToolbarTags.KIND).heightIn(min = 48.dp).clickable { menu = true },
+        Modifier.testTag(LibraryToolbarTags.KIND).heightIn(min = 48.dp)
+            .clickable { onPickKind(next) },
         contentAlignment = Alignment.Center,
     ) {
         Row(
             Modifier.height(32.dp).clip(shape)
                 .border(1.dp, MaterialTheme.colorScheme.outline, shape)
-                .padding(start = 10.dp, end = 4.dp),
+                .padding(start = 10.dp, end = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            // 不放类型图标：这一段宽度要留给「显示画面」，光 2 个字的文字 + 下拉箭头
-            // 已经足够说明这是个切换器（图标 15dp + 间距 4dp 正好是差的那一点）。
+            // 不放类型图标：这一段宽度要留给「显示画面」，两个字 + 一个切换图标足够说明用途。
             Text(kindLabel(kind), style = MaterialTheme.typography.labelLarge)
+            Spacer(Modifier.width(4.dp))
             Icon(
-                Icons.Default.ArrowDropDown, "切换音频或视频", Modifier.size(20.dp),
+                Icons.Default.SwapHoriz, "切换到${kindLabel(next)}", Modifier.size(18.dp),
                 tint = MaterialTheme.colorScheme.onSurface,
             )
-        }
-        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-            MediaKind.entries.forEach { k ->
-                MenuItemRow(
-                    label = kindLabel(k),
-                    selected = k == kind,
-                    onClick = {
-                        menu = false
-                        if (k != kind) onPickKind(k)
-                    },
-                    modifier = Modifier.testTag(LibraryToolbarTags.kind(k)),
-                    leading = {
-                        Icon(
-                            if (k == MediaKind.AUDIO) Icons.Default.Audiotrack else Icons.Default.Movie,
-                            null, Modifier.size(18.dp),
-                        )
-                    },
-                    labelTag = LibraryToolbarTags.kindOptionLabel(k),
-                    checkTag = LibraryToolbarTags.kindCheck(k),
-                )
-            }
         }
     }
 }
@@ -494,14 +475,12 @@ internal object LibraryToolbarTags {
     const val IMPORT = "library-import"
     const val KIND = "library-kind"
     const val VIDEO_DISPLAY = "library-video-display"
-    /** 类型下拉里的选项（音频 / 视频）。 */
+    /** 旧「类型下拉」里的选项标签。下拉已改成点击即切换，这个只留给用例断言「菜单不再出现」。 */
     fun kind(kind: MediaKind): String = "library-kind-option-${kind.name}"
     fun option(field: SortField): String = "sort-option-${field.name}"
     /** 菜单项里紧跟文字的勾，以及文字本身；用来量「勾和文字之间」的间距，别再被推回最右边。 */
     fun optionLabel(field: SortField): String = "sort-option-${field.name}-label"
     fun check(field: SortField): String = "sort-option-${field.name}-check"
-    fun kindOptionLabel(kind: MediaKind): String = "library-kind-option-${kind.name}-label"
-    fun kindCheck(kind: MediaKind): String = "library-kind-option-${kind.name}-check"
 }
 
 @OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
