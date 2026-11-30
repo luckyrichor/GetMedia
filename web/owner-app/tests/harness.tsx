@@ -9,7 +9,7 @@ import { vi } from 'vitest';
 import { App } from '../src/app';
 import { clearCache } from '../src/swr';
 
-export interface Reply { status?: number; json?: unknown }
+export interface Reply { status?: number; json?: unknown; raw?: BodyInit; headers?: Record<string, string> }
 export interface Call { method: string; path: string; search: string; body?: unknown }
 
 export const CONFIG = {
@@ -41,10 +41,11 @@ export function server(routes: Record<string, Reply | (() => Reply | Promise<Rep
     const h = routes[`${method} ${path}${search}`] ?? routes[`${method} ${path}`];
     if (!h) throw new Error(`未登记的请求：${method} ${path}${search}`);
     const r = typeof h === 'function' ? await h() : h;
-    const status = r.status ?? (r.json === undefined ? 204 : 200);
-    return new Response(r.json === undefined ? null : JSON.stringify(r.json), {
+    const status = r.status ?? (r.json === undefined && r.raw === undefined ? 204 : 200);
+    const body = r.raw !== undefined ? r.raw : r.json === undefined ? null : JSON.stringify(r.json);
+    return new Response(body, {
       status,
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...(r.headers ?? {}) },
     });
   });
   vi.stubGlobal('fetch', fn);

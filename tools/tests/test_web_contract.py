@@ -47,6 +47,22 @@ def _owner_routes() -> set[tuple[str, str]]:
     return {(m, _norm(p)) for m, p in _CALL.findall(OWNER_API_TS.read_text(encoding="utf-8"))}
 
 
+# 用来核对语音合成的 JSON 调用集合。原始文件传输路径在同一测试中单独核对。
+TTS_ROUTES: set[tuple[str, str]] = {
+    ("GET", "/v2/tts/access"),
+    ("GET", "/v2/tts/state"),
+    ("POST", "/v2/tts/tasks"),
+    ("POST", "/v2/tts/tasks/{}/jobs"),
+    ("GET", "/v2/tts/jobs/{}"),
+    ("POST", "/v2/tts/jobs/{}/cancel"),
+    ("POST", "/v2/tts/jobs/{}/register"),
+    ("POST", "/v2/tts/files/{}/restore"),
+    ("POST", "/v2/tts/files/{}/ack"),
+    ("DELETE", "/v2/tts/tasks/{}"),
+    ("DELETE", "/v2/tts/files/{}"),
+}
+
+
 @pytest.fixture(scope="module")
 def server_routes(tmp_path_factory) -> set[tuple[str, str]]:
     tmp = tmp_path_factory.mktemp("webcontract")
@@ -81,7 +97,7 @@ def test_every_web_call_exists_on_server(server_routes):
 
 
 def test_every_owner_call_exists_on_server(server_routes):
-    """管理台接口层（5c 起逐条加）同样不能调不存在的路径。"""
+    """管理台的每个 JSON 调用都要有服务端路由。"""
     routes = _owner_routes()
     assert len(routes) >= 8, routes          # 防"正则失效导致空集通过"
     assert ("GET", "/v2/config/owner") in routes
@@ -91,6 +107,20 @@ def test_every_owner_call_exists_on_server(server_routes):
     assert ("DELETE", "/v2/tracks/{}/file") in routes
     missing = sorted(routes - server_routes)
     assert not missing, f"管理台调用了服务端不存在的接口：{missing}"
+
+
+def test_tts_web_contract_is_complete(server_routes):
+    """语音合成的网页调用与契约一一对应；大上传/下载走裸 fetch，单独核对路径。"""
+    routes = _owner_routes()
+    tts = {r for r in routes if r[1].startswith("/v2/tts")}
+    assert tts == TTS_ROUTES, tts
+    text = OWNER_API_TS.read_text(encoding="utf-8")
+    assert "`/v2/tts/tasks/${encodeURIComponent(taskId)}/files?name=${encodeURIComponent(file.name)}`" in text
+    assert "`/v2/tts/files/${encodeURIComponent(fileId)}/download`" in text
+    assert ("PUT", "/v2/tts/tasks/{}/files") in server_routes
+    assert ("GET", "/v2/tts/files/{}/download") in server_routes
+    # ack 必须在浏览器校验之后由页面调用；接口层只负责发请求，不在这里做校验
+    assert "ttsAck" in text and "sha256" in text
 
 
 def test_owner_media_urls_are_real_routes(server_routes):

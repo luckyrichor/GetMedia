@@ -67,7 +67,7 @@ python3 tools/scan_forbidden.py heavy android/app/src/main android/app/src/free 
 - `deploy/`：生产部署模板；`tools/`：扫描、签名工具及测试。
 - `docs/reports/`：工作包报告；`docs/provenance.md` 与 `docs/reports/wp5-merge-map.md`：上游移植来源。
 
-## 当前进度（2026-11-29）
+## 当前进度（2026-11-30）
 
 **接手先看 [docs/HANDOVER.md](docs/HANDOVER.md)**——那份是唯一跟着版本走的现状说明（版本、基线、
 部署路径、踩坑、待办）。本节只给一个快照，细节与判据一律以 HANDOVER 为准。
@@ -75,10 +75,29 @@ python3 tools/scan_forbidden.py heavy android/app/src/main android/app/src/free 
 | 项 | 现状 |
 |---|---|
 | Android | `free` / `full` 两个包，**0.1.57 / versionCode 58**（tag `v0.1.57`），两台手机已装 |
-| 服务端 | release `20261129-4`，SQLite schema **23**，运行中 |
+| 服务端 | release `20261130-main-1`（源为 `main` 上的 squash 合并提交，见发布记录 `DEPLOY-SOURCE`），SQLite schema **23**，运行中 |
 | 线上协议 | 隐私说明 **v5**、用户协议 **v2**；`LibrarySyncGate.MIN_PRIVACY_FOR_SYNC = 5` |
 | 账号等级 | `free` / `full`（可有时效，默认 6 个月）/ `admin`（唯一 `luckyrichor`，永久） |
 | 测试基线 | Android **full 751 / free 467**（全 0 failed）、网页 vitest **268**、pytest **560 passed / 52 skipped** |
+
+### 语音合成（TTS）主干部署（2026-11-30）
+
+管理台「语音合成」页 + 服务端任务索引/队列/暂存 + Windows Worker 已于 2026-11-30 发布生产；
+功能分支 `feature/tts-windows-worker` 以 squash merge 合入 `main`，生产改由 `main` 构建。
+当前生产 release `20261130-main-1`，源提交 SHA 见发布记录 `DEPLOY-SOURCE`。
+运行、配置与回退步骤见 [docs/tts-worker.md](docs/tts-worker.md)。
+
+- **合并方式**：`git merge --squash`，只把分支净变更并进 `main`，运行逻辑沿用功能分支；
+  首次 TTS 发布 `20261130-tts-1` 对应功能分支提交 `a8b0df5`。
+- **E2E**：`.agent-tasks/tts-live-smoke/run-6-follow-through.log` 记 `E2E PASS`——训练产出 `model.pth` / `model.index`，
+  下载双端 SHA-256 一致，ACK 后暂存清空，登记后模型已出现在转换模型列表。Codex 另行核对 Windows 原件 SHA 匹配；
+  Windows 侧 `E:\TTS\PROGRESS.md` 已回查写好。
+- **功能面**：任务名搜索、队列、训练默认 40 kHz、Worker 子目录可配（`GETMEDIA_TTS_*_DIR`）以及越界/互相嵌套等边界测试均已核对。
+- **网页**：独立 Chromium 验收了管理员上传、重新打开任务、搜索，以及 full 用户无权访问；`build:owner` 与 **282** 项测试通过。
+- **Python**：补齐本机 Android SDK 环境变量后，`server/tests` 和 `tools/tests` 全量 **719 项通过**，包含 Unicode FAISS 回归。
+- **上线**：2026-11-30 部署 release `20261130-main-1`，API 健康、主库 schema 23；匿名 `/getmedia/owner/tts` 与 owner TTS API 均 404，公开配置 200；Windows Worker 心跳与能力清单（分离 5 / 声音 2 / f0 3 / 格式 5）已在生产确认。
+- **回退**：按本机发布记录将 `current` 指回 `20261130-tts-1`，重启本次切换的 GetMedia 单元，再核对 API 与 Worker 心跳。
+- **来源**：`main`（squash 合并 `feature/tts-windows-worker` 净变更）；CodeBuddy 实施，Codex 独立核验。
 
 ### 0.1.48 这一版做了什么
 
@@ -169,6 +188,18 @@ python3 tools/scan_forbidden.py heavy android/app/src/main android/app/src/free 
   流水账写 `docs/STATUS.local.md`（本机，不入库）。CLAUDE.md 只有一行 `@AGENTS.md`，不重复维护正文。
 
 ## 更新日志
+
+- 2026-11-30：**TTS 合入 main 并部署主干**——`feature/tts-windows-worker` 以 squash merge 并入 `main`，
+  生产换成 release `20261130-main-1`（源为 `main` 上的 squash 合并提交，SHA 见发布记录 `DEPLOY-SOURCE`）。
+  主库 schema 仍 23；匿名 owner/TTS 路由 404、公开配置 200；Windows Worker 心跳已在生产确认。
+  过渡版 `20261130-tts-1`（`a8b0df5`）保留作回退，不再是生产来源。
+
+- 2026-11-30：**TTS 发布生产**——release `20261130-tts-1`，源提交 `a8b0df5`（基于 `b1f70bb`），
+  `main` 保持 `b1f70bb`。主库 schema 仍 23；匿名 owner/TTS 路由 404、公开配置 200；
+  Windows Worker 心跳与能力清单已在生产确认。回退步骤见 [docs/tts-worker.md](docs/tts-worker.md)。
+
+- 2026-11-29：补「语音合成（TTS）阶段记录」——E2E 训练→下载校验→ACK→登记已通过，网页/后端/边界测试与独立 Chromium 验收
+  均核对，生产发布待用户同意。运行与回退见 [docs/tts-worker.md](docs/tts-worker.md)。
 
 - 2026-11-28：**0.1.48 / vc 49 已发布**（tag `v0.1.48`，GitHub Release 只挂免费版，两台手机已装）。
   本版修掉「手机上删本机导入的条目、云端那份没删」（`localIdentity` 补上 `local` 行的队列身份）、

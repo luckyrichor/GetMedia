@@ -140,20 +140,36 @@ describe('owner 认证壳', () => {
     }
   });
 
-  test('管理员：多出「权限管理」「邀请码」两栏，页头带绿色标识', async () => {
+  test('管理员：多出「权限管理」「邀请码」等管理员栏，页头带绿色标识', async () => {
     server({ 'GET /v2/config/owner': { json: CONFIG }, 'GET /account/me': { json: ADMIN_ME } });
     mount();
     await until(() => text().includes('概览'));
-    // 十一个栏目：七栏通用 + 四个管理员专属页
-    expect(SECTIONS.length).toBe(11);
+    // 十二个栏目：七栏通用 + 五个管理员专属页（语音合成再限定唯一登录名）
+    expect(SECTIONS.length).toBe(12);
     const nav = Array.from(document.querySelectorAll('nav.side a')).map((a) => a.textContent);
     // 用户定的顺序：概览 → 权限管理 → 邀请码 → 平台授权 → 媒体库 → 单个提取 → 批量提取 →
-    // 定时任务 → Agent → AI 视频 → 反馈邮件箱 → 库维护
+    // 定时任务 → Agent → AI 视频 → 语音合成 → 反馈邮件箱 → 库维护
     expect(nav).toEqual([
       '概览', '权限管理', '邀请码', '平台授权', '媒体库', '单个提取', '批量提取',
-      '定时任务', 'Agent', 'AI 视频', '反馈邮件箱', '库维护',
+      '定时任务', 'Agent', 'AI 视频', '语音合成', '反馈邮件箱', '库维护',
     ]);
     expect(document.querySelector('.top .tag.admin')?.textContent).toBe('管理员');
+  });
+
+  test('语音合成只对 admin 且 login_name=luckyrichor 展示；其他管理员看不到导航、概览卡与页面', async () => {
+    const other = { ...ADMIN_ME, login_name: 'another_admin' };
+    server({ 'GET /v2/config/owner': { json: CONFIG }, 'GET /account/me': { json: other } });
+    mount();
+    await until(() => text().includes('概览'));
+
+    expect(text()).not.toContain('语音合成');
+    expect(Array.from(document.querySelectorAll('.sec-card')).some((c) => c.textContent?.includes('语音合成'))).toBe(false);
+
+    cleanup();
+    mount('/tts');
+    await until(() => text().includes('页面不存在'));
+    expect(text()).not.toContain('Windows TTS');
+    expect(callKeys().some((k) => k.includes('/v2/tts'))).toBe(false);
   });
 
   test('概览：五张配置卡数值不变，栏目改成整张可点的卡片', async () => {

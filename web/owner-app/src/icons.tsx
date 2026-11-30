@@ -163,6 +163,16 @@ function IconAi(p: IconProps) {
   );
 }
 
+/** 语音合成：声波 */
+function IconTts(p: IconProps) {
+  return (
+    <Svg {...p}>
+      <path d="M4 10.5v3M7.2 7.5v9M10.4 4.8v14.4M13.6 7.5v9M16.8 10.5v3" />
+      <path d="M20 9.4a3.4 3.4 0 0 1 0 5.2" />
+    </Svg>
+  );
+}
+
 /** 路径 → 图标。没登记的路径（将来新加的栏目）退回「概览」那格，不空着。 */
 const ICONS: Record<string, (p: IconProps) => JSX.Element> = {
   '/': IconOverview,
@@ -177,6 +187,7 @@ const ICONS: Record<string, (p: IconProps) => JSX.Element> = {
   '/platforms': IconPlatforms,
   '/maintenance': IconMaintenance,
   '/ai': IconAi,
+  '/tts': IconTts,
 };
 
 /** 按栏目路径取图标：导航项与「栏目」卡片用同一个，位置不同但形状对得上。 */

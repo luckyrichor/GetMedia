@@ -102,3 +102,50 @@ def admin_token(env):
     if tok is None:
         tok = env._admin_token = make_admin(env)
     return tok
+
+
+@pytest.fixture
+def tts_env(tmp_path):
+    """启用 TTS 的环境：唯一管理员叫 luckyrichor，工作机用 TestClient 直连同一个库。
+
+    暂存上限压到 1 KiB，方便在用例里精确触发容量拒绝；单文件上限 100 KB。
+    """
+    from getmedia.tts_worker_app import create as create_worker
+    from sqlalchemy import text
+
+    legal = tmp_path / "legal"
+    legal.mkdir()
+    for f in ("user-agreement.md", "privacy-policy.md"):
+        shutil.copy(ROOT / "docs" / "legal" / f, legal / f)
+    settings = testing_settings(tmp_path, legal).with_(
+        tts_enabled=True,
+        tts_worker_token="worker-secret",
+        tts_worker_hosts=("testclient",),
+        tts_staging_limit_bytes=1024,
+        tts_max_file_bytes=100_000,
+        tts_lease_seconds=60,
+        tts_online_seconds=60,
+    )
+    clock, alerts = Clock(), RecordingAlertSink()
+    app = create_app(settings, clock=clock, alerts=alerts)
+    app.state.runtime.write(registration_open=True)
+    client = TestClient(app, base_url="https://testserver")
+
+    class E:
+        pass
+
+    e = E()
+    e.settings, e.clock, e.alerts, e.app, e.client = settings, clock, alerts, app, client
+    e.tmp, e.svc = tmp_path, app.state.svc
+
+    res = register(e, name="luckyrichor")
+    token = res.json()["session"]["token"]
+    uid = client.get("/account/me", headers=hdr(token)).json()["id"]
+    with app.state.engine.begin() as c:
+        c.execute(text("UPDATE users SET tier='admin' WHERE id=:u"), {"u": uid})
+    e.admin_token = token
+    e.h = hdr(token)
+    e.worker = create_worker(settings, clock=clock)
+    e.wclient = TestClient(e.worker, base_url="https://worker")
+    e.wh = {"Authorization": f"Bearer {settings.tts_worker_token}"}
+    return e
