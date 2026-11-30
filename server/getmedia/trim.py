@@ -6,9 +6,13 @@
 
 三条裁剪路径（选哪条由调用方按 ``media_type`` / ``precise`` 决定）：
 
-- **视频快速**（``precise=False``）：``-c copy``。不重编码，秒级完成，但切点只能落在
-  关键帧上——单段可能前后多出 1–3 秒。多段是"逐段切到临时文件，再用 concat 拼"，
-  因为 ``-c copy`` 配不了 ``filter_complex``（滤镜必须先解码）。
+- **视频快速**（``precise=False``）：``-c copy``。不重编码，秒级完成，但只能在关键帧上
+  起切，所以**先把每段的两端吸附到关键帧**（起点退到前一个、终点推到后一个），再按吸附
+  后的区间切——不吸附的话 ffmpeg 会把每段都悄悄拉长到"前一个关键帧 → 请求终点"，
+  实测请求 4 秒能切出 10 秒。多段是"逐段切到临时文件，再用 concat 拼"，因为 ``-c copy``
+  配不了 ``filter_complex``（滤镜必须先解码）。两种吸附后"其实没剪成"的情况会报
+  ``need_precise`` 让用户勾精确，而不是默默给一个错的结果：整段都切不动（关键帧太稀疏）、
+  以及要剪掉的间隔比关键帧间隔还短（两段会并成一段）。返回的时长是**量出来的**真实时长。
 - **视频精确**（``precise=True``）：每段重新编码（libx264 + aac），切点准到帧，
   代价是 1 GB 视频要跑几分钟。多段同样逐段编码后 concat——各段参数完全一致，
   所以拼接可以继续走 ``-c copy``。
@@ -33,6 +37,7 @@ import re
 import subprocess
 import uuid
 from array import array
+from bisect import bisect_left, bisect_right
 from pathlib import Path
 
 # 段长下限：低于这个值的片段在界面上也拖不出来，留着只会产出爆音或空文件
@@ -167,6 +172,83 @@ def _concat(parts: list[Path], dest: Path, out_dir: Path, *, timeout: float) -> 
         listing.unlink(missing_ok=True)
 
 
+def keyframe_times(path: Path, *, timeout: float = 120.0) -> list[float] | None:
+    """视频关键帧时间点（秒，升序）。读不到返回 ``None``（调用方按"吸附不了"处理）。
+
+    ``-skip_frame nokey`` 只解关键帧的包头，1 小时的视频也是秒级。
+    """
+    try:
+        out = subprocess.run(
+            [probe_binary(), "-v", "error", "-select_streams", "v:0",
+             "-skip_frame", "nokey", "-show_entries", "frame=pts_time",
+             "-of", "default=nw=1:nk=1", str(path)],
+            capture_output=True, timeout=timeout, text=True, check=True,
+        ).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    times: list[float] = []
+    for line in out.splitlines():
+        try:
+            value = float(line.strip())
+        except ValueError:
+            continue
+        if value >= 0:
+            times.append(value)
+    return times or None
+
+
+def snap_to_keyframes(segments: list[tuple[int, int]], keys: list[float],
+                      *, duration_ms: int | None = None) -> list[tuple[int, int]]:
+    """把段的两端吸附到关键帧：起点退到**前一个**关键帧，终点推到**后一个**关键帧。
+
+    为什么必须吸附：``-c copy`` 只能在关键帧上起切。输入侧 ``-ss`` 落在两个关键帧之间时，
+    ffmpeg 会从**前一个关键帧**开始拷，``-t`` 却按请求的起点算——实测请求 4 秒能切出
+    10 秒（每段都被悄悄拉长到"前一个关键帧 → 请求终点"）。与其让 ffmpeg 自作主张，
+    不如先把端点对齐好，切出来的时长就是真的。
+
+    终点为什么往后推而不是往前收：往后推保证**用户要的那段一定在里面**（多留一点画面），
+    往前收会悄悄换成别的内容——少几秒能接受，切错段不能。
+    """
+    if not keys:
+        return segments
+    key_ms = sorted({int(round(k * 1000)) for k in keys})
+    out: list[tuple[int, int]] = []
+    for start, end in segments:
+        i = bisect_right(key_ms, start) - 1
+        begin = key_ms[i] if i >= 0 else 0
+        j = bisect_left(key_ms, end)
+        finish = key_ms[j] if j < len(key_ms) else (duration_ms if duration_ms is not None else end)
+        if duration_ms is not None:
+            finish = min(finish, duration_ms)
+        if finish - begin >= MIN_SEGMENT_MS:
+            out.append((begin, finish))
+    if not out:
+        return []
+    # 吸附后相邻两段可能重叠（同一个关键帧区间里切了两刀），并起来
+    out.sort()
+    merged: list[list[int]] = [list(out[0])]
+    for begin, finish in out[1:]:
+        if begin <= merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], finish)
+        else:
+            merged.append([begin, finish])
+    return [(a, b) for a, b in merged]
+
+
+def _cut(src: Path, dest: Path, start: int, end: int, *, maps: list[str], codec: list[str],
+         input_seek: bool, timeout: float, faststart: bool = False) -> None:
+    """切一段。``input_seek`` 为假时改成输出侧 seek（关键帧信息拿不到时的退路）。
+
+    刻意**不加** ``-avoid_negative_ts make_zero``：带 B 帧的视频首包 DTS 是负的，
+    make_zero 会把整段 PTS 一起往后推，于是文件开头多出一段空白、时长也虚长
+    （实测 1 秒的段变成 1.2 秒）。交给 mp4 复用器写编辑列表更干净，拼接也照样能用。
+    """
+    span = ["-ss", f"{start / 1000:.3f}", "-t", f"{(end - start) / 1000:.3f}"]
+    head = [*span, "-i", str(src)] if input_seek else ["-i", str(src), *span]
+    tail = ["-movflags", "+faststart"] if faststart else []
+    _run([*head, *maps, *codec, *tail, str(dest)], timeout=timeout)
+
+
 def run(src: Path, out_dir: Path, segments: list[tuple[int, int]], media_type: str, *,
         precise: bool = False, timeout: float = 1800.0, cancelled=None) -> tuple[Path, float]:
     """按段裁出一个新文件，返回（路径, 时长秒）。``out_dir`` 由调用方负责清理。"""
@@ -180,12 +262,37 @@ def run(src: Path, out_dir: Path, segments: list[tuple[int, int]], media_type: s
     maps = ["-map", "0:a:0?"] if media_type == "audio" else ["-map", "0:v:0?", "-map", "0:a:0?"]
     codec = _AAC if media_type == "audio" else ([*_X264, *_AAC] if reencode else ["-c", "copy"])
 
-    if len(segments) == 1 and not reencode:
+    input_seek = True
+    if not reencode:
+        total = probe_duration(src)
+        total_ms = int(round(total * 1000)) if total else None
+        keys = keyframe_times(src)
+        if keys is None:
+            # 关键帧读不到（罕见）：退回输出侧 seek，至少时长是对的
+            input_seek = False
+        else:
+            snapped = snap_to_keyframes(segments, keys, duration_ms=total_ms)
+            if not snapped:
+                raise TrimError("need_precise", "这一段里没有可切的关键帧，勾选「精确到帧」再试", 409)
+            # 吸附后段数变少 = 用户要剪掉的某段间隔被关键帧吃掉了（两段并成了一段），
+            # 那一段就等于没剪。这种情况必须说清楚，不能默默给一个"没剪掉"的结果。
+            if len(snapped) < len(segments):
+                raise TrimError("need_precise",
+                                "快速模式只能按关键帧切，这两段之间的间隔剪不掉；勾选「精确到帧」再试", 409)
+            # 关键帧稀疏到"整段都切不动"（吸附后就是整个文件）：这时候给用户一个
+            # 原样返回的文件只会让人以为剪成功了，不如直接说清楚要勾精确。
+            if (total_ms and len(snapped) == 1 and snapped[0] == (0, total_ms)
+                    and segments != snapped):
+                raise TrimError("need_precise", "这个文件的关键帧太稀疏，快速模式切不动，请勾选「精确到帧」", 409)
+            segments = snapped
+
+    if len(segments) == 1:
         start, end = segments[0]
-        _run(["-ss", f"{start / 1000:.3f}", "-t", f"{(end - start) / 1000:.3f}",
-              "-i", str(src), *maps, *codec, "-avoid_negative_ts", "make_zero",
-              "-movflags", "+faststart", str(dest)], timeout=timeout)
-        return dest, (end - start) / 1000
+        _cut(src, dest, start, end, maps=maps, codec=codec, input_seek=input_seek,
+             timeout=timeout, faststart=True)
+        if not dest.is_file() or dest.stat().st_size <= 0:
+            raise TrimError("empty_output", "裁出来的文件是空的，可能是源文件不完整", 502)
+        return dest, _duration_of(dest, segments)
 
     parts: list[Path] = []
     try:
@@ -193,9 +300,7 @@ def run(src: Path, out_dir: Path, segments: list[tuple[int, int]], media_type: s
             if cancelled is not None and cancelled():
                 raise TrimError("cancelled", "已取消", 409)
             part = out_dir / f"part{index:02d}.{ext}"
-            _run(["-ss", f"{start / 1000:.3f}", "-t", f"{(end - start) / 1000:.3f}",
-                  "-i", str(src), *maps, *codec, "-avoid_negative_ts", "make_zero",
-                  str(part)], timeout=timeout)
+            _cut(src, part, start, end, maps=maps, codec=codec, input_seek=input_seek, timeout=timeout)
             parts.append(part)
         if len(parts) == 1:
             parts[0].replace(dest)
@@ -206,7 +311,19 @@ def run(src: Path, out_dir: Path, segments: list[tuple[int, int]], media_type: s
             part.unlink(missing_ok=True)
     if not dest.is_file() or dest.stat().st_size <= 0:
         raise TrimError("empty_output", "裁出来的文件是空的，可能是源文件不完整", 502)
-    return dest, sum(b - a for a, b in segments) / 1000
+    return dest, _duration_of(dest, segments)
+
+
+def _duration_of(path: Path, segments: list[tuple[int, int]]) -> float:
+    """真实时长：先量文件，量不出来才退回"段的长度之和"。
+
+    为什么要量：``-c copy`` 的产物时长会跟着 B 帧重排深度多出零点几秒，AAC 重编码
+    也有一帧的补白。库里存的时长要跟文件对得上，否则时间轴、统计、下次裁剪全跟着错。
+    """
+    actual = probe_duration(path)
+    if actual:
+        return round(actual, 3)
+    return round(sum(b - a for a, b in segments) / 1000, 3)
 
 
 # ---------------------------------------------------------------- 波形

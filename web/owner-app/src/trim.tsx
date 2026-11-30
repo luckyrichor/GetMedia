@@ -647,13 +647,19 @@ function TrimBody({ targets, first, onClose, onDone }: {
               覆盖服务器文件
             </label>
             {first.mediaType === 'video' && (
-              <label class="trim-radio" title="不勾选时按关键帧切，秒级完成，切点可能差 1–3 秒">
+              <label class="trim-radio" title="不勾选时按关键帧切，秒级完成；切点会对齐到关键帧，会多留一点画面">
                 <input type="checkbox" checked={precise}
                        onChange={(e) => setPrecise((e.target as HTMLInputElement).checked)} />
                 精确到帧（较慢）
               </label>
             )}
           </div>
+          {first.mediaType === 'video' && !precise && (
+            <p class="small muted">
+              快速模式只能按关键帧切：切点会向外对齐，可能多留一两秒；要剪掉的间隔很短时服务端会
+              提示改用「精确到帧」。
+            </p>
+          )}
           {mode === 'overwrite' && (
             <p class="small muted">
               覆盖只改服务器这一份；手机本地已有的文件不会跟着变，需要在手机上重新下载。

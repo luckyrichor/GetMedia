@@ -66,12 +66,14 @@ def env(tmp_path):
 
 # ---------------------------------------------------------------- 素材
 
-def make_video(path: Path, *, seconds: int = 3) -> Path:
+def make_video(path: Path, *, seconds: int = 3, gop: int = 10) -> Path:
+    """``gop=10`` = 每 1 秒一个关键帧（10 fps）：快速模式只能在关键帧上起切，
+    夹具里给足关键帧，切点才可预期；测"关键帧稀疏"的用例传 ``gop=250``。"""
     subprocess.run([ff.binary(), "-v", "error", "-y",
                     "-f", "lavfi", "-i", f"testsrc=duration={seconds}:size=160x120:rate=10",
                     "-f", "lavfi", "-i", f"sine=frequency=440:duration={seconds}",
-                    "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest",
-                    str(path)], check=True, timeout=120)
+                    "-c:v", "libx264", "-pix_fmt", "yuv420p", "-g", str(gop),
+                    "-c:a", "aac", "-shortest", str(path)], check=True, timeout=120)
     return path
 
 
@@ -99,6 +101,19 @@ class FileResolver(FakeResolver):
     def __init__(self, path: Path):
         super().__init__()
         self.payload = path.read_bytes()
+
+
+def _track_file(env, track_id: int) -> Path:
+    """查库拿条目在服务器上的真实路径（MediaStore 没挂在 app.state 上，
+    测试里不想为了断言一个时长再包一层接口）。"""
+    from sqlalchemy import text
+
+    uid = _uid(env)
+    with env.app.state.engine.begin() as c:
+        row = c.execute(text("SELECT storage, media_path FROM tracks WHERE id=:i AND user_id=:u"),
+                        {"i": track_id, "u": uid}).first()
+    base = env.settings.media_dir if row[0] == "archive" else env.settings.cache_dir
+    return Path(base) / row[1]
 
 
 def upload_track(env, path: Path, *, media_type: str, title: str = "原始标题",
@@ -151,6 +166,19 @@ def test_segments_limit():
         ff.normalize_segments(raw)
 
 
+def test_snap_to_keyframes():
+    keys = [0.0, 1.0, 2.0, 3.0]
+    # 起点退到前一个关键帧、终点推到后一个关键帧：用户要的那段一定在里面
+    assert ff.snap_to_keyframes([(400, 1400)], keys, duration_ms=4000) == [(0, 2000)]
+    assert ff.snap_to_keyframes([(0, 1000)], keys, duration_ms=4000) == [(0, 1000)]
+    # 尾巴超出最后一个关键帧：收到文件时长
+    assert ff.snap_to_keyframes([(2500, 3900)], keys, duration_ms=4000) == [(2000, 4000)]
+    # 同一个关键帧区间里切两刀 → 吸附后重叠，合并成一段
+    assert ff.snap_to_keyframes([(100, 400), (500, 900)], keys, duration_ms=4000) == [(0, 1000)]
+    # 没有关键帧信息就原样返回（调用方会退回输出侧 seek）
+    assert ff.snap_to_keyframes([(400, 1400)], []) == [(400, 1400)]
+
+
 # ---------------------------------------------------------------- 权限
 
 def test_free_account_cannot_trim(env):
@@ -168,11 +196,11 @@ def test_free_account_cannot_trim(env):
 def test_copy_trim_creates_local_track(env, video):
     tid = upload_track(env, video, media_type="video")
     r = submit(env, {"source": {"kind": "track", "track_id": tid},
-                     "segments": [[500, 1500]], "mode": "copy", "title": "剪过的"})
+                     "segments": [[1000, 2000]], "mode": "copy", "title": "剪过的"})
     assert r.status_code == 202, r.text
     job = wait(env, r.json()["id"])
     assert job["status"] == "done", job
-    assert job["duration_sec"] == pytest.approx(1.0, abs=0.35)
+    assert job["duration_sec"] == pytest.approx(1.0, abs=0.2)
     new_id = job["result_track_id"]
     assert new_id and new_id != tid
 
@@ -181,7 +209,7 @@ def test_copy_trim_creates_local_track(env, video):
     assert track["title"] == "剪过的"
     assert track["storage"] == "archive"
     assert track["has_file"] is True
-    assert track["duration_sec"] == pytest.approx(1.0, abs=0.35)
+    assert track["duration_sec"] == pytest.approx(1.0, abs=0.2)
     # 原条目不动
     origin = env.client.get(f"/v2/tracks/{tid}", headers=hdr(env.token)).json()
     assert origin["bytes"] > 0 and origin["title"] == "原始标题"
@@ -191,10 +219,62 @@ def test_copy_trim_creates_local_track(env, video):
 def test_multi_segment_copy_concatenates(env, video):
     tid = upload_track(env, video, media_type="video")
     r = submit(env, {"source": {"kind": "track", "track_id": tid},
-                     "segments": [[0, 800], [2000, 2800]]})
+                     "segments": [[0, 1000], [2000, 3000]]})
     job = wait(env, r.json()["id"])
     assert job["status"] == "done", job
-    assert job["duration_sec"] == pytest.approx(1.6, abs=0.4)
+    assert job["duration_sec"] == pytest.approx(2.0, abs=0.25)
+    # 两段各 1 秒，拼出来也必须是 2 秒左右——吸附之后不能翻倍（曾经因为输入侧 -ss 被
+    # ffmpeg 拉回前一个关键帧，4 秒的请求切出过 10 秒，而接口还报 4 秒）
+    found = _track_file(env, job["result_track_id"])
+    actual = ff.probe_duration(found)
+    assert actual == pytest.approx(2.0, abs=0.35), actual
+
+
+@needs_ffmpeg
+def test_copy_trim_snaps_to_keyframes(env, video):
+    """切点不落在关键帧上：起点退到前一个、终点推到后一个，返回的时长是吸附后的真实值。"""
+    tid = upload_track(env, video, media_type="video")
+    r = submit(env, {"source": {"kind": "track", "track_id": tid},
+                     "segments": [[400, 1400]]})
+    job = wait(env, r.json()["id"])
+    assert job["status"] == "done", job
+    # 关键帧在 0/1/2/3 秒：400 ms 退到 0，1400 ms 推到 2000 ms。
+    # 容差 0.35 是因为 -c copy 的产物还要算上 B 帧重排的零点几秒（10 fps 下 2 帧 = 0.2 秒）。
+    assert job["duration_sec"] == pytest.approx(2.0, abs=0.35)
+
+
+@needs_ffmpeg
+def test_gap_shorter_than_keyframe_interval_asks_for_precise(env, video):
+    """两段之间的间隔比关键帧间隔还短：吸附后两段会并成一段，等于没剪掉——
+    这时候必须报错让用户勾「精确」，不能默默返回一个"间隔还在"的文件。"""
+    tid = upload_track(env, video, media_type="video")
+    r = submit(env, {"source": {"kind": "track", "track_id": tid},
+                     "segments": [[1000, 2000], [2200, 3000]]})
+    job = wait(env, r.json()["id"])
+    assert job["status"] == "failed", job
+    assert job["error_code"] == "need_precise"
+    ok = submit(env, {"source": {"kind": "track", "track_id": tid},
+                      "segments": [[1000, 2000], [2200, 3000]], "precise": True})
+    done = wait(env, ok.json()["id"])
+    assert done["status"] == "done", done
+    # 精确模式是逐段重编码，间隔真的剪掉了：两段各 1 秒、去掉 0.2 秒的间隔
+    assert done["duration_sec"] == pytest.approx(1.8, abs=0.25)
+
+
+@needs_ffmpeg
+def test_sparse_keyframes_ask_for_precise(env, tmp_path):
+    """整个文件只有开头一个关键帧：快速模式根本切不动，要明说要勾「精确到帧」。"""
+    src = make_video(tmp_path / "sparse.mp4", gop=250)
+    tid = upload_track(env, src, media_type="video")
+    r = submit(env, {"source": {"kind": "track", "track_id": tid},
+                     "segments": [[500, 1500]]})
+    job = wait(env, r.json()["id"])
+    assert job["status"] == "failed", job
+    assert job["error_code"] == "need_precise"
+    # 勾上精确就能剪
+    ok = submit(env, {"source": {"kind": "track", "track_id": tid},
+                      "segments": [[500, 1500]], "precise": True})
+    assert wait(env, ok.json()["id"])["status"] == "done"
 
 
 @needs_ffmpeg
