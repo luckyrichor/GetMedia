@@ -157,7 +157,8 @@ val cloudSync: CloudSyncHook = object : CloudSyncHook {
     override fun keepRemoteRemoved(context: Context, ask: CloudRemovedAsk) =
         LibrarySyncRunner.keepRemoteRemoved(context, ask)
 
-    override fun dismissRemoteRemoved(ask: CloudRemovedAsk) = LibrarySyncRunner.dismissRemoteRemoved(ask)
+    override fun removeRemoteRemoved(context: Context, ask: CloudRemovedAsk) =
+        LibrarySyncRunner.removeRemoteRemoved(context, ask)
 }
 
 /**

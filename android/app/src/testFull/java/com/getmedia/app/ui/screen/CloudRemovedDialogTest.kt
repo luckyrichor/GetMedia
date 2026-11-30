@@ -29,10 +29,11 @@ import kotlin.math.abs
 /**
  * 「云端已移除 N 项」弹窗的两个按钮在视觉上必须分得出主次（0.1.14）。
  *
- * 之前两个都是 `TextButton`：源码里「保留本机文件」是 `confirmButton`（靠右），
+ * 之前两个都是 `TextButton`：源码里「保留」是 `confirmButton`（靠右），
  * 但两键同色同字重、都没有填充色，用户看不出哪个是默认项——真机验收时就是这么记的。
  * 现在主操作是填充底色的 `Button`，这里把主色像素占比钉住：主按钮必须有一块底色，
- * 次要按钮必须一点底色都没有。
+ * 次要按钮必须一点底色都没有。0.1.58 起次要按钮从「稍后处理」换成「删除」——
+ * "稍后"不改任何状态，标记留着，于是每次启动都再问一遍。
  *
  * 用 `decorView.draw(Canvas)` 取像素：`captureToImage` 在 Robolectric 下会卡在
  * forceRedraw 超时（弹窗又是独立窗口，抓不到），这条路线和 `BackupCardRenderTest` 一致。
@@ -60,7 +61,7 @@ class CloudRemovedDialogTest {
                 Column(Modifier.padding(24.dp)) {
                     when (which) {
                         "keep" -> CloudRemovedKeepButton {}
-                        else -> CloudRemovedSnoozeButton {}
+                        else -> CloudRemovedDeleteButton {}
                     }
                 }
             }
@@ -106,17 +107,19 @@ class CloudRemovedDialogTest {
         saveShot("keep-primary.png")
         val ratio = primaryRatio()
         println("[fill] keep=$ratio")
-        rule.onNodeWithText("保留本机文件").assertExists()
-        assertTrue("主按钮应当有填充底色，实测主色占比 $ratio", ratio > 0.01f)
+        rule.onNodeWithText("保留").assertExists()
+        // 0.1.58 起文案从「保留本机文件」缩到「保留」，按钮变窄、填充像素跟着少了一半，
+        // 阈值从 0.01 放到 0.003（纯文字按钮那边实测 < 0.001，仍然分得开）。
+        assertTrue("主按钮应当有填充底色，实测主色占比 $ratio", ratio > 0.003f)
     }
 
     @Test
-    fun snoozeButtonHasNoFilledBackground() {
-        renderButtons("snooze")
-        saveShot("snooze-secondary.png")
+    fun deleteButtonHasNoFilledBackground() {
+        renderButtons("remove")
+        saveShot("remove-secondary.png")
         val ratio = primaryRatio()
-        println("[fill] snooze=$ratio")
-        rule.onNodeWithText("稍后处理").assertExists()
+        println("[fill] remove=$ratio")
+        rule.onNodeWithText("删除").assertExists()
         assertTrue("次要按钮不该有填充底色，实测主色占比 $ratio", ratio < 0.001f)
     }
 
@@ -124,37 +127,37 @@ class CloudRemovedDialogTest {
     fun dialogKeepsWordingAndBothActions() {
         rule.setContent {
             GetMediaTheme(darkTheme = false) {
-                CloudRemovedDialog(ask = ask, onKeep = {}, onDismiss = {})
+                CloudRemovedDialog(ask = ask, onKeep = {}, onRemove = {})
             }
         }
         rule.onNodeWithText("云端已移除 3 项").assertExists()
         rule.onNodeWithText("这些条目已在网页端删除", substring = true).assertExists()
         rule.onNodeWithText("这次小棉袄要挨打了", substring = true).assertExists()
         rule.onNodeWithText("本机独有", substring = true).assertExists()
-        rule.onNodeWithText("保留本机文件").assertExists()
-        rule.onNodeWithText("稍后处理").assertExists()
+        rule.onNodeWithText("保留").assertExists()
+        rule.onNodeWithText("删除").assertExists()
     }
 
     @Test
     fun clickingEachButtonCallsItsOwnCallback() {
         val kept = mutableListOf<String>()
-        val dismissed = mutableListOf<String>()
+        val removed = mutableListOf<String>()
         rule.setContent {
             GetMediaTheme(darkTheme = false) {
                 CloudRemovedDialog(
                     ask = ask,
                     onKeep = { kept += "keep" },
-                    onDismiss = { dismissed += "dismiss" },
+                    onRemove = { removed += "remove" },
                 )
             }
         }
 
-        rule.onNodeWithText("保留本机文件").performClick()
+        rule.onNodeWithText("保留").performClick()
         assertEquals(listOf("keep"), kept)
-        assertTrue("点主按钮不该触发稍后处理", dismissed.isEmpty())
+        assertTrue("点主按钮不该触发删除", removed.isEmpty())
 
-        rule.onNodeWithText("稍后处理").performClick()
-        assertEquals(listOf("dismiss"), dismissed)
+        rule.onNodeWithText("删除").performClick()
+        assertEquals(listOf("remove"), removed)
         assertEquals(1, kept.size)
     }
 }

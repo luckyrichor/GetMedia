@@ -98,11 +98,11 @@ interface CloudSyncHook {
     /** 用户在询问里点了"暂不上传"：该账号以后不再问，也不再自动传。 */
     fun declineUpload(context: Context, ask: CloudUploadAsk)
 
-    /** 云端墓碑确认里点"保留本机文件"：脱钩、保留文件与整理信息。 */
+    /** 云端墓碑确认里点"保留"：脱钩、保留文件与整理信息。 */
     fun keepRemoteRemoved(context: Context, ask: CloudRemovedAsk)
 
-    /** 关闭墓碑确认：什么都不改，下次同步再说。 */
-    fun dismissRemoteRemoved(ask: CloudRemovedAsk)
+    /** 云端墓碑确认里点"删除"：连同本机文件一起移除（与逐项删除等价）。 */
+    fun removeRemoteRemoved(context: Context, ask: CloudRemovedAsk)
 }
 
 /** 一次"本机独有条目要不要上传"的询问。文案由 full 的实现渲染，`main` 只递数据。 */

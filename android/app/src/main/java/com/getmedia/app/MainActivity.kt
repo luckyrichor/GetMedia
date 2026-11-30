@@ -209,13 +209,13 @@ class MainActivity : ComponentActivity() {
                                 onDismiss = { com.getmedia.app.data.cloud.cloudSync.dismissUpload(ask) },
                             )
                         }
-                        // 云端墓碑：只提示、不删文件；默认保留本机。
+                        // 云端墓碑：保留（脱钩留文件）或删除（连同本机文件一起移除），两个动作都会清标记。
                         val removedAsk by com.getmedia.app.data.cloud.cloudSync.remoteRemovedAsk.collectAsState()
                         removedAsk?.let { ask ->
                             com.getmedia.app.ui.ownerGate.RemoteRemoved(
                                 ask = ask,
                                 onKeep = { com.getmedia.app.data.cloud.cloudSync.keepRemoteRemoved(this@MainActivity, ask) },
-                                onDismiss = { com.getmedia.app.data.cloud.cloudSync.dismissRemoteRemoved(ask) },
+                                onRemove = { com.getmedia.app.data.cloud.cloudSync.removeRemoteRemoved(this@MainActivity, ask) },
                             )
                         }
                         // 新版本提示：服务端 config 里的 latest / min_version（免费版也能查）。

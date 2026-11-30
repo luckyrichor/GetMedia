@@ -58,10 +58,10 @@ val ownerGate: OwnerGate = object : OwnerGate {
     override fun UploadAsk(ask: CloudUploadAsk, onUpload: () -> Unit, onDecline: () -> Unit, onDismiss: () -> Unit) =
         UploadAskDialog(ask = ask, onUpload = onUpload, onDecline = onDecline, onDismiss = onDismiss)
 
-    /** 云端墓碑确认：默认保留本机文件，关闭只是稍后处理。 */
+    /** 云端墓碑确认：保留（脱钩留文件）或删除（连同本机文件一起移除）。 */
     @Composable
-    override fun RemoteRemoved(ask: CloudRemovedAsk, onKeep: () -> Unit, onDismiss: () -> Unit) =
-        CloudRemovedDialog(ask = ask, onKeep = onKeep, onDismiss = onDismiss)
+    override fun RemoteRemoved(ask: CloudRemovedAsk, onKeep: () -> Unit, onRemove: () -> Unit) =
+        CloudRemovedDialog(ask = ask, onKeep = onKeep, onRemove = onRemove)
 
     @Composable
     override fun AdditionalBackupSettings() = LibrarySyncSettings()

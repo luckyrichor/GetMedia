@@ -305,6 +305,13 @@ sqlite3 "file:路径.db?mode=ro&immutable=1" "…"
   （手势挂在 LazyColumn 上，见 `LibraryTrackList`），一旦按字段排序，顺序由字段说了算、拖动没意义，
   长按就改成进入多选。这两件事互斥，`dragEnabled` 与 `longPressSelects` 必须一个是 true 一个是 false，
   否则长按会同时起拖动和选中两个手势。类别视图那个小列表一直是长按多选（`longPressSelects = true`）。
+- **`remote_marks` 不会跟着行一起消失（0.1.58）**：这张表按 `remote_id` 记「云端已移除但本机还有」，
+  删 `tracks` 行、纯镜像被静默移除、脱钩后 `serverId` 清空，**都不会连带删标记**。所以摆
+  「云端已移除 N 项」之前必须先用 `splitMarksByLiveRows(marks, liveRemoteIds)` 分一次，
+  只问本机还真的有这一行的那些，孤儿标记当场 `dropMark`。以前不分，真机上就成了死循环：
+  条目早删了、标记还在，每次启动都拿它再问一遍，还挂着「保留本机文件」这个无从保留的选项。
+  同一个弹窗也不再有「稍后处理」（0.1.58）：那个出口什么都不改、标记留着，等于保证下次还弹；
+  现在只有「保留」（脱钩留文件）和「删除」（连文件一起移除），两条路都清标记。
 - `org.json.optString` 对 JSON `null` 返回字符串 `"null"`，`ifBlank` 拦不住 → 用统一的 `JSONObject.text()`。
 - versionCode 同号或降号，覆盖安装会被系统拒绝。
 - Robolectric 里 `runBlocking` 占主线程时，`withContext(Dispatchers.Main)` 会死锁，测试要

@@ -78,10 +78,11 @@ interface OwnerGate {
      * 「云端已移除 N 项，本机文件还在」的批量确认（P0-2 阶段 5）。
      *
      * - `free`：空实现——免费版没有服务器曲库，这个状态不可能出现；
-     * - `full`：默认主操作是「保留本机文件」，关闭只是稍后处理，不删任何文件。
+     * - `full`：两个动作都必须有结果——「保留」脱钩留文件，「删除」连同本机文件一起移除。
+     *   没有"稍后处理"（0.1.58）：那个出口不改任何状态，标记留着，于是每次启动都再问一遍。
      */
     @Composable
-    fun RemoteRemoved(ask: CloudRemovedAsk, onKeep: () -> Unit, onDismiss: () -> Unit)
+    fun RemoteRemoved(ask: CloudRemovedAsk, onKeep: () -> Unit, onRemove: () -> Unit)
 
     @Composable
     fun AdditionalBackupSettings()

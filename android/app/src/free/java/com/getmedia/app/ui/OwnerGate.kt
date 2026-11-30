@@ -45,7 +45,7 @@ val ownerGate: OwnerGate = object : OwnerGate {
 
     /** 免费版没有服务器曲库，不会出现"云端已移除"的确认。 */
     @Composable
-    override fun RemoteRemoved(ask: com.getmedia.app.data.cloud.CloudRemovedAsk, onKeep: () -> Unit, onDismiss: () -> Unit) = Unit
+    override fun RemoteRemoved(ask: com.getmedia.app.data.cloud.CloudRemovedAsk, onKeep: () -> Unit, onRemove: () -> Unit) = Unit
 
     @Composable
     override fun AdditionalBackupSettings() = Unit

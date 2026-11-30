@@ -25,6 +25,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import java.io.File
 
 /**
  * 曲库同步的总调度（P0-2 阶段 3 的"首次接线"）。
@@ -267,8 +268,6 @@ object LibrarySyncRunner {
 
     fun dismiss(ask: CloudUploadAsk) = prompt.dismiss(ask)
 
-    fun dismissRemoteRemoved(ask: CloudRemovedAsk) = removedPrompt.dismiss(ask)
-
     /** 用户在墓碑确认里选"保留本机文件"：脱钩、保留文件与全部整理信息。 */
     fun keepRemoteRemoved(context: Context, ask: CloudRemovedAsk) {
         val session = SessionStore.current.value ?: return
@@ -305,7 +304,41 @@ object LibrarySyncRunner {
         }
     }
 
-    /** 关闭墓碑确认：不写任何决定，墓碑记录保留，下次同步再问。 */
+    /**
+     * 用户在墓碑确认里选"删除"：行、播放列表引用、本机文件、标记一起清掉。
+     *
+     * 与 [keepRemoteRemoved] 的区别只是文件留不留；两个动作都会 `dropMark`，
+     * 所以问过一次就不会再问（0.1.58 之前只有"保留"会清标记，"稍后处理"什么都不改）。
+     */
+    fun removeRemoteRemoved(context: Context, ask: CloudRemovedAsk) {
+        val session = SessionStore.current.value ?: return
+        if (session.loginName != ask.account || !LibrarySyncGate.maySync(session)) return
+        val app = context.applicationContext
+        scope.launch {
+            mutex.withLock {
+                val db = AppDatabase.get(app)
+                val orphans = mutableListOf<String>()
+                db.withTransaction {
+                    val dao = db.libraryAuxDao()
+                    val rows = db.trackDao().allOf(ask.account)
+                    dao.marks(ask.account).forEach { mark ->
+                        val row = rows.firstOrNull { it.serverId == mark.remoteId && it.accountKey == ask.account }
+                        if (row != null) {
+                            db.trackDao().removePlaylistReferences(listOf(row.id))
+                            db.trackDao().delete(row.id)
+                            row.localPath?.let { orphans += it }
+                        }
+                        dao.dropMark(ask.account, mark.remoteId)
+                    }
+                }
+                // 文件删除放事务外：事务回滚时文件不该已经没了（与 `applyPage` 同一套理由）。
+                orphans.forEach { path -> runCatching { File(path).delete() } }
+                removedPrompt.clear()
+            }
+        }
+    }
+
+    /** 换账号/退出时清掉弹窗状态（不再是"稍后处理"，只是防止跨账号串台）。 */
     fun clearRemoteRemoved(account: String) = removedPrompt.clearFor(account)
 
     fun accept(context: Context, ask: CloudUploadAsk) {
@@ -681,15 +714,29 @@ object LibrarySyncRunner {
         }
     }
 
-    /** 拉到墓碑后把"云端已移除 N 项"的批量确认摆出来；用户关掉后本次进程不再重复弹。 */
+    /**
+     * 拉到墓碑后把"云端已移除 N 项"的批量确认摆出来。
+     *
+     * **只问本机还真的有的行**（0.1.58）。标记表按 `remote_id` 记，删行不会连带删标记——
+     * 用户在列表里把这条删掉（或它作为纯镜像被静默移除）之后，标记还在，于是每次启动都拿一个
+     * 已经不存在的条目再问一遍，还挂着「保留本机文件」这个根本无从保留的选项。孤儿标记在这里清掉。
+     */
     private suspend fun refreshRemovedAsk(db: AppDatabase, account: String, token: () -> String?) {
         if (token() == null) return
-        val marks = db.libraryAuxDao().marks(account)
+        val dao = db.libraryAuxDao()
+        val marks = dao.marks(account)
         if (marks.isEmpty()) {
             removedPrompt.clearFor(account)
             return
         }
-        removedPrompt.request(account, marks.map { it.title }, marks.size)
+        val live = db.trackDao().allOf(account).mapNotNullTo(HashSet()) { it.serverId }
+        val (alive, orphans) = splitMarksByLiveRows(marks, live)
+        orphans.forEach { dao.dropMark(account, it.remoteId) }
+        if (alive.isEmpty()) {
+            removedPrompt.clearFor(account)
+            return
+        }
+        removedPrompt.request(account, alive.map { it.title }, alive.size)
     }
 
     /** `library_cursor.note` 只放一句话摘要（不含标题、不含账号），给设置页展示用。 */
