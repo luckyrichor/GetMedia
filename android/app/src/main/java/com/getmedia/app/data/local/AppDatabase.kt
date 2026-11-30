@@ -201,5 +201,23 @@ abstract class AppDatabase : RoomDatabase() {
                 .build()
                 .also { instance = it }
         }
+
+        /**
+         * 单测用：关掉并丢掉进程级单例，让下一条用例重新建库。
+         *
+         * 为什么必须有它：`instance` 是**进程级**的，而 Robolectric 每条用例都给一个新的
+         * files 目录。上一条用例建的 `getmedia.db` 已经不在了，单例却还握着那条连接——
+         * 后面的用例读到的是"已被删掉的库"，写入也可能落进那条悬空连接里，于是同一份代码
+         * 每次跑挂的用例都不一样（`TrackDownloadWordingTest`、`BackupAccountScopeTest`
+         * 就是这么偶发失败的：报「账号或原条目已变化」，其实是刚 seed 的行读不回来）。
+         * 每条用例开始前清一次，等价于"每条用例一条新库"，不依赖用例执行顺序。
+         */
+        @androidx.annotation.VisibleForTesting
+        fun resetForTest() {
+            synchronized(this) {
+                instance?.close()
+                instance = null
+            }
+        }
     }
 }

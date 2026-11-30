@@ -5,6 +5,7 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.getmedia.app.account.SessionStore
 import com.getmedia.app.data.local.AppDatabase
+import com.getmedia.app.data.local.FreshLibraryDatabase
 import com.getmedia.app.data.local.CategoryEntity
 import com.getmedia.app.data.local.MediaKind
 import com.getmedia.app.data.local.TrackEntity
@@ -19,6 +20,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 
@@ -35,6 +37,10 @@ import org.junit.runner.RunWith
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(AndroidJUnit4::class)
 class CategoryAccountScopeTest {
+
+    /** 每条用例一条新库（单例是进程级的，上一条用例的库文件已经不存在了）。 */
+    @get:Rule
+    val freshDatabase = FreshLibraryDatabase()
 
     private val context: Context = ApplicationProvider.getApplicationContext()
     private lateinit var db: AppDatabase

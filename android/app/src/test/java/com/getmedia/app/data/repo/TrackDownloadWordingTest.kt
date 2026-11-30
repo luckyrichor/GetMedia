@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.getmedia.app.data.local.AppDatabase
+import com.getmedia.app.data.local.FreshLibraryDatabase
 import com.getmedia.app.data.local.PlaylistEntity
 import com.getmedia.app.data.local.PlaylistItemEntity
 import com.getmedia.app.data.local.TrackEntity
@@ -11,6 +12,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
@@ -28,9 +30,15 @@ import java.security.MessageDigest
 @RunWith(AndroidJUnit4::class)
 class TrackDownloadWordingTest {
 
+    /** 每条用例一条新库（单例是进程级的，上一条用例的库文件已经不存在了）。 */
+    @get:Rule
+    val freshDatabase = FreshLibraryDatabase()
+
     private val context: Context = ApplicationProvider.getApplicationContext()
-    private val repo = TrackRepository(context)
-    private val db = AppDatabase.get(context)
+    // 用属性访问器而不是字段：字段初始化发生在 Rule 之前，那时单例还指着**上一条用例**的库，
+    // 等 Rule 把单例清掉，手里这个就成了已关闭的库。每次取一遍，拿到的永远是本例的新库。
+    private val repo get() = TrackRepository(context)
+    private val db get() = AppDatabase.get(context)
 
     private fun row(
         id: Long,
