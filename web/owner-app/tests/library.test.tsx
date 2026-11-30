@@ -448,7 +448,11 @@ describe('媒体库', () => {
     await typeInto(document.querySelector('input[aria-label="搜索媒体库"]')!, 'zzz-查无此条');
     await until(() => text().includes('没有匹配的条目'));
     expect(text()).not.toContain('已选');
-    expect(document.querySelector('.selectbar button')).toBeNull();
+    // 批量动作跟着消失（选择栏可能还挂着「重置筛选」——那是筛选按钮，不是批量动作）
+    const selectbarButtons = () =>
+      Array.from(document.querySelectorAll('.selectbar button')).map((b) => b.textContent?.trim());
+    expect(selectbarButtons()).not.toContain('批量下载');
+    expect(selectbarButtons()).not.toContain('批量删除');
 
     // 2）清掉搜索 → 再勾满 → 切到「视频」标签页（一条都没有）：同样清空
     await typeInto(document.querySelector('input[aria-label="搜索媒体库"]')!, '');
@@ -780,7 +784,7 @@ describe('媒体库', () => {
     mount('/library');
     await until(() => text().includes('曲目 3'));
 
-    const reset = () => document.querySelector('.filters .filters-reset') as HTMLButtonElement | null;
+    const reset = () => document.querySelector('.selectbar .filters-reset') as HTMLButtonElement | null;
     const check = () => document.querySelector('.filters input[type="checkbox"]') as HTMLInputElement;
     const titles = () => Array.from(document.querySelectorAll('.track-title')).map((e) => e.textContent);
 
@@ -791,6 +795,9 @@ describe('媒体库', () => {
     await typeInto(document.querySelector('input[type="search"]')!, '缓存');
     await until(() => titles().length === 1);
     expect(reset()).not.toBeNull();
+    // 位置：挂在「全选 / 本页 N 项」那一行的最右侧，不占筛选区那一行
+    expect(document.querySelector('.filters .filters-reset')).toBeNull();
+    expect(document.querySelector('.selectbar')!.contains(reset())).toBe(true);
 
     // 点一下：搜索清空、列表回到全部
     await click(reset()!);

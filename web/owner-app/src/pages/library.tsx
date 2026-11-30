@@ -572,13 +572,6 @@ export function LibraryPage() {
               }}
               onFlip={() => setSortDir((d) => (d === 'asc' ? 'desc' : 'asc'))}
             />
-            {/* 一用上筛选就出现在行尾，一次清空全部条件回到初始状态。
-                没有筛选时整块不渲染，行里不留一个点了没反应的空按钮。 */}
-            {filtering && (
-              <button type="button" class="btn btn-ghost small filters-reset" onClick={resetFilters}>
-                重置筛选
-              </button>
-            )}
           </div>
 
           {/* 选择栏常驻、高度固定：勾选后内容换成批量动作，但**不改变高度**，
@@ -609,6 +602,14 @@ export function LibraryPage() {
                 <span class="small muted">
                   本页 {shown.length} 项{filtered.length > shown.length ? ` / 共 ${filtered.length} 条` : ''}
                 </span>
+                {/* 有筛选才出现，贴这一行的最右侧（`margin-left: auto` 把它顶到行尾）。
+                    放在这里而不是筛选区那一行：筛选控件已经排满一行，再加一个按钮会挤掉
+                    搜索框的宽度；这一行右侧本来就空着。 */}
+                {filtering && (
+                  <button type="button" class="btn btn-ghost small filters-reset" onClick={resetFilters}>
+                    重置筛选
+                  </button>
+                )}
               </div>
             )}
           </div>

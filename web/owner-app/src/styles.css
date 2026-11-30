@@ -416,8 +416,9 @@ audio.player-media { background: none; }
 .filters .date-range-inline { display: inline-flex; align-items: center; gap: 6px; flex: none; }
 .filters .date-range-inline .search.date { flex: none; width: 7.6rem; }
 .filters .date-range-inline .sep { color: var(--muted); font-size: 0.82rem; }
-/* 「重置筛选」：只在有筛选条件时出现，固定贴行尾，不参与宽度伸缩（否则搜索框会跟着跳） */
-.filters-reset { flex: none; white-space: nowrap; }
+/* 「重置筛选」：只在有筛选条件时出现，挂在选择栏那一行的最右侧（margin-left:auto 顶到行尾），
+   不参与宽度伸缩，也不跟着筛选控件挤搜索框 */
+.filters-reset { flex: none; white-space: nowrap; margin-left: auto; }
 
 /* 排序控件：左半「按什么排 + ↑↓」，右半一小格只管展开字段列表。
    两半拼成一个输入框的样子（外框一起圆角），中间不画分隔线，免得看着像两个控件。 */
