@@ -94,7 +94,7 @@ fun MyScreen(openAuth: Boolean = false, onAuthOpened: () -> Unit = {}) {
         UpdateChecker.ManualCheck.Checking -> "正在检查…"
         UpdateChecker.ManualCheck.UpToDate -> "已是最新版本"
         UpdateChecker.ManualCheck.Failed -> "检查失败，请稍后重试"
-        null -> "看看有没有新版本"
+        null -> "有新版本会自动提醒"
     }
     val diagnosticExport = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
         if (uri != null) scope.launch {

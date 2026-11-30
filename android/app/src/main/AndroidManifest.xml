@@ -10,6 +10,8 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- 新版本提醒：开机后重新排上后台检查闹钟（系统闹钟重启即清空） -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
     <application
         android:name=".GetMediaApp"
@@ -56,5 +58,23 @@
             android:name=".data.export.ExportService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
+
+        <!--
+            新版本提醒：每 6 小时醒一次查有没有新版，查到就发一条通知。
+            不精确闹钟（不申请 SCHEDULE_EXACT_ALARM），省电模式下会被系统往后挪。
+        -->
+        <receiver
+            android:name=".update.UpdateTickReceiver"
+            android:exported="false" />
+
+        <!-- 重启 / 覆盖安装后重新排上闹钟 -->
+        <receiver
+            android:name=".update.UpdateBootReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
     </application>
 </manifest>

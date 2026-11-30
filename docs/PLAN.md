@@ -9,7 +9,7 @@
 > 账号等级已从 `free` / `owner` 改为 **`free` / `full`（可有时效）/ `admin`（唯一、永久）**，
 > 「owner」此后只作通道名（`/getmedia/owner/`、`owner-app`）；
 > 单文件上传上限已从 200 MiB 提到 **1 GiB**（归档池 5 GiB 不变）；
-> 服务端 schema 已到 **23**，Android 已到 **0.1.62 / vc 63**。
+> 服务端 schema 已到 **23**，Android 已到 **0.1.63 / vc 64**。
 
 **方案版本：v4.1（2026-10-31）**　状态：**已生效**（用户 2026-10-31 指示"没有问题就对着这个方案开发"；v3 中未在 v4 变化里列出的部分，用户已确认，保持不变）
 **用途**：多个 Agent 接力开发的唯一依据。开工前依次读：本文 → `docs/STATUS.md` → `docs/DECISIONS.md`。方案有改动，必须先改本文并在 §16 登记，再动手。
@@ -371,6 +371,8 @@ GetMedia/
 `full` / `free` = `0.1.62 / 63`（2026-11-30 单测隔离修复，**功能与 0.1.61 完全一致**）：①现象：free 全量单测每次挂的用例都不一样（`TrackDownloadWordingTest` 两条 refill 用例、`BackupAccountScopeTest.snapshotCarriesOnlyTheSignedInAccountsRows` 轮着挂），报错都是「刚 seed 的行读不回来」。②原因：`AppDatabase.get()` 的 `instance` 是进程级单例，Robolectric 每条用例换一个新 files 目录，上一条用例的 `getmedia.db` 已不存在、单例却还握着那条连接 → 后面读到「已被删掉的库」，与执行顺序有关。③改法：`AppDatabase.resetForTest()`（`@VisibleForTesting`，关掉并丢掉单例）+ 新增 `FreshLibraryDatabase` 规则（`ExternalResource`，每例重置并重建库，`onCreate` 补回「未分类」）；用 Rule 而非 `@Before` 是因为 JUnit 保证 Rule 先于所有 `@Before`，而两个 `@Before` 之间没有先后保证。9 个直接用库单例的测试类挂上规则；`TrackDownloadWordingTest` 的 `repo`/`db` 由字段改成属性访问器（字段初始化在 Rule 之前，会拿到上一条用例的库）。④验证：free **477** / full **780** 全 0 failed，free 连跑 **4 次**全绿（改前两次连跑各挂 1 条不同用例，stash 掉改动重跑也能复现）。SHA-256 `full` = `971628f1304e24abdfdff811ffccd07b6f5c98e46a242bab265ba22d4151e6c6`、`free` = `fb455ab9360a78842c9311979142a5f49b342eaa5482b121be91f2753d964900`；服务端与网页零改动（release 仍 `20261130-main-1`、schema **23**、管理台仍 `index-DM9UahzM.js`）；两个包已放 `/var/www/getmedia/download/`（双端 md5+sha256 一致），`release.json` 指向 0.1.62（备份 `.bak-20261130-0125`），GitHub Release `v0.1.62` 只挂免费版。**没有 debug 包。**
 
 
+
+`full` / `free` = `0.1.63 / 64`（2026-11-30 新版本提醒的时机重做）：用户原话「目前只有点击我的页面、检查更新按钮之后，有新版本才会在手机任务栏下拉有提示，否则没有……只要有新版本就能在任务栏下拉有提示……如果用户没有设置自启动，那就让用户打开这个软件的时候就自动去检查更新，有新版本就在任务栏和这个软件弹窗提示……如果有新版本的时候，此时软件已经打开，那也需要能提示，技术上可以通过定时任务，每隔 1 小时自己去检测一下」。①**查得太懒**：自动检查原来只有「进前台」一条路，而且节流 **6 小时**，所以装完新版点亮计时器之后，当天再怎么打开 App 都不会再查——这是「只有点检查更新才看得到提示」的主因。改成三条路：进前台用 5 分钟短闸门（`UpdateGate.shouldCheckOnForeground`，锁屏解锁、切出去再回来不会连打接口）、App 一直开着由界面上的 1 小时定时器调 `periodicTick`（`AUTO_INTERVAL_MS` 6 h → 1 h）、App 没打开时由系统闹钟 `UpdateScheduler` 每 6 小时醒一次（`AlarmManager.setInexactRepeating`，不申请 `SCHEDULE_EXACT_ALARM`，省电模式下会被系统往后挪；重启与覆盖安装由 `UpdateBootReceiver` 收 `BOOT_COMPLETED` / `MY_PACKAGE_REPLACED` 补排——声明照抄 WorkManager 的 `RescheduleReceiver`，`exported="false"` 收系统广播是可行的）。②**通知只发一次**：原来 `KEY_NOTIFIED == latest.version` 就再也不发，用户手一滑把通知划掉，这个版本就永远不在任务栏出现。改成 `UpdateGate.shouldNotify`：换版本立刻发，同版本 **24 小时**最多一条（划掉了不烦人，第二天还在；老记录只有版本号没有时间戳时按"该再提醒一次"处理）。③**权限根本没要过**：`POST_NOTIFICATIONS` 只在「导出」流程里请求，没导出过的手机压根收不到这条提醒，于是"有新版本"只出现在 App 内弹窗里。新增 `AskUpdateNotificationPermission()`，在**查到新版本、弹窗出现的那一刻**顺手要一次（理由对用户清楚：给权限才收得到更新提醒），整个安装期只问一次，拒了就不再纠缠。④后台那条路补上之后，「服务端推给所有设备」不做了：那要 FCM（国内基本不通）或厂商推送通道，还得给每台设备发 token 并维护，为"提醒更新"不值当。⑤测试：`UpdateGateTest` 5 → 10 例（1 小时闸门、5 分钟前台闸门、24 小时通知窗口、老记录无时间戳、换版本立即通知），基线 full **785** / free **482**，全 0 failed；`scan_leaks` 676 文件通过。SHA-256 `full` = `538e91b8bce5c818bdc33b8fffb83f77b28cf96c0bee060b88a0c03f054af337`、`free` = `25232dae52f448ee7db2e6e553ee3f86e9c97aac175f0f75c676558eb78bbc09`；服务端与网页零改动（release 仍 `20261130-main-1`、schema **23**、管理台仍 `index-DM9UahzM.js`）；两个包已放 `/var/www/getmedia/download/`（双端 md5+sha256 一致），`release.json` 指向 0.1.63（备份 `.bak-20261130-0149`），GitHub Release `v0.1.63` 只挂免费版。**没有 debug 包，也没装手机**（真机验收由用户自己装；后台提醒是否准时，要看他有没有给这个 App 关掉省电限制）。
 
 服务端 + 网页（2026-11-29，**无 Android 版本**：改动全在 `server/` 与 `web/owner-app`，APK 不动、`release.json` 不动）
 

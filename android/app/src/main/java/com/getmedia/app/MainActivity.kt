@@ -5,6 +5,9 @@ import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.CancellationException
 import com.getmedia.app.player.PlayerHolder
@@ -55,6 +58,9 @@ private enum class Tab(val label: String, val icon: ImageVector) {
 }
 
 class MainActivity : ComponentActivity() {
+
+    /** App 一直开着时的"每小时查一次新版本"循环；退到后台就停。 */
+    private var updateTicker: Job? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -222,6 +228,8 @@ class MainActivity : ComponentActivity() {
                         val update by com.getmedia.app.update.UpdateChecker.prompt.collectAsState()
                         update?.let { info ->
                             val ctx = LocalContext.current
+                            // 没有通知权限的话任务栏那条提醒发不出来，趁现在要一次。
+                            com.getmedia.app.ui.screen.AskUpdateNotificationPermission()
                             com.getmedia.app.ui.screen.UpdateDialog(
                                 prompt = info,
                                 onDownload = {
@@ -246,8 +254,18 @@ class MainActivity : ComponentActivity() {
         com.getmedia.app.data.backup.BackupManager.onForeground()
         // 曲库同步：进前台触发一轮（内部 5 分钟节流，闸门在实现里判）。
         com.getmedia.app.data.cloud.cloudSync.onForeground(this)
-        // 新版本检查：6 小时最多查一次，失败静默。
+        // 新版本检查：冷启动 / 回前台 5 分钟内不重复，其余情况一律查一次。
         com.getmedia.app.update.UpdateChecker.onForeground(this)
+        // 后台闹钟：每 6 小时醒一次，App 没打开也能在任务栏提醒。
+        com.getmedia.app.update.UpdateScheduler.schedule(this)
+        // App 一直开着：每小时自己查一次，有新版本就地弹窗 + 发通知。
+        updateTicker?.cancel()
+        updateTicker = lifecycleScope.launch {
+            while (isActive) {
+                delay(com.getmedia.app.update.UpdateGate.AUTO_INTERVAL_MS)
+                com.getmedia.app.update.UpdateChecker.periodicTick(this@MainActivity)
+            }
+        }
         lifecycleScope.launch {
             // 联网失败一律静默：账号状态对一次、每天一次心跳，都不影响本地功能。
             try {
@@ -266,6 +284,9 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onStop() {
+        // 退到后台就不再按小时轮询；回来时 onStart 会补一次。
+        updateTicker?.cancel()
+        updateTicker = null
         // 用户改完就退出时也补一次检查；失败只落状态，不打扰。
         com.getmedia.app.data.backup.BackupManager.onBackground()
         // 退到后台就停掉前台轮询；正在跑的一轮不受影响。

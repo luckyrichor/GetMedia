@@ -22,21 +22,45 @@ object UpdateNotifications {
     const val CHANNEL_ID = "getmedia:update"
     const val NOTIFY_ID = 4301
 
+    private const val PREFS = "app-update"
+    private const val KEY_PERMISSION_ASKED = "notif-permission-asked"
+
+    /** 系统层面允许发通知吗（Android 13 起要运行时授权）。 */
+    fun canNotify(context: Context): Boolean =
+        ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
+            PackageManager.PERMISSION_GRANTED
+
+    /**
+     * 要不要问一次通知权限。
+     *
+     * 只在**查到新版本**时问：那正是"这条提醒马上要发、却没有权限"的时刻，用户
+     * 能明白为什么要给。整个安装期只问一次，拒了就不再纠缠（App 内弹窗照常）。
+     */
+    fun shouldAskPermission(context: Context): Boolean {
+        if (canNotify(context)) return false
+        return !context.applicationContext
+            .getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getBoolean(KEY_PERMISSION_ASKED, false)
+    }
+
+    fun markPermissionAsked(context: Context) {
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putBoolean(KEY_PERMISSION_ASKED, true).apply()
+    }
+
     fun ensureChannel(context: Context) {
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
         if (manager.getNotificationChannel(CHANNEL_ID) != null) return
         manager.createNotificationChannel(
             NotificationChannel(CHANNEL_ID, "版本更新", NotificationManager.IMPORTANCE_DEFAULT).apply {
-                description = "有新版本可以下载时提醒一次"
+                description = "有新版本可以下载时提醒（同一版本一天最多一次）"
                 setShowBadge(true)
             },
         )
     }
 
     fun notify(context: Context, version: String, notes: String, apkUrl: String) {
-        if (ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS)
-            != PackageManager.PERMISSION_GRANTED
-        ) return
+        if (!canNotify(context)) return
         ensureChannel(context)
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
         val text = notes.lineSequence().firstOrNull { it.isNotBlank() }?.trim().orEmpty()
