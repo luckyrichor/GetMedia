@@ -93,7 +93,7 @@ release `20261130-tts-1`，源提交 `a8b0df5`（基于 `b1f70bb`；`main` 未�
 - **网页**：独立 Chromium 验收了管理员上传、重新打开任务、搜索，以及 full 用户无权访问；`build:owner` 与 **282** 项测试通过。
 - **Python**：补齐本机 Android SDK 环境变量后，`server/tests` 和 `tools/tests` 全量 **719 项通过**，包含 Unicode FAISS 回归。
 - **上线**：2026-11-30 部署 release `20261130-tts-1`，API 健康、主库 schema 23；匿名 `/getmedia/owner/tts` 与 owner TTS API 均 404，公开配置 200；Windows Worker 心跳与能力清单（分离 5 / 声音 2 / f0 3 / 格式 5）已在生产确认，未执行真实音频作业。
-- **回退**：`sudo bash deploy/rollback-tts.sh /opt/getmedia/tts-rollback/20261130-tts-1`（备份含主库、owner、nginx 与配置；Windows 侧回退材料在 `E:\TTS\worker\backup-20261130-092522`）。
+- **回退**：用 [部署回退脚本](deploy/rollback-tts.sh) 恢复上一版。备份位置见本机发布记录和 Windows 进展文件。
 - **来源**：`a8b0df5`（基于 `b1f70bb`），已在 `feature/tts-windows-worker` 提交并推送；CodeBuddy 实施，Codex 独立核验。
 
 ### 0.1.48 这一版做了什么
@@ -188,8 +188,7 @@ release `20261130-tts-1`，源提交 `a8b0df5`（基于 `b1f70bb`；`main` 未�
 
 - 2026-11-30：**TTS 发布生产**——release `20261130-tts-1`，源提交 `a8b0df5`（基于 `b1f70bb`），
   `main` 保持 `b1f70bb`。主库 schema 仍 23；匿名 owner/TTS 路由 404、公开配置 200；
-  Windows Worker 心跳与能力清单已在生产确认，未执行真实音频作业。回退材料
-  `/opt/getmedia/tts-rollback/20261130-tts-1`，步骤见 [docs/tts-worker.md](docs/tts-worker.md)。
+  Windows Worker 心跳与能力清单已在生产确认。回退步骤见 [docs/tts-worker.md](docs/tts-worker.md)。
 
 - 2026-11-29：补「语音合成（TTS）阶段记录」——E2E 训练→下载校验→ACK→登记已通过，网页/后端/边界测试与独立 Chromium 验收
   均核对，生产发布待用户同意。运行与回退见 [docs/tts-worker.md](docs/tts-worker.md)。

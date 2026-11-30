@@ -19,7 +19,7 @@
 | 服务端 | release `20261130-tts-1`（TTS；源 `a8b0df5`，基于 `b1f70bb`；`main` 仍 `b1f70bb`），SQLite schema **23**（v22 = 扫码登录的 `platform_auth_sessions.qr_key`；v23 = 定时任务的 `formats` / `start_n` / `direction`），运行中；平台授权只剩扫码（B 站）与粘贴 Cookie，`webview` 已删除 |
 | 账号等级 | `free` / `full`（可有时效，默认 6 个月）/ `admin`（唯一 `luckyrichor`，永久） |
 | 线上协议 | 隐私说明 **v5**、用户协议 **v2**（2026-11-27 生效） |
-| 线上管理台 | `index-i1UTLTVH.js` / `style-CKvMn4pc.css`（2026-11-30 新增「语音合成」页，仅 admin 可见，匿名地址 404；定时任务页新增「输出格式」多选与「指定起点」；导航顺序：概览、权限管理、邀请码、平台授权、媒体库、单个提取、批量提取、定时任务、Agent、AI 视频、反馈邮件箱、库维护；其中权限管理 / 邀请码 / 反馈邮件箱 / 库维护仅管理员可见，手输地址按「页面不存在」处理，**接口也只认管理员**；平台授权页支持 B 站扫码登录，卡片右上角不再显示平台 id。此前：单个提取页：作品名两行截断 + 点击展开、右击复制、分页 5/10/20、宽屏表头吸顶、作者列收窄；两页的「存放与输出」拆成「存放」+「格式」；媒体库页改版 + 三个列表页的 SWR 缓存（内存 + sessionStorage）+ gate 两个请求并行，`src/swr.ts` 是缓存层，见 STATUS.local 2026-11-28 条目） |
+| 线上管理台 | `index-i1UTLTVH.js` / `style-CKvMn4pc.css`（2026-11-30 新增「语音合成」页，仅指定管理员可见，匿名地址 404；定时任务页新增「输出格式」多选与「指定起点」；导航顺序：概览、权限管理、邀请码、平台授权、媒体库、单个提取、批量提取、定时任务、Agent、AI 视频、语音合成、反馈邮件箱、库维护；其中权限管理 / 邀请码 / 反馈邮件箱 / 库维护仅管理员可见，手输地址按「页面不存在」处理，**接口也只认管理员**；平台授权页支持 B 站扫码登录，卡片右上角不再显示平台 id。此前：单个提取页：作品名两行截断 + 点击展开、右击复制、分页 5/10/20、宽屏表头吸顶、作者列收窄；两页的「存放与输出」拆成「存放」+「格式」；媒体库页改版 + 三个列表页的 SWR 缓存（内存 + sessionStorage）+ gate 两个请求并行，`src/swr.ts` 是缓存层，见 STATUS.local 2026-11-28 条目） |
 | 线上公开站 | `index-CHhgq2uv.js` / `style-D1jGOt3t.css` |
 | 用户 | 一个人在用（admin），手机 1 / 手机 2 两台 |
 
@@ -196,7 +196,7 @@ sqlite3 "file:路径.db?mode=ro&immutable=1" "…"
 | 网页验收 | 独立 Chromium 跑过管理员上传、重新打开任务、搜索，以及 full 用户无权访问；`build:owner` 通过，**282** 项测试全绿 |
 | Python | 补齐本机 Android SDK 环境变量后，`server/tests` 和 `tools/tests` 全量 **719 项通过**，包含 Unicode FAISS 回归 |
 | 部署状态 | 生产 release `20261130-tts-1` 健康；API 健康、主库 schema 23；匿名 `/getmedia/owner/tts` 与 owner TTS API 均 404，公开配置 200；Windows Worker 实际心跳与能力清单（分离 5 / 声音 2 / f0 3 / 格式 5）已确认，未执行真实音频作业 |
-| 回退 | `sudo bash deploy/rollback-tts.sh /opt/getmedia/tts-rollback/20261130-tts-1`；备份含主库 `sqlite backup`、owner、nginx 与相关配置。Windows 侧旧 worker / env / 任务 XML 在 `E:\TTS\worker\backup-20261130-092522` |
+| 回退 | 用 [部署回退脚本](../deploy/rollback-tts.sh) 恢复上一版。TX 与 Windows 的备份位置见本机发布记录 |
 | 来源 | `a8b0df5`（基于 `b1f70bb`），已在 `feature/tts-windows-worker` 提交并推送；`main` 仍 `b1f70bb`。CodeBuddy 实施，Codex 独立核验 |
 
 ---
