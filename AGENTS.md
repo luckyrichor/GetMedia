@@ -75,16 +75,16 @@ python3 tools/scan_forbidden.py heavy android/app/src/main android/app/src/free 
 | 项 | 现状 |
 |---|---|
 | Android | `free` / `full` 两个包，**0.1.65 / versionCode 66**（构建已出；0.1.60 已装两台手机，0.1.61–0.1.65 待装） |
-| 服务端 | release `20261130-main-1`（源为 `main` 上的 squash 合并提交，见发布记录 `DEPLOY-SOURCE`），SQLite schema 线上 **23** / 代码 **24**（备份 `content_hash` 待部署），运行中 |
+| 服务端 | release `20261130-main-2`（源提交 `09492f0`，确切 SHA 见发布记录 `DEPLOY-SOURCE`），SQLite schema 线上 **24** / 代码 **24**（v24 = 备份去重的 `metadata_backups.content_hash` + 索引），运行中 |
 | 线上协议 | 隐私说明 **v5**、用户协议 **v2**；`LibrarySyncGate.MIN_PRIVACY_FOR_SYNC = 5` |
 | 账号等级 | `free` / `full`（可有时效，默认 6 个月）/ `admin`（唯一 `luckyrichor`，永久） |
-| 测试基线 | Android **full 780 / free 477**（全 0 failed）、网页 vitest **283**、pytest **561 passed / 52 skipped** |
+| 测试基线 | Android **full 788 / free 485**（全 0 failed）、网页 vitest **285**、pytest **684 passed / 56 skipped**（740 项） |
 
 ### 语音合成（TTS）主干部署（2026-11-30）
 
 管理台「语音合成」页 + 服务端任务索引/队列/暂存 + Windows Worker 已于 2026-11-30 发布生产；
 功能分支 `feature/tts-windows-worker` 以 squash merge 合入 `main`，生产改由 `main` 构建。
-当前生产 release `20261130-main-1`，源提交 SHA 见发布记录 `DEPLOY-SOURCE`。
+当前生产 release `20261130-main-2`（0.1.65 的备份去重改动，见下方更新日志），源提交 SHA 见发布记录 `DEPLOY-SOURCE`。
 运行、配置与回退步骤见 [docs/tts-worker.md](docs/tts-worker.md)。
 
 - **合并方式**：`git merge --squash`，只把分支净变更并进 `main`，运行逻辑沿用功能分支；
@@ -93,8 +93,8 @@ python3 tools/scan_forbidden.py heavy android/app/src/main android/app/src/free 
   下载双端 SHA-256 一致，ACK 后暂存清空，登记后模型已出现在转换模型列表。Codex 另行核对 Windows 原件 SHA 匹配；
   Windows 侧 `E:\TTS\PROGRESS.md` 已回查写好。
 - **功能面**：任务名搜索、队列、训练默认 40 kHz、Worker 子目录可配（`GETMEDIA_TTS_*_DIR`）以及越界/互相嵌套等边界测试均已核对。
-- **网页**：独立 Chromium 验收了管理员上传、重新打开任务、搜索，以及 full 用户无权访问；`build:owner` 与 **282** 项测试通过。
-- **Python**：补齐本机 Android SDK 环境变量后，`server/tests` 和 `tools/tests` 全量 **719 项通过**，包含 Unicode FAISS 回归。
+- **网页**：独立 Chromium 验收了管理员上传、重新打开任务、搜索，以及 full 用户无权访问；`build:owner` 通过，当时 **282** 项测试全绿（现基线 285）。
+- **Python**：补齐本机 Android SDK 环境变量后，`server/tests` 和 `tools/tests` 当时全量 **719 项通过**，包含 Unicode FAISS 回归（现基线 684 passed / 56 skipped）。
 - **上线**：2026-11-30 部署 release `20261130-main-1`，API 健康、主库 schema 23；匿名 `/getmedia/owner/tts` 与 owner TTS API 均 404，公开配置 200；Windows Worker 心跳与能力清单（分离 5 / 声音 2 / f0 3 / 格式 5）已在生产确认。
 - **回退**：按本机发布记录将 `current` 指回 `20261130-tts-1`，重启本次切换的 GetMedia 单元，再核对 API 与 Worker 心跳。
 - **来源**：`main`（squash 合并 `feature/tts-windows-worker` 净变更）；CodeBuddy 实施，Codex 独立核验。
@@ -190,6 +190,14 @@ python3 tools/scan_forbidden.py heavy android/app/src/main android/app/src/free 
   流水账写 `docs/STATUS.local.md`（本机，不入库）。CLAUDE.md 只有一行 `@AGENTS.md`，不重复维护正文。
 
 ## 更新日志
+
+- 2026-11-30：**0.1.65 的服务端改动补部署**——release `20261130-main-2`（源提交 `09492f0`，上一版
+  `20261130-main-1` / `5bd75e1`）。补的是 0.1.64 + 0.1.65 两笔未上线的服务端代码：批量产物
+  `POST /v2/creators/jobs/{id}/items/{video_id}/restore`（含 `restore_reserve()` 配额余量判断）与
+  备份去重（schema **24**：`metadata_backups.content_hash` + 索引，老行上传时懒补齐）。
+  部署前库快照在服务器 `/root/gmdb-pre-20261130-0355.db`（schema 23 / 41 tracks / 2 backups，integrity ok）；
+  切换后 API 健康、`/v2/config` 200、schema 24、匿名 `restore` 回 401（路由已注册）、日志无异常。
+  回退：`current` 指回 `20261130-main-1` + 重启 `getmedia-api`。
 
 - 2026-11-30：**TTS 合入 main 并部署主干**——`feature/tts-windows-worker` 以 squash merge 并入 `main`，
   生产换成 release `20261130-main-1`（源为 `main` 上的 squash 合并提交，SHA 见发布记录 `DEPLOY-SOURCE`）。
