@@ -75,7 +75,7 @@ python3 tools/scan_forbidden.py heavy android/app/src/main android/app/src/free 
 | 项 | 现状 |
 |---|---|
 | Android | `free` / `full` 两个包，**0.1.65 / versionCode 66**（构建已出；0.1.60 已装两台手机，0.1.61–0.1.65 待装） |
-| 服务端 | release `20261130-main-2`（源提交 `09492f0`，确切 SHA 见发布记录 `DEPLOY-SOURCE`），SQLite schema 线上 **24** / 代码 **24**（v24 = 备份去重的 `metadata_backups.content_hash` + 索引），运行中 |
+| 服务端 | release `20261130-main-3`（源提交 `a8fbdfa`，确切 SHA 见发布记录 `DEPLOY-SOURCE`），SQLite schema 线上 **24** / 代码 **24**（v24 = 备份去重的 `metadata_backups.content_hash` + 索引），运行中 |
 | 线上协议 | 隐私说明 **v5**、用户协议 **v2**；`LibrarySyncGate.MIN_PRIVACY_FOR_SYNC = 5` |
 | 账号等级 | `free` / `full`（可有时效，默认 6 个月）/ `admin`（唯一 `luckyrichor`，永久） |
 | 测试基线 | Android **full 788 / free 485**（全 0 failed）、网页 vitest **285**、pytest **684 passed / 56 skipped**（740 项） |
@@ -84,7 +84,7 @@ python3 tools/scan_forbidden.py heavy android/app/src/main android/app/src/free 
 
 管理台「语音合成」页 + 服务端任务索引/队列/暂存 + Windows Worker 已于 2026-11-30 发布生产；
 功能分支 `feature/tts-windows-worker` 以 squash merge 合入 `main`，生产改由 `main` 构建。
-当前生产 release `20261130-main-2`（0.1.65 的备份去重改动，见下方更新日志），源提交 SHA 见发布记录 `DEPLOY-SOURCE`。
+当前生产 release `20261130-main-3`（TTS 任务名校验、纯 ASCII 目录和管理台升级），源提交 SHA 见发布记录 `DEPLOY-SOURCE`。
 运行、配置与回退步骤见 [docs/tts-worker.md](docs/tts-worker.md)。
 
 - **合并方式**：`git merge --squash`，只把分支净变更并进 `main`，运行逻辑沿用功能分支；
@@ -101,7 +101,7 @@ python3 tools/scan_forbidden.py heavy android/app/src/main android/app/src/free 
 
 ### TTS 任务名白名单与管理台整理（feature/tts-task-names-and-ui，2026-11-30）
 
-- `feature/tts-task-names-and-ui` 从 `2c20686` 开发，合入以 GitHub `ce7c66d` 为基线的 `main`。页面和校验改动待发布。
+- `feature/tts-task-names-and-ui` 从 `2c20686` 开发，合入以 GitHub `ce7c66d` 为基线的 `main`。Codex 直接部署 `main@a8fbdfa`，生产 API、管理台和 Windows Worker 已切换。
 - 新建任务名走前后端同一白名单：各语种文字、数字、组合记号、ASCII 空格、连字符、下划线和常见中点，最多 120 个 Unicode 字符；控制符、代码样式符号、路径符号、其他空白和只有符号的名字返回可读 422。旧任务名、文件名、模型名与库存恢复仍走原规则，不收紧。
 - Windows 新任务目录用纯 ASCII 的 `task-<原任务 ID>`，原有任务仍按 ID 后缀和相对路径查找。已在 Windows 改名 9 个中文目录。
 - 管理台 TTS 页整理刷新反馈、常显任务总数、稳定编号、多任务独立展开、素材/执行记录布局与短 ID 隐藏；保留权限、删除确认、下载 SHA-256 校验和任务历史。
@@ -199,7 +199,9 @@ python3 tools/scan_forbidden.py heavy android/app/src/main android/app/src/free 
 
 ## 更新日志
 
-- 2026-11-30：TTS 任务名校验、ASCII 目录和管理台整理合入 `main`。Codex 基于 GitHub 最新主干合并并验证，页面改动待发布。
+- 2026-11-30：Codex 直接将 `main@a8fbdfa` 发布到生产 `20261130-main-3`。API、TTS transport、管理台静态产物及 Windows Worker 新心跳均已核验，SQLite schema 24。回退记录见本机 `docs/STATUS.local.md`。
+
+- 2026-11-30：TTS 任务名校验、ASCII 目录和管理台整理合入 `main`。Codex 基于 GitHub 最新主干合并并验证。
 
 - 2026-11-30：**0.1.65 的服务端改动补部署**——release `20261130-main-2`（源提交 `09492f0`，上一版
   `20261130-main-1` / `5bd75e1`）。补的是 0.1.64 + 0.1.65 两笔未上线的服务端代码：批量产物

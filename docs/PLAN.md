@@ -9,7 +9,7 @@
 > 账号等级已从 `free` / `owner` 改为 **`free` / `full`（可有时效）/ `admin`（唯一、永久）**，
 > 「owner」此后只作通道名（`/getmedia/owner/`、`owner-app`）；
 > 单文件上传上限已从 200 MiB 提到 **1 GiB**（归档池 5 GiB 不变）；
-> 服务端 schema 已到 **24**（线上 **24**，release `20261130-main-2`），Android 已到 **0.1.65 / vc 66**。
+> 服务端 schema 已到 **24**（线上 **24**，release `20261130-main-3`），Android 已到 **0.1.65 / vc 66**。
 
 **方案版本：v4.1（2026-10-31）**　状态：**已生效**（用户 2026-10-31 指示"没有问题就对着这个方案开发"；v3 中未在 v4 变化里列出的部分，用户已确认，保持不变）
 **用途**：多个 Agent 接力开发的唯一依据。开工前依次读：本文 → `docs/STATUS.md` → `docs/DECISIONS.md`。方案有改动，必须先改本文并在 §16 登记，再动手。
@@ -384,6 +384,8 @@ GetMedia/
 ⑧**扫码的坑（真机才发现）**：用户扫两次都是「确认登录后显示已过期、没绑定」。nginx 日志里两条 400、98 字节，正好是 `{"detail":"B 站 Cookie 里没有 SESSDATA…","code":"missing_cookie"}`——**B 站扫码成功的凭据新版放在 `Set-Cookie` 响应头，不一定在 `data.url` 的查询串里**，只解析 url 就会"拿到成功却没有 SESSDATA"，而这次二维码已被消费，下一次轮询只剩 86038 已失效。修法：`_http_get` 返回 `(json, cookies)`、`poll` 合并两处来源（url 优先）并记 `cookie_source`；拿不到凭据时报 502 `qr_no_cookie` 并把会话置 `failed`（不是 400，不是"已过期"），日志记来源与键名；`_set_status` 只在 pending 时迁移；前端 3 秒轮询 + in-flight 锁 + 失败写进提示行 + 「重新生成二维码」；二维码会话 TTL 改 180 秒与平台对齐。服务端 release `20261129-2`。
 ⑨**媒体库存放方式筛选**：`library.tsx` 加「全部存放方式 / 仅元数据 / 服务器缓存 / 服务器存储」下拉（纯前端过滤，与平台、日期、搜索同一套逻辑）；选了具体方式后「只看有文件」自动取消并置灰，避免两个条件打架筛出空列表。前端 vitest **266**、pytest **560**。
 ⑩**已知边界**：扫码拿到的 Cookie 不续期（B 站的 `refresh_token` 没接），SESSDATA 到期后要重新扫一次；扫码的凭据是**服务器**去问平台要的，浏览器全程不接触 Cookie 明文。
+
+**语音合成生产更新（2026-11-30）**：Codex 直接部署 `main@a8fbdfa` 至 `20261130-main-3`，schema **24**。管理台为 `index-DLyEbGm3.js` / `style-CuZziKWY.css`。API、TTS transport 与 Windows Worker 新心跳通过核验。
 
 **下一次 `full` 构建 `versionCode` 必须 ≥ 57**；按 §14.1 的约定，`full` 另起 `1.0.0 / 100` 之后各自独立递增。
    - **两个包怎么打**：正式包 `./gradlew :app:assembleFullRelease`；预览包 `./gradlew :app:assembleFullPreview`。`preview` 是独立构建类型（同名源集 `src/preview`），自带 `.preview` 包名与「GetMedia 新版」桌面名，同签名可覆盖安装、与正式包并存。只在预览包出现的代码（如「重置云端恢复决策」诊断入口）必须放 `src/preview`，`main` 里只能留一个由 debug/release 空实现占位的调用点——正式包 APK 里不得出现它的代码或文案。
