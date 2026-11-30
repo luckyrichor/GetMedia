@@ -1,5 +1,12 @@
 import { describe, expect, test } from 'vitest';
-import { cleanRecoveryCode, formatRecoveryCode, loginNameProblem, normalizeLoginName, passwordProblem } from '@shared/validate';
+import {
+  cleanRecoveryCode,
+  formatRecoveryCode,
+  loginNameProblem,
+  normalizeLoginName,
+  passwordProblem,
+  taskNameProblem,
+} from '@shared/validate';
 
 describe('login name', () => {
   test('normalizes like the server (NFKC + lowercase + trim)', () => {
@@ -31,5 +38,28 @@ describe('recovery code', () => {
   test('tolerates spaces, dashes and case', () => {
     expect(cleanRecoveryCode(' abcd-efgh ijkl\nmnop ')).toBe('ABCDEFGHIJKLMNOP');
     expect(formatRecoveryCode('abcdefghijklmnop')).toBe('ABCD-EFGH-IJKL-MNOP');
+  });
+});
+
+describe('task name', () => {
+  test.each([
+    '旁白第一版', 'Episode Intro 2', 'a-b_c·d', '日本語・テスト', 'éclair', 'e\u0301clair', '12 3',
+  ])('accepts %j', (name) => {
+    expect(taskNameProblem(name)).toBeNull();
+  });
+
+  test.each([
+    '', '   ', '\t任务', '任务 ', ' 任务', '任务\t续', '任务\n续',
+    '任务/续', '任务\\续', 'C:任务', '任务<script>', '任务{}', '任务#1', '任务.1',
+    '任务(1)', '任务、续', '-_-', '·・', '😀', '任务😀',
+    '\u00a0任务', '任务\u00a0续', '任务\u3000续', '任务\u200b续',
+    '中'.repeat(121), 'a'.repeat(121),
+  ])('rejects %j', (name) => {
+    expect(taskNameProblem(name)).not.toBeNull();
+  });
+
+  test('length counts Unicode code points', () => {
+    expect(taskNameProblem('中'.repeat(120))).toBeNull();
+    expect(taskNameProblem('中'.repeat(121))).not.toBeNull();
   });
 });

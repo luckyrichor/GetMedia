@@ -2,8 +2,9 @@
 
 Rules enforced here:
 
-* A task lives in ``<tasks>/<slug>-<task id>``; the id is opaque and the slug
-  is only cosmetic.
+* A task lives in ``<tasks>/task-<task id>``.  The id is opaque; the display
+  name is stored inside ``task.json`` and never used for the folder.  Legacy
+  folders named ``<slug>-<task id>`` are still discovered by their suffix.
 * Uploaded/restored files use one of two POSIX-relative shapes:
   ``input/<name>`` or ``jobs/<job id>/output/<name>``.  Backslashes, drive
   letters, empty segments, ``.``/``..`` and Windows reserved names are
@@ -120,8 +121,15 @@ def validate_job_id(job_id: str) -> str:
 
 
 def task_folder_name(name: str, task_id: str) -> str:
-    slug = sanitize_component(name, fallback="task", max_len=40)
-    return f"{slug}-{validate_task_id(task_id)}"
+    """Stable ASCII folder name: ``task-<uuid>``.
+
+    The display name is stored only in ``task.json`` so renaming a task never
+    moves files.  Legacy folders keep their old ``<slug>-<uuid>`` names; the
+    store finds both shapes by the ``-<uuid>`` suffix.
+    """
+
+    del name  # kept in the signature for callers that still pass the display name
+    return f"task-{validate_task_id(task_id)}"
 
 
 def is_reparse_point(path: Path) -> bool:

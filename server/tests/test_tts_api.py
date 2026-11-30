@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 from pathlib import Path
 
+import pytest
 from sqlalchemy import text
 
 
@@ -80,6 +81,67 @@ def test_create_task_and_empty_state(tts_env):
                                                 "f0_methods": [], "formats": []}}
     assert state["staging"]["used"] == 0 and state["staging"]["limit"] == 1024
     assert [t["id"] for t in state["tasks"]] == [task["id"]]
+
+
+@pytest.mark.parametrize("name", [
+    "旁白第一版",
+    "Episode Intro 2",
+    "a-b_c·d",
+    "日本語・テスト",
+    "éclair",
+    "e\u0301clair",  # 组合记号必须原样保留
+    "12 3",
+])
+def test_create_task_accepts_whitelisted_names(tts_env, name):
+    task = _task(tts_env, name)
+    assert task["name"] == name
+
+
+@pytest.mark.parametrize("name", [
+    "",
+    "   ",
+    "\t任务",
+    "任务 ",
+    " 任务",
+    "任务\t续",
+    "任务\n续",
+    "任务/续",
+    "任务\\续",
+    "C:任务",
+    "任务<script>",
+    "任务{}",
+    "任务#1",
+    "任务.1",
+    "任务(1)",
+    "任务、续",
+    "-_-",
+    "·・",
+    "😀",
+    "任务😀",
+    "\u00a0任务",
+    "任务\u00a0续",
+    "任务\u3000续",
+    "任务\u200b续",
+    "中" * 121,
+    "a" * 121,
+])
+def test_create_task_rejects_bad_names(tts_env, name):
+    r = tts_env.client.post("/v2/tts/tasks", headers=tts_env.h, json={"name": name})
+    assert r.status_code == 422, r.text
+    body = r.json()
+    assert body["code"] == "invalid_task_name"
+    assert "任务名" in body["detail"]
+
+
+def test_existing_task_names_are_still_readable(tts_env):
+    """白名单只约束新建；已有/清单恢复的名字不改写、不拒绝。"""
+    env = tts_env
+    task = _task(env)
+    with env.app.state.tts.engine.begin() as c:
+        c.execute(text("UPDATE tts_tasks SET name=:n WHERE id=:t"),
+                  {"n": "旧名字（v1）/ 保留", "t": task["id"]})
+    state = env.client.get("/v2/tts/state", headers=env.h).json()
+    assert state["tasks"][0]["name"] == "旧名字（v1）/ 保留"
 
 
 def test_upload_hashes_and_opaque_path(tts_env):

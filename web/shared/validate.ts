@@ -24,6 +24,29 @@ export function passwordProblem(password: string, normName: string): string | nu
   return null;
 }
 
+/** 与 server/getmedia/tts.py 的 validate_task_name 同一套白名单：
+ * 各语种文字、数字、组合记号、ASCII 空格、连字符、下划线和常见中点。
+ * 不做裁剪或替换——坏名字直接报错，避免前后端对同一个输入理解不同。 */
+const TASK_NAME_MAX = 120;
+const TASK_NAME_DOTS = new Set(['·', '・', '‧', '•', '･', '⋅']);
+
+export function taskNameProblem(name: string): string | null {
+  if (!name) return '先给任务起个名字。';
+  if ([...name].length > TASK_NAME_MAX) return '任务名最多 120 个字符。';
+  if (name !== name.trim()) return '任务名首尾不能有空白。';
+  let hasText = false;
+  for (const ch of name) {
+    if (/[\p{L}\p{N}]/u.test(ch)) {
+      hasText = true;
+      continue;
+    }
+    if (/\p{M}/u.test(ch)) continue;
+    if (ch === ' ' || ch === '-' || ch === '_' || TASK_NAME_DOTS.has(ch)) continue;
+    return '任务名只能包含文字、数字、空格、连字符、下划线和中点。';
+  }
+  return hasText ? null : '任务名不能只有符号或空格。';
+}
+
 /** 恢复码显示用：16 位 base32，4 位一组。输入时容忍空格、连字符与大小写。 */
 export function cleanRecoveryCode(raw: string): string {
   return raw.replace(/[\s-]+/g, '').toUpperCase();

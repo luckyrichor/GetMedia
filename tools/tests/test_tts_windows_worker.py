@@ -1,4 +1,5 @@
 from pathlib import Path
+import json
 import os
 import subprocess
 import sys
@@ -9,8 +10,14 @@ from dataclasses import replace
 import pytest
 
 from tools.tts_worker.config import ConfigError, load_config
-from tools.tts_worker.manifest import default_file_path
-from tools.tts_worker.paths import PathSafetyError, WorkerLock, resolve_transfer_path, sanitize_component
+from tools.tts_worker.manifest import TaskStore, default_file_path
+from tools.tts_worker.paths import (
+    PathSafetyError,
+    WorkerLock,
+    resolve_transfer_path,
+    sanitize_component,
+    task_folder_name,
+)
 from tools.tts_worker.progress import ProgressParser
 from tools.tts_worker.safezip import AUDIO_EXTENSIONS, ZipSafetyError, extract_zip
 
@@ -22,6 +29,69 @@ def test_unicode_upload_has_safe_unique_disk_name(tmp_path):
     assert resolve_transfer_path(tmp_path, first).name.endswith("声源 音频.wav")
     assert sanitize_component("CON").upper() != "CON"
     assert sanitize_component("  练习: 1. ") == "练习_ 1"
+
+
+def test_new_task_folders_are_ascii_and_ignore_display_name(tmp_path):
+    task_id = "a" * 32
+    other_id = "b" * 32
+    assert task_folder_name("中文 名字", task_id) == f"task-{task_id}"
+    assert task_folder_name("完全不同的名字", task_id) == f"task-{task_id}"
+
+    store = TaskStore(tmp_path / "tasks")
+    created = store.create_task(task_id, "中文 名字")
+    folder = tmp_path / "tasks" / f"task-{task_id}"
+    assert folder.is_dir() and (folder / "task.json").is_file()
+    # 目录名是纯 ASCII；中文只留在 task.json 的显示名里
+    assert folder.name.isascii()
+    assert created["name"] == "中文 名字"
+
+    store.create_task(other_id, "中文 名字")
+    assert sorted(p.name for p in (tmp_path / "tasks").iterdir()) == [
+        f"task-{task_id}", f"task-{other_id}",
+    ]
+
+
+def test_legacy_non_ascii_folder_is_found_by_uuid_suffix(tmp_path):
+    task_id, file_id = "c" * 32, "d" * 32
+    folder = tmp_path / "tasks" / f"旧 名字-{task_id}"
+    (folder / "input").mkdir(parents=True)
+    (folder / "input" / "a.wav").write_bytes(b"audio")
+    (folder / "task.json").write_text(json.dumps({
+        "id": task_id, "name": "旧 名字", "created_at": 1,
+        "files": [{
+            "id": file_id, "name": "a.wav", "path": "input/a.wav", "size": 5,
+            "sha256": "0" * 64, "ready": True, "kind": "input",
+        }],
+        "jobs": [],
+    }, ensure_ascii=False), encoding="utf-8")
+
+    store = TaskStore(tmp_path / "tasks")
+    assert store.find_dir(task_id) == folder
+    loaded = store.load(task_id)
+    assert loaded is not None and loaded["name"] == "旧 名字"
+    assert store.resolve_file(loaded, file_id) == folder / "input" / "a.wav"
+
+    # 再按同一 id 取目录仍然返回旧目录，不会另建 task-<id> 把文件拆成两处
+    assert store.task_dir(task_id, "新名字") == folder
+    assert not (tmp_path / "tasks" / f"task-{task_id}").exists()
+
+    renamed = folder.with_name(f"task-{task_id}")
+    folder.rename(renamed)
+    restored = store.load(task_id)
+    assert restored is not None and restored["name"] == "旧 名字"
+    assert store.resolve_file(restored, file_id) == renamed / "input" / "a.wav"
+
+
+def test_legacy_task_dir_with_mismatched_manifest_is_not_listed(tmp_path):
+    task_id = "e" * 32
+    folder = tmp_path / "tasks" / f"旧名字-{task_id}"
+    folder.mkdir(parents=True)
+    (folder / "task.json").write_text(json.dumps({
+        "id": "f" * 32, "name": "旧名字", "files": [], "jobs": [],
+    }), encoding="utf-8")
+    store = TaskStore(tmp_path / "tasks")
+    assert store.load(task_id) is None
+    assert store.list_tasks() == []
 
 
 @pytest.mark.parametrize("path", [
