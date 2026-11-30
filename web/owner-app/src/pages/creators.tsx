@@ -1136,6 +1136,25 @@ function JobItems({ jobId }: { jobId: number }) {
     a.remove();
   }
 
+  /** 把被配额清掉的一条重新存回服务器。
+   *  服务端先看余量（不够会回 409 说明还差多少），通过了才丢后台下载。 */
+  async function restore(item: CreatorItem) {
+    setBusyId(item.video_id);
+    setNote('');
+    try {
+      await ownerApi.restoreCreatorItem(jobId, item.video_id);
+      setNote(`「${item.title}」已排上重新下载，十几秒后这条会变成「已在服务器」`);
+      // 后台下载要几秒到几十秒，刷新两次就够了；没变就是还在下或地址过期，用户可再看
+      for (const ms of [4000, 12000]) {
+        setTimeout(() => void load(page, size, { silent: true }), ms);
+      }
+    } catch (e) {
+      setNote(`「${item.title}」${messageFor(e)}`);
+    } finally {
+      setBusyId('');
+    }
+  }
+
   /** 下一条。返回 false 表示这条没成（403/409/网络），由调用方决定是跳过还是停。 */
   async function one(item: CreatorItem, fmt?: string): Promise<boolean> {
     const url = creatorItemUrl(jobId, item.video_id, fmt);
@@ -1249,11 +1268,25 @@ function JobItems({ jobId }: { jobId: number }) {
                   只有真落了盘或失败才有标记。标记放在标题右边，标题的起点才不会因它左右跳。 */}
               {i.stored && <span class="tag ok" title="服务器上已经有一份，点下载直接从服务器取">已在服务器</span>}
               {!i.stored && i.download_state === 'failed' && <span class="tag bad">失败</span>}
+              {/* 被配额淘汰/缓存过期清掉的行：文件没了但条目还在，鼠标悬停能看到原因 */}
+              {!i.stored && i.store_error && <span class="tag warn" title={i.store_error}>已清理</span>}
             </span>
             <span class="small muted nowrap">{fmtDuration(i.duration_sec)}</span>
             <span class="small muted nowrap">{i.published_at ? fmtTime(i.published_at) : '—'}</span>
             <span class="small muted nowrap">{fmtTime(i.stored_at ?? i.added_at)}</span>
             <span class="item-act">
+              {/* 被清掉的那条：给它一条回服务器的路（配额不够时服务端会说差多少） */}
+              {!i.stored && i.store_error && (
+                <button
+                  type="button"
+                  class="btn btn-ghost small nowrap"
+                  title={i.store_error}
+                  disabled={busyId !== '' || run !== null}
+                  onClick={() => void restore(i)}
+                >
+                  {busyId === i.video_id ? '提交中…' : '存回服务器'}
+                </button>
+              )}
               {Object.keys(i.files ?? {}).map((f) => (
                 <button
                   type="button"

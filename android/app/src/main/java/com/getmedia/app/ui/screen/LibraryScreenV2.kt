@@ -941,7 +941,7 @@ fun LibraryScreenV2(openCategories: Boolean = false, onGoExtract: () -> Unit = {
         onDismiss = { confirmBatchDelete = false },
     )
 
-    editTrack?.let { track -> AudioEditScreen(track, onClose = { editTrack = null }, onSaved = { editTrack = null; notice = "剪辑已保存" }) }
+    editTrack?.let { track -> MediaEditScreen(track, onClose = { editTrack = null }, onSaved = { editTrack = null; notice = "剪辑已保存" }) }
 
     if (dateDialog) DateTimeRangeDialog(startMs, endTimeMs, onClose = { dateDialog = false }, onApply = { from, until ->
         startMs = from; endTimeMs = until; dateDialog = false
@@ -1067,15 +1067,14 @@ fun LibraryScreenV2(openCategories: Boolean = false, onGoExtract: () -> Unit = {
             }
             if (item is LibraryTarget.Audio) {
                 SheetGroup(MediaWording.noun(listOf(item.track.mediaType))) {
-                    // 剪辑只处理音频；视频暂不支持剪辑（见 docs/reports/wp5b-summary.md）。
-                    if (item.track.mediaType != MediaKind.VIDEO.name) {
-                        SheetRow(
-                            "剪辑音频", Icons.Default.ContentCut,
-                            status = if (item.track.locallyEdited) "本地剪辑版" else null,
-                            onClick = { editTrack = item.track; target = null },
-                        )
-                        SheetDivider()
-                    }
+                    // 音频与视频都能剪（0.1.64）：同一套界面，视频多一块画面，导出 MP4。
+                    SheetRow(
+                        if (item.track.mediaType == MediaKind.VIDEO.name) "剪辑视频" else "剪辑音频",
+                        Icons.Default.ContentCut,
+                        status = if (item.track.locallyEdited) "本地剪辑版" else null,
+                        onClick = { editTrack = item.track; target = null },
+                    )
+                    SheetDivider()
                     SheetRow(
                         "导出", Icons.Default.IosShare,
                         onClick = {

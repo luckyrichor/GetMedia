@@ -442,27 +442,33 @@ class TrackRepository(
 
     /** A stable snapshot prevents background server downloads from changing an open edit. */
     suspend fun editSource(id: Long): File = withContext(Dispatchers.IO) {
-        val track = trackDao.byId(id) ?: error("音频已被删除")
+        val track = trackDao.byId(id) ?: error("内容已被删除")
         download(track).getOrThrow()
         fileMutex.withLock {
-            val current = trackDao.byId(id) ?: error("音频已被删除")
-            val source = current.localPath?.let(::File)?.takeIf { it.exists() } ?: error("音频已更新，请重新打开剪辑")
+            val current = trackDao.byId(id) ?: error("内容已被删除")
+            val source = current.localPath?.let(::File)?.takeIf { it.exists() } ?: error("内容已更新，请重新打开剪辑")
             val snapshot = File.createTempFile("edit-source-", ".audio", context.cacheDir)
             try { source.copyTo(snapshot, overwrite = true); snapshot }
             catch (e: Exception) { snapshot.delete(); throw e }
         }
     }
 
-    /** Commit a complete export under a unique path before touching the library record. */
+    /**
+     * Commit a complete export under a unique path before touching the library record.
+     *
+     * 音频与视频共用这条路径：文件后缀、`audioFormat` 都按这条原本的类型走
+     * （视频 mp4 / 音频 m4a）。`mediaType` 一个字都不改——剪辑不会把视频变成音频。
+     */
     suspend fun saveEdit(id: Long, output: File, title: String, overwrite: Boolean): TrackEntity = withContext(Dispatchers.IO) {
         require(title.isNotBlank()) { "名称不能为空" }
         withContext(NonCancellable) {
             var previousPath: String? = null
             val saved = fileMutex.withLock {
-                val original = trackDao.byId(id) ?: error("音频已被删除")
+                val original = trackDao.byId(id) ?: error("内容已被删除")
+                val format = com.getmedia.app.audioedit.editFormatOf(original.mediaType)
                 val newId = if (overwrite) id else generateSequence { -java.util.concurrent.ThreadLocalRandom.current().nextLong(1, Long.MAX_VALUE) }
                     .first { trackDao.byId(it) == null }
-                val target = File(audioDir, "$newId-edit-${java.util.UUID.randomUUID()}.m4a")
+                val target = File(audioDir, "$newId-edit-${java.util.UUID.randomUUID()}.$format")
                 val duration = com.getmedia.app.audioedit.AudioEditor.duration(output)
                 require(duration > 0 && output.length() > 0) { "剪辑结果无效" }
                 val digest = MessageDigest.getInstance("SHA-256")
@@ -477,7 +483,7 @@ class TrackRepository(
                     videoId = if (overwrite) original.videoId else "edit-${java.util.UUID.randomUUID()}",
                     localPath = target.absolutePath, locallyEdited = true,
                     sourceTrackId = original.sourceTrackId ?: original.id,
-                    durationSec = duration / 1000.0, audioBytes = target.length(), audioFormat = "m4a", audioSha256 = hash,
+                    durationSec = duration / 1000.0, audioBytes = target.length(), audioFormat = format, audioSha256 = hash,
                     updatedAtMs = now, addedAtMs = if (overwrite) original.addedAtMs else now,
                     favorite = if (overwrite) original.favorite else false)
                 try { trackDao.upsertAll(listOf(record)) } catch (e: Exception) { target.delete(); throw e }

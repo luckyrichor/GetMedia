@@ -204,6 +204,24 @@ class MediaStore:
     def quota_of(self, storage: str) -> int:
         return self.s.archive_quota_bytes if storage == "archive" else self.s.cache_quota_bytes
 
+    def remaining(self, storage: str) -> int:
+        """这个池子还剩多少字节。可能为负（配额被调小过、或账实暂时对不上）。
+
+        给「重新存一份」用：先看余量，别一按就把别人挤掉。``ensure_room`` 走的是
+        "先删再写"，那是给新内容腾地方的；重新下载是补救动作，不该反过来制造新的淘汰。
+        """
+        if storage not in ("archive", "cache"):
+            return 0
+        return self.quota_of(storage) - self.storage_used(storage)
+
+    def restore_reserve(self, storage: str) -> int:
+        """重新存一份之前要求留出的余量：配置值（默认 64 MiB）与配额 5% 取大。
+
+        拿不到这条文件的真实体积（清缓存时已经归零），所以按一个"够下一条"的量估：
+        低于这条线就不让按，避免「重新下载 → 挤掉别人 → 又被挤掉」的来回。
+        """
+        return max(self.s.restore_reserve_bytes, self.quota_of(storage) // 20)
+
     def ensure_room(self, storage: str, need_bytes: int) -> None:
         """落盘前腾地方：缓存删过期/最久没用的；归档满了按存入时间删最旧的。
 

@@ -60,7 +60,7 @@ python3 tools/scan_forbidden.py heavy android/app/src/main android/app/src/free 
 - `data/download/`：下载中心与 `DownloadProgress`（与上传的 `UploadProgress` 是两个独立槽位，别合并）。
 - `data/library/`：`LocalArchiveBackup`（本机导入原件自动上传，退避/冷却/`archiveState`）、`LibraryUploader`、`RepairRules`。
 - `data/export/`：批量导出（命名、计划、SAF 落地）。
-- `player/`：Media3、队列规则、播放状态持久化；`audioedit/`：本地音频剪辑；`ui/`：Compose 页面与背景。
+- `player/`：Media3、队列规则、播放状态持久化；`audioedit/`：本地音频/视频剪辑（`AudioEditor` 出波形、`MediaEditor` 出结果：音频 M4A、视频 MP4）；`ui/`：Compose 页面与背景。
 - 主流程：分享链接或本机文件导入（音频/视频）→ 本地文件 + Room 入库 → 播放、分类整理、播放列表、剪辑；
   完整版另有曲库同步（元数据 + 本机原件归档）与批量导出。
 - `server/getmedia/`：账号/配置/等级/反馈/协议/运维服务；入口见 `server/getmedia/main.py` 与 `server/getmedia/api.py`，契约见 `docs/contracts/`。

@@ -140,6 +140,14 @@ def _epoch(iso: str | None) -> int | None:
         return None
 
 
+def _mb(n: int) -> str:
+    """给用户看的体积。负数（配额被调小过）按 0 说，别显示「剩 -3 MB」。"""
+    n = max(int(n), 0)
+    if n >= 1024 ** 3:
+        return f"{n / 1024 ** 3:.1f} GB"
+    return f"{n / 1024 ** 2:.0f} MB"
+
+
 def estimate_bytes(duration_sec: float | None, media_type: str, s: Settings) -> int:
     if not duration_sec:
         return 0
@@ -382,6 +390,73 @@ class CreatorJobService:
                                " finished_at=NULL, updated_at=:n WHERE id=:j"),
                           {"n": self.now(), "j": job_id})
         return {"requeued": int(n), "rescan": rescan, "job": self.get(user_id, job_id)}
+
+    def restore_item(self, user_id: str, job_id: int, video_id: str, *, page: int = 1) -> dict:
+        """把一条「已经被清掉」的产物重新存回服务器（单条，不动任务状态）。
+
+        被配额淘汰或缓存过期清掉的行会留下 ``media_path=NULL`` + 一句 ``store_error``，
+        而下载器挑下一条的条件里有 ``store_error IS NULL``——不清掉它，这条就永远轮不到。
+        文案一直写着「可重新下载」，但在此之前没有任何入口能做到，这里补上。
+
+        先看配额余量：低于 [MediaStore.restore_reserve] 直接拒绝。理由是重新下载是**补救**
+        动作，不该反过来把别人挤掉——否则就是「按下 → 挤掉一条 → 自己又被挤掉」的循环。
+        """
+        job = self._owned(user_id, job_id)
+        storage = job["storage"]
+        if storage not in DISK_STORAGES:
+            raise JobError("storage_metadata", "这个任务只记清单、不在服务器存文件，直接点下载即可", 409)
+        if job["status"] == "running":
+            raise JobError("job_running", "任务正在运行，等它跑完再试", 409)
+        with self.engine.begin() as c:
+            row = c.execute(text(
+                "SELECT id, media_path FROM creator_items"
+                " WHERE job_id=:j AND video_id=:v AND page=:g"),
+                {"j": job_id, "v": video_id, "g": page}).first()
+        if row is None:
+            raise JobError("item_not_found", "任务里没有这条作品", 404)
+        if row._mapping["media_path"] is not None:
+            raise JobError("already_stored", "这条已经在服务器上了", 409)
+        free = self.store.remaining(storage)
+        reserve = self.store.restore_reserve(storage)
+        if free < reserve:
+            label = "存储" if storage == "archive" else "缓存"
+            raise JobError(
+                "quota_low",
+                f"服务器{label}余量不足（剩 {_mb(free)}，至少要留 {_mb(reserve)}）。"
+                "先删掉一些不用的条目再试，否则这次重新下载会把别的条目挤掉",
+                409,
+            )
+        with self.engine.begin() as c:
+            c.execute(text(
+                "UPDATE creator_items SET store_error=NULL, download_state='pending', updated_at=:n"
+                " WHERE id=:i"), {"n": self.now(), "i": row._mapping["id"]})
+        return self.item(user_id, job_id, video_id, page=page)
+
+    def store_one(self, user_id: str, job_id: int, video_id: str, *, page: int = 1) -> None:
+        """[restore_item] 的第二步：真的把这一条下到服务器。接口层丢到后台跑。
+
+        失败只落在这一行上（``download_state='failed'`` + 原因），不影响任务其余部分。
+        地址过期单独给一句提示：那要换地址，重跑这一条是没用的。
+        """
+        job = self._owned(user_id, job_id)
+        with self.engine.begin() as c:
+            row = c.execute(text(
+                "SELECT id, video_id, platform, title, source_url, play_urls, duration_sec"
+                " FROM creator_items WHERE job_id=:j AND video_id=:v AND page=:g"),
+                {"j": job_id, "v": video_id, "g": page}).first()
+        if row is None:
+            return
+        item = dict(row._mapping)
+        try:
+            self._store_one(job, item, user_id)
+        except _LinksExpired:
+            self._mark_store_failed(
+                job_id, item["id"], "播放地址已过期，先在任务上点「重试」换一批地址，再重新下载")
+        except _StoreFailed as exc:
+            self._mark_store_failed(job_id, item["id"], str(exc))
+        except Exception as exc:  # noqa: BLE001 - 后台任务，不能把异常抛给接口层
+            log.warning("单条重存失败：%s", type(exc).__name__)
+            self._mark_store_failed(job_id, item["id"], f"重新下载失败：{type(exc).__name__}")
 
     def request_refresh(self, user_id: str, job_id: int, *, cooldown: float = 90.0) -> str:
         """下载撞上「直链全失效」时，给这个任务排一次重扫换地址。

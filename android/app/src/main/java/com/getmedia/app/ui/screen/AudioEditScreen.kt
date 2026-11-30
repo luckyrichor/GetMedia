@@ -37,6 +37,7 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.media3.common.MediaItem
 import androidx.media3.exoplayer.ExoPlayer
 import com.getmedia.app.audioedit.*
+import com.getmedia.app.data.local.MediaKind
 import com.getmedia.app.data.local.TrackEntity
 import com.getmedia.app.data.repo.TrackRepository
 import com.getmedia.app.data.repo.WaveformCache
@@ -52,15 +53,30 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import kotlin.math.abs
 
+/**
+ * 剪辑页：音频与视频共用一套界面。
+ *
+ * 两边能共用的原因：切分、预览、波形、导出走的都是同一套 `AudioSegment` + Media3，
+ * 视频只多一块画面。所以这里按 `track.mediaType` 分支，而不是复制一份页面——
+ * 复制出来的那份迟早会跟这边长歪（音频改了、视频没跟上）。
+ *
+ * 视频没有音轨时波形会空着，但拖动、选段、导出照常可用。
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun AudioEditScreen(track: TrackEntity, onClose: () -> Unit, onSaved: (TrackEntity) -> Unit) {
+fun MediaEditScreen(track: TrackEntity, onClose: () -> Unit, onSaved: (TrackEntity) -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val repo = remember { TrackRepository(context) }
+    /** 这条是视频还是音频：决定标题文案、是否显示画面、导出 MP4 还是 M4A。 */
+    val video = track.mediaType == MediaKind.VIDEO.name
+    val noun = if (video) "视频" else "音频"
+    val ext = editFormatOf(track.mediaType)
     val player = remember { ExoPlayer.Builder(context).build().apply { setAudioAttributes(androidx.media3.common.AudioAttributes.DEFAULT, true) } }
     var file by remember { mutableStateOf<File?>(null) }
     var duration by remember { mutableLongStateOf(0) }
+    /** 画面宽高比（宽/高）。竖屏作品是 9:16，套 16:9 会留一大片黑边，所以按实际读。 */
+    var aspect by remember { mutableFloatStateOf(16f / 9f) }
     var peaks by remember { mutableStateOf(FloatArray(0)) }
     var segments by remember { mutableStateOf(listOf<AudioSegment>()) }
     var active by remember { mutableIntStateOf(0) }
@@ -98,10 +114,11 @@ fun AudioEditScreen(track: TrackEntity, onClose: () -> Unit, onSaved: (TrackEnti
             val source = repo.editSource(track.id)
             file = source
             duration = withContext(Dispatchers.IO) { AudioEditor.duration(source) }
-            require(duration > 0) { "音频时长无效" }
+            require(duration > 0) { "${noun}时长无效" }
+            if (video) aspect = withContext(Dispatchers.IO) { MediaEditor.videoAspect(source) } ?: (16f / 9f)
             segments = listOf(AudioSegment(0, duration))
             player.setMediaItem(MediaItem.fromUri(Uri.fromFile(source))); player.prepare()
-        } catch (e: Exception) { error = e.message ?: "无法打开音频" }
+        } catch (e: Exception) { error = e.message ?: "无法打开$noun" }
         finally { loading = false }
     }
     LaunchedEffect(file, duration) {
@@ -158,9 +175,9 @@ fun AudioEditScreen(track: TrackEntity, onClose: () -> Unit, onSaved: (TrackEnti
         if (name.isBlank()) { error = "名称不能为空"; return }
         busy = true; player.pause(); error = null
         scope.launch {
-            val output = File(context.cacheDir, "edit-${java.util.UUID.randomUUID()}.m4a")
+            val output = File(context.cacheDir, "edit-${java.util.UUID.randomUUID()}.$ext")
             try {
-                AudioEditor.export(context, source, clips, duration, output)
+                MediaEditor.export(context, source, clips, duration, output, keepVideo = video)
                 val saved = repo.saveEdit(track.id, output, name, overwrite)
                 // 覆盖了本地文件：内容变了，旧波形作废，下次进剪辑页重新算。
                 if (overwrite) WaveformCache.forget(context, track.id)
@@ -178,7 +195,7 @@ fun AudioEditScreen(track: TrackEntity, onClose: () -> Unit, onSaved: (TrackEnti
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Column(Modifier.weight(1f)) {
-                        Text("剪辑音频", fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
+                        Text("剪辑$noun", fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
                         Spacer(Modifier.height(3.dp))
                         Text(
                             track.title,
@@ -196,7 +213,7 @@ fun AudioEditScreen(track: TrackEntity, onClose: () -> Unit, onSaved: (TrackEnti
                         Icon(Icons.Default.Close, "关闭", Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
-                if (loading) { LinearProgressIndicator(Modifier.fillMaxWidth()); Text("正在准备音频…", fontSize = 12.sp, color = uiMuted()) }
+                if (loading) { LinearProgressIndicator(Modifier.fillMaxWidth()); Text("正在准备$noun…", fontSize = 12.sp, color = uiMuted()) }
                 error?.let {
                     Text(
                         it, color = MaterialTheme.colorScheme.error, fontSize = 12.sp,
@@ -206,6 +223,21 @@ fun AudioEditScreen(track: TrackEntity, onClose: () -> Unit, onSaved: (TrackEnti
                     )
                 }
                 if (file != null && duration > 0) {
+                    // 视频先给画面：选段的时候得看得见自己在剪哪儿。没有音轨的视频波形会空着，
+                    // 但拖动、选段、导出照常可用。
+                    if (video) {
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = Color.Black,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            VideoSurface(
+                                player,
+                                Modifier.fillMaxWidth().aspectRatio(aspect.coerceIn(0.5f, 2.2f)),
+                                controls = false,
+                            )
+                        }
+                    }
                     Text("选中的是保留部分 · 点击波形定位，拖动两端调整范围", fontSize = 12.sp, color = uiMuted())
                     val window = (duration / zoom).toLong().coerceAtLeast(1)
                     val viewStart = ((duration - window) * offset).toLong()
@@ -274,7 +306,7 @@ fun AudioEditScreen(track: TrackEntity, onClose: () -> Unit, onSaved: (TrackEnti
                             onClick = { originalAt(0, true) },
                             enabled = !busy,
                             shape = RoundedCornerShape(14.dp),
-                        ) { Text("播放原音频") }
+                        ) { Text("播放原$noun") }
                         OutlinedButton(
                             onClick = {
                                 val clips = valid ?: return@OutlinedButton
@@ -291,7 +323,7 @@ fun AudioEditScreen(track: TrackEntity, onClose: () -> Unit, onSaved: (TrackEnti
                             )
                         }
                     }
-                    Text(if (preview) "正在播放保留片段，按原时间顺序连续播放；用暂停/续播按钮可停在当前位置" else "边听边选择起点和终点；点波形可跳到该位置", fontSize = 12.sp, color = uiMuted())
+                    Text(if (preview) "正在播放保留片段，按原时间顺序连续播放；用暂停/续播按钮可停在当前位置" else "边播放边选择起点和终点；点波形可跳到该位置", fontSize = 12.sp, color = uiMuted())
                     Surface(
                         shape = RoundedCornerShape(16.dp),
                         color = uiCardColor(),
@@ -410,15 +442,15 @@ fun AudioEditScreen(track: TrackEntity, onClose: () -> Unit, onSaved: (TrackEnti
                         Column(Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 RadioButton(!overwrite, { overwrite = false; title = track.title + "（剪辑）" }, enabled = !busy)
-                                Text("另存为新音频", fontSize = 14.sp)
+                                Text("另存为新$noun", fontSize = 14.sp)
                             }
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 RadioButton(overwrite, { overwrite = true; title = track.title }, enabled = !busy)
-                                Text("覆盖本地音频", fontSize = 14.sp)
+                                Text("覆盖本地$noun", fontSize = 14.sp)
                             }
                             OutlinedTextField(
                                 title, { title = it },
-                                label = { Text("音频名称（允许同名）", fontSize = 12.sp) },
+                                label = { Text("${noun}名称（允许同名）", fontSize = 12.sp) },
                                 modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp),
                                 singleLine = true, enabled = !busy,
                                 shape = RoundedCornerShape(14.dp),
@@ -431,7 +463,7 @@ fun AudioEditScreen(track: TrackEntity, onClose: () -> Unit, onSaved: (TrackEnti
                             )
                         }
                     }
-                    Text("剪辑在手机本地完成，结果保存为 M4A；服务器原文件保持原样。", fontSize = 12.sp, color = uiMuted())
+                    Text("剪辑在手机本地完成，结果保存为 ${ext.uppercase()}；服务器原文件保持原样。", fontSize = 12.sp, color = uiMuted())
                     if (busy) {
                         LinearProgressIndicator(Modifier.fillMaxWidth())
                         Text("正在生成并保存剪辑结果…", fontSize = 12.sp, color = uiMuted())
@@ -447,7 +479,7 @@ fun AudioEditScreen(track: TrackEntity, onClose: () -> Unit, onSaved: (TrackEnti
             }
         }
     }
-    if (confirmOverwrite) AlertDialog(onDismissRequest = { confirmOverwrite = false }, title = { Text("覆盖本地音频？") },
+    if (confirmOverwrite) AlertDialog(onDismissRequest = { confirmOverwrite = false }, title = { Text("覆盖本地$noun？") },
         text = { Text("原时长 ${editTime(duration)}，剪辑后 ${editTime(valid?.sumOf { it.endMs - it.startMs } ?: 0)}。收藏、类别和播放列表保留。手机上的文件将替换，服务器原版不受影响。") },
         confirmButton = { TextButton(onClick = { confirmOverwrite = false; save() }) { Text("确认覆盖") } },
         dismissButton = { TextButton(onClick = { confirmOverwrite = false }) { Text("取消") } })

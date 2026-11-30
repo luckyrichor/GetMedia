@@ -25,4 +25,14 @@ class EditRulesTest {
     @Test fun rejectsNonFiniteAndInvalidTime() {
         listOf("NaN", "Infinity", "-1", "02:60", "-2:01", "1:2:3", "bad").forEach { assertNull(parseEditTime(it)) }
     }
+
+    /**
+     * 视频剪出来必须是 MP4：这个值同时决定临时文件后缀、落库文件名与 `audioFormat`，
+     * 三处只要有一处退回 m4a，导出的文件就会带着 mp4 的名字装着 m4a 的内容。
+     */
+    @Test fun videoEditsExportAsMp4() {
+        assertEquals("mp4", editFormatOf("VIDEO"))
+        assertEquals("m4a", editFormatOf("AUDIO"))
+        assertEquals("m4a", editFormatOf(null))
+    }
 }

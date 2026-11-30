@@ -107,6 +107,9 @@ class Settings:
     archive_quota_bytes: int = 5 * 1024**3  # 服务器存储 5 GiB，满了按时间删最旧
     # 批量提取“服务器缓存”的保留期：一次任务可能跑几小时，1 天太短，给 7 天
     creator_cache_ttl_seconds: int = 7 * 86400
+    # 「重新存回服务器」之前要求留出的余量。重新下载是补救动作，不该把别人挤掉；
+    # 低于这条线就拒绝，让用户先清理（见 MediaStore.restore_reserve）
+    restore_reserve_bytes: int = 64 * 1024**2
     # 每账号曲库行数上限（只算未删除的元数据行）。手机端同步会往里写，防跑飞；0 = 不限制
     library_max_rows: int = 20000
     # 手机端写入配额：每账号 60 条/分钟（与备份上传同一套固定窗口，落库、重启不丢）
@@ -276,6 +279,7 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
         cache_quota_bytes=_int_env(env, "GETMEDIA_CACHE_QUOTA_MB", 1024, 0, 51200) * 1024**2,
         archive_quota_bytes=_int_env(env, "GETMEDIA_ARCHIVE_QUOTA_MB", 5120, 0, 51200) * 1024**2,
         creator_cache_ttl_seconds=_int_env(env, "GETMEDIA_CREATOR_CACHE_TTL_DAYS", 7, 1, 30) * 86400,
+        restore_reserve_bytes=_int_env(env, "GETMEDIA_RESTORE_RESERVE_MB", 64, 0, 51200) * 1024**2,
         library_max_rows=_int_env(env, "GETMEDIA_LIBRARY_MAX_ROWS", 20000, 0, 100000),
         argon_memory_kib=argon_mem,
         argon_iterations=argon_iter,

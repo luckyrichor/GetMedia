@@ -7,17 +7,12 @@ import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import androidx.media3.common.MediaItem
-import androidx.media3.common.MimeTypes
-import androidx.media3.transformer.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.nio.ByteOrder
 import kotlin.coroutines.coroutineContext
-import kotlin.coroutines.resume
-import kotlin.coroutines.resumeWithException
 import kotlin.math.abs
 import kotlin.math.floor
 
@@ -265,28 +260,15 @@ object AudioEditor {
         } finally { decoder?.release(); extractor.release() }
     }
 
-    /** Export clips in original order to AAC/M4A, using the same clip definitions as preview. */
+    /**
+     * 导出剪辑结果（音频与视频共用一套切分，实现在 [MediaEditor]）。
+     *
+     * 留在原地的原因：老调用点与单测都按 `AudioEditor.export` 找它；真正的实现搬到
+     * [MediaEditor] 是因为它现在也产出 MP4，叫 Audio 会误导。
+     */
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
-    suspend fun export(context: Context, file: File, segments: List<AudioSegment>, durationMs: Long, output: File) = withContext(Dispatchers.Main) {
-        val clips = validatedSegments(segments, durationMs).map {
-            EditedMediaItem.Builder(clippedItem(file, it)).setRemoveVideo(true).build()
-        }
-        output.delete()
-        suspendCancellableCoroutine<Unit> { continuation ->
-            val transformer = Transformer.Builder(context).setAudioMimeType(MimeTypes.AUDIO_AAC)
-                .addListener(object : Transformer.Listener {
-                    override fun onCompleted(composition: Composition, exportResult: ExportResult) {
-                        if (continuation.isActive) continuation.resume(Unit)
-                    }
-                    override fun onError(composition: Composition, exportResult: ExportResult, exportException: ExportException) {
-                        if (continuation.isActive) continuation.resumeWithException(exportException)
-                    }
-                }).build()
-            continuation.invokeOnCancellation { android.os.Handler(android.os.Looper.getMainLooper()).post { transformer.cancel(); output.delete() } }
-            try { transformer.start(Composition.Builder(EditedMediaItemSequence(clips)).build(), output.absolutePath) }
-            catch (e: Exception) { if (continuation.isActive) continuation.resumeWithException(e) }
-        }
-    }
+    suspend fun export(context: Context, file: File, segments: List<AudioSegment>, durationMs: Long, output: File) =
+        MediaEditor.export(context, file, segments, durationMs, output, keepVideo = false)
 
     fun clippedItem(file: File, segment: AudioSegment): MediaItem = MediaItem.Builder().setUri(Uri.fromFile(file))
         .setClippingConfiguration(MediaItem.ClippingConfiguration.Builder().setStartPositionMs(segment.startMs).setEndPositionMs(segment.endMs).build()).build()

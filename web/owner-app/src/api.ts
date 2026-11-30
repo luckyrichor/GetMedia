@@ -832,6 +832,9 @@ export const ownerApi = {
   resumeJob: (id: number) => api.request<CreatorJob>('POST', `/v2/creators/jobs/${id}/resume`),
   cancelJob: (id: number) => api.request<CreatorJob>('POST', `/v2/creators/jobs/${id}/cancel`),
   retryJob: (id: number) => api.request<{ job: CreatorJob }>('POST', `/v2/creators/jobs/${id}/retry`),
+  /** 把被配额清掉的一条重新存回服务器（服务端先校验余量，再后台下载） */
+  restoreCreatorItem: (id: number, videoId: string) =>
+    api.request<CreatorItem>('POST', `/v2/creators/jobs/${id}/items/${encodeURIComponent(videoId)}/restore`),
 
   // ---------- 定时（5d） ----------
   schedules: async (): Promise<Schedule[]> =>

@@ -137,7 +137,21 @@ class DirectExtractor(
         val shareItem = fetchSharePageItem(link)
         if (shareItem != null) {
             report("公开分享页：取得目标作品数据")
-            return douyinMedia(shareItem, link, "https://www.iesdouyin.com/", kind)
+            val media = douyinMedia(shareItem, link, "https://www.iesdouyin.com/", kind)
+            // 分享页 SSR 是**精简**数据，个别作品的 `play_addr.url_list` 只留一条
+            // （「可能」那条就是：视频候选 1 个）。一条被拒就整条失败，没有 B 计划。
+            // 少于 2 个候选时进浏览器补一次：页面里由抖音自己的 JS 算签名，能拿到完整
+            // detail（多档码率 + 多个 CDN 域名），通常能多出几条不同节点的地址。
+            if (media.urls.size >= MIN_CANDIDATES) return media
+            report("候选只有 ${media.urls.size} 个，进浏览器补候选")
+            val extra = browserDetailMedia(link, kind)
+            if (extra == null) {
+                report("补候选：没拿到更多地址，按原来的 ${media.urls.size} 个继续")
+                return media
+            }
+            val merged = (media.urls + extra.urls).distinct()
+            report("补候选：${media.urls.size} → ${merged.size} 个")
+            return media.copy(urls = merged)
         }
         report("公开分享页：未取得作品数据，尝试作品详情接口")
         val ua = BROWSER_UA
@@ -149,9 +163,7 @@ class DirectExtractor(
             report("抖音首页：${failureKind(e)}（继续尝试）")
         }
         refreshGuestTicket(ua)
-        val url = "https://www.douyin.com/aweme/v1/web/aweme/detail/?device_platform=webapp&aid=6383" +
-            "&channel=channel_pc_web&pc_client_type=1&version_code=170400&version_name=17.4.0" +
-            "&cookie_enabled=true&platform=PC&downlink=10&aweme_id=${link.videoId}"
+        val url = douyinDetailApiUrl(link.videoId)
         report("实际请求：${RequestDigest.of(url)}")
         var response: JSONObject? = null
         var directError: Exception? = null
@@ -195,6 +207,41 @@ class DirectExtractor(
             ?: error("抖音没有返回作品信息；可能需要登录，或该作品不可见")
         if (verifyIdentity) require(detail.optString("aweme_id") == link.videoId) { "抖音返回的作品编号不符" }
         return douyinMedia(detail, link, "https://www.douyin.com/", kind)
+    }
+
+    /** 作品详情接口的地址。两个调用点（直连与浏览器补候选）必须用同一条，否则会拿到两份不同的数据。 */
+    private fun douyinDetailApiUrl(videoId: String): String =
+        "https://www.douyin.com/aweme/v1/web/aweme/detail/?device_platform=webapp&aid=6383" +
+            "&channel=channel_pc_web&pc_client_type=1&version_code=170400&version_name=17.4.0" +
+            "&cookie_enabled=true&platform=PC&downlink=10&aweme_id=$videoId"
+
+    /**
+     * 只在浏览器里要一次作品详情，解析成候选地址。
+     *
+     * 用在「分享页给的候选太少」的时候（见 [MIN_CANDIDATES]）：分享页 SSR 是精简数据，
+     * 个别作品只留一条播放地址；而作品页里的请求由抖音自己的 JS 算签名（`a_bogus`），
+     * 拿得到完整 detail——多档码率、多个 CDN 域名，正好补上缺的那几条退路。
+     *
+     * **失败返回 null，绝不抛**：补候选是尽力而为，不能把一个原本能成的提取拖成失败。
+     */
+    private suspend fun browserDetailMedia(link: DirectLink, kind: MediaKind): Media? {
+        val ua = BROWSER_UA
+        // 浏览器里那条请求同样要访客身份；分享页已经写过一次，这里只补缺的。
+        if (!cookies.has("ttwid")) refreshGuestTicket(ua)
+        val browserCookies = cookies.loadForRequest("https://www.douyin.com/".toHttpUrlOrNull()!!)
+        report("浏览器补候选：开始，ttwid ${if (browserCookies.any { it.name == "ttwid" }) "有" else "无"}")
+        val detail = runCatching {
+            DouyinBrowserDetail.fetch(context, link.videoId, douyinDetailApiUrl(link.videoId), ua, browserCookies, report)
+        }.onFailure {
+            report("浏览器补候选：${failureKind(it)}")
+        }.getOrNull() ?: return null
+        val aweme = detail.optJSONObject("aweme_detail") ?: run {
+            report("浏览器补候选：响应里没有作品数据")
+            return null
+        }
+        return runCatching { douyinMedia(aweme, link, "https://www.douyin.com/", kind) }
+            .onFailure { report("浏览器补候选：解析失败（${it.message}）") }
+            .getOrNull()
     }
 
     /**
@@ -690,6 +737,13 @@ class DirectExtractor(
         }
 
         private const val ACCEPT_LANGUAGE = "zh-CN,zh;q=0.9,en;q=0.8"
+        /**
+         * 少于这个数就去浏览器补候选。
+         *
+         * 2 是能"换一次"的最小值：只有 1 条时，那条被 CDN 边缘节点拒掉就没有任何退路
+         * （见「可能」那条的诊断：`视频候选 1 个` → 403 → 整条失败）。
+         */
+        private const val MIN_CANDIDATES = 2
         private const val BROWSER_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
         private const val MOBILE_UA = "Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Mobile Safari/537.36"
         private val MIXIN_TABLE = intArrayOf(

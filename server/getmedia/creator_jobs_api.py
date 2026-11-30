@@ -185,6 +185,21 @@ def register(app, guard, engine, clock, *, service: CreatorJobService | None = N
         background.add_task(service.run, out["job"]["id"], refresh=out.get("rescan", False))
         return out
 
+    @app.post("/v2/creators/jobs/{job_id}/items/{video_id}/restore")
+    def restore_item(job_id: str, video_id: str, background: BackgroundTasks,
+                     page: int = Query(1, ge=1), ctx: AuthCtx = Depends(guard)):
+        """把一条被清理掉的产物重新存回服务器（单条）。
+
+        只对「服务器缓存/存储」类任务有意义；先校验配额余量，再丢后台真正下载。
+        响应立刻返回条目本身（此时还没下完，``stored`` 仍为 false），前端刷新看结果。
+        """
+        try:
+            item = service.restore_item(ctx.user_id, _id(job_id), video_id, page=page)
+        except JobError as exc:
+            _job_error(exc)
+        background.add_task(service.store_one, ctx.user_id, _id(job_id), video_id, page=page)
+        return item
+
     def _forward(urls: list[str], *, platform: str, range_header: str | None,
                  disposition: str, media_type: str):
         """按顺序试候选播放地址，第一个能出流的转给浏览器；全失败返回 None。

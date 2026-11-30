@@ -846,6 +846,44 @@ describe('批量提取：条目下载', () => {
     expect(saved).not.toHaveBeenCalled();
   });
 
+  test('被清理掉的条目：给「存回服务器」的入口，点了走 restore 接口', async () => {
+    // 被配额淘汰/缓存过期清掉的行：文件没了但条目还在，store_error 里记着原因。
+    // 以前文案写着「可重新下载」却没有入口，这个用例钉住那条路。
+    const victim = row({
+      stored: false,
+      store_error: '服务器空间已满，文件已清理（可重新下载）',
+    });
+    server(ownerRoutes({
+      [JOBS]: { json: { jobs: [job({ storage: 'cache' })] } },
+      'GET /v2/creators/jobs/3/items?limit=5&offset=0': {
+        json: { items: [victim], total: 1, limit: 100, offset: 0 },
+      },
+      'POST /v2/creators/jobs/3/items/BV1/restore': { json: { ...victim, store_error: null } },
+    }));
+    mount('/creators');
+    await until(() => text().includes('显示条目'));
+    await click(button('显示条目'));
+    await until(() => text().includes('已清理'));
+
+    await click(button('存回服务器'));
+    await until(() => calls.some((c) => c.path.endsWith('/items/BV1/restore')));
+    await until(() => text().includes('已排上重新下载'));
+  });
+
+  test('没被清理过的条目不显示「存回服务器」', async () => {
+    server(ownerRoutes({
+      [JOBS]: { json: { jobs: [job()] } },
+      'GET /v2/creators/jobs/3/items?limit=5&offset=0': {
+        json: { items: [row()], total: 1, limit: 100, offset: 0 },
+      },
+    }));
+    mount('/creators');
+    await until(() => text().includes('显示条目'));
+    await click(button('显示条目'));
+    await until(() => text().includes('第一条作品'));
+    expect(text()).not.toContain('存回服务器');
+  });
+
   test('下载全部：先把没加载的条目取回来，运行中可以停', async () => {
     vi.spyOn(window, 'confirm').mockReturnValue(true);
     vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined);

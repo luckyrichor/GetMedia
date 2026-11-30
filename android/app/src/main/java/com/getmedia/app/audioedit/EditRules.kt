@@ -3,6 +3,14 @@ package com.getmedia.app.audioedit
 /** Times are in the original audio, sorted chronologically before preview/export. */
 data class AudioSegment(val startMs: Long, val endMs: Long)
 
+/**
+ * 剪辑结果的后缀（也是 `audioFormat` 的取值）：视频 mp4，其余 m4a。
+ *
+ * 抽成纯函数是因为它同时决定三件事——缓存里临时文件的后缀、落库的文件名、`audioFormat`——
+ * 三处对不上就会出现"文件是 mp4、库里写着 m4a"这种只在导出时才炸的问题。
+ */
+fun editFormatOf(mediaType: String?): String = if (mediaType == "VIDEO") "mp4" else "m4a"
+
 fun validatedSegments(segments: List<AudioSegment>, durationMs: Long): List<AudioSegment> {
     require(durationMs > 0 && segments.isNotEmpty()) { "请至少保留一个片段" }
     val sorted = segments.sortedBy { it.startMs }

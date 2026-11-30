@@ -666,6 +666,63 @@ def test_cache_pool_evicts_by_age_when_full(tmp_path):
     assert len(files) == 2
 
 
+# ---------- 被清理掉的条目重新存回服务器（0.1.64） ----------
+def _items(env, jid):
+    rows = env.client.get(f"/v2/creators/jobs/{jid}/items", headers=hdr(env.token)).json()["items"]
+    return {r["video_id"]: r for r in rows}
+
+
+def test_evicted_item_can_be_restored(tmp_path):
+    """被配额挤掉的一条，余量够时可以重新存回服务器。
+
+    以前文案写着「可重新下载」，但 `_next_unstored` 要求 `store_error IS NULL`、
+    `retry()` 又只清 `failed` 行——淘汰后是 `pending`，等于永远轮不到。
+    """
+    env = env_with_files(tmp_path, archive_quota_bytes=12, restore_reserve_bytes=0)
+    jid = create(env, mode="latest_n", n=3, storage="archive").json()["id"]
+    env.app.state.media.evict_archive(4)          # 手动挤掉最旧的一条，模拟配额满
+    victim = _items(env, jid)["BVpin000001"]
+    assert victim["stored"] is False and "已清理" in (victim["store_error"] or "")
+
+    r = env.client.post(f"/v2/creators/jobs/{jid}/items/BVpin000001/restore", headers=hdr(env.token))
+    assert r.status_code == 200, r.text
+    assert r.json()["store_error"] is None
+
+    after = _items(env, jid)["BVpin000001"]
+    assert after["stored"] is True and after["bytes"] == 4
+    assert after["download_state"] == "done"
+
+
+def test_restore_refuses_when_quota_has_no_room(tmp_path):
+    """余量低于保留线时拒绝，并说清还差多少——不能一按就把别人挤掉。"""
+    env = env_with_files(tmp_path, archive_quota_bytes=12)   # 默认保留 64 MiB
+    jid = create(env, mode="latest_n", n=3, storage="archive").json()["id"]
+    env.app.state.media.evict_archive(4)
+    assert _items(env, jid)["BVpin000001"]["stored"] is False
+
+    r = env.client.post(f"/v2/creators/jobs/{jid}/items/BVpin000001/restore", headers=hdr(env.token))
+    assert r.status_code == 409
+    assert r.json()["code"] == "quota_low"
+    assert "余量不足" in r.json()["detail"]
+    # 拒绝时不能把 store_error 清掉，否则这条会被当成"待下载"混进正常队列
+    assert _items(env, jid)["BVpin000001"]["store_error"] is not None
+
+
+def test_restore_rejects_metadata_job(tmp_path):
+    """只记清单的任务没有"存回服务器"这回事，直接说清楚。"""
+    env = env_with_files(tmp_path)
+    jid = create(env, mode="latest_n", n=2, storage="metadata").json()["id"]
+    r = env.client.post(f"/v2/creators/jobs/{jid}/items/BVpin000001/restore", headers=hdr(env.token))
+    assert r.status_code == 409 and r.json()["code"] == "storage_metadata"
+
+
+def test_restore_rejects_already_stored(tmp_path):
+    env = env_with_files(tmp_path)
+    jid = create(env, mode="latest_n", n=2, storage="cache").json()["id"]
+    r = env.client.post(f"/v2/creators/jobs/{jid}/items/BVpin000001/restore", headers=hdr(env.token))
+    assert r.status_code == 409 and r.json()["code"] == "already_stored"
+
+
 # ---------- 抖音：落盘撞上直链过期，自动重扫一次 ----------
 def dy_videos(tag="old", n=2):
     return [CreatorVideo(
