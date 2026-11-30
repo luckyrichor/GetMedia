@@ -7,8 +7,11 @@ import com.getmedia.app.data.local.MediaKind
 import com.getmedia.app.data.local.SyncState
 import com.getmedia.app.data.local.TrackEntity
 import com.getmedia.app.data.localextract.DirectExtractor
+import com.getmedia.app.data.repo.ErrorText
 import com.getmedia.app.data.repo.TrackRepository
 import com.getmedia.app.data.repo.DiagnosticsStore
+import com.getmedia.app.data.serverextract.DownloadedFile
+import com.getmedia.app.data.serverextract.ServerDownload
 import com.getmedia.app.data.serverextract.ServerMediaApi
 import com.getmedia.app.data.serverextract.serverExtractClient
 import java.io.File
@@ -55,8 +58,8 @@ internal class DownloadCenter(
             )
             DownloadRoute.SERVER_TARGET -> refillFromServer(row, onProgress, cancelled)
             DownloadRoute.SERVER_ARCHIVE -> refillArchived(row, onProgress, cancelled)
-            DownloadRoute.SERVER_LOCAL -> extractInto(row, asShell = false)
-            DownloadRoute.SHELL_LOCAL -> extractInto(row, asShell = true)
+            DownloadRoute.SERVER_LOCAL -> extractInto(row, asShell = false, onProgress, cancelled)
+            DownloadRoute.SHELL_LOCAL -> extractInto(row, asShell = true, onProgress, cancelled)
         }
     }
 
@@ -75,19 +78,56 @@ internal class DownloadCenter(
         }
     }
 
-    /** B 站云端行：服务器已存文件直取；缓存被清掉了才让服务器带 target 重新提取。 */
+    /**
+     * B 站云端行：服务器已存文件直取；缓存被清掉了才让服务器带 target 重新提取。
+     *
+     * 也是抖音兜底的落点（见 [extractInto]）：服务器可能只给回整段 mp4，
+     * 这时由 [trimToAudio] 在手机上抽出纯音轨再落库。
+     */
     private suspend fun refillFromServer(
         row: TrackEntity,
         onProgress: (downloaded: Long, total: Long?) -> Unit,
         cancelled: () -> Boolean,
+        report: (String) -> Unit = {},
     ): File {
+        val id = row.serverId ?: throw IllegalStateException("这条没有服务器身份，服务器上没有它")
+        // 记下实际打的是哪个接口：只留路径与参数名，不含 id 之外的值。
+        report("服务端取流：GET /v2/media/{id} 参数[stored_only]，id=$id")
         val saved = serverExtractClient(repo, api, app.cacheDir).refillOriginal(row, onProgress, cancelled) { original, detail, file ->
+            val ready = trimToAudio(original, file, report)
             repo.fillExistingFile(
-                original, file.file, file.bytes, file.sha256, detail.updatedSeq,
+                original, ready.file, ready.bytes, ready.sha256, detail.updatedSeq,
                 detail.updatedAtSec?.times(1000), sameSession,
             )
         }
         return saved.localPath?.let(::File) ?: throw IllegalStateException("下载完成但没有落成本地文件")
+    }
+
+    /**
+     * 服务器给回来的是**带画面的整段 mp4**、而这条要的是音频 → 在手机上抽出纯音轨。
+     *
+     * 服务器按 `kind` 提取时一般已经是纯音频，这一步是防"服务器把 `aweme/v1/play`
+     * 的整段视频直接存成 audio 行"：那种文件能播，但体积翻几倍、`audioFormat` 也会说谎。
+     * 判据（[LocalExtractFallback.needsAudioTrack]）是纯函数，抽轨本身才是 IO。
+     */
+    private fun trimToAudio(
+        row: TrackEntity,
+        file: DownloadedFile,
+        report: (String) -> Unit,
+    ): DownloadedFile {
+        val extractor = DirectExtractor(app, row.accountKey)
+        if (!LocalExtractFallback.needsAudioTrack(row.mediaType, extractor.hasVideoTrack(file.file))) return file
+        val output = File.createTempFile("server-audio-${row.id}-", ".m4a", app.cacheDir)
+        try {
+            val format = extractor.audioOnly(file.file, output)
+            val bytes = output.length()
+            check(bytes > 0) { "从服务器文件里没有抽出音轨" }
+            report("服务器给的是整段视频：已抽出纯音轨 $format，$bytes 字节（原 ${file.bytes} 字节）")
+            return DownloadedFile(output, bytes, ServerDownload.sha256(output))
+        } catch (error: Exception) {
+            output.delete()
+            throw error
+        }
     }
 
     /** 服务器已归档的非 B 站行（本机导入/本机提取的作品）：直取服务器文件，不再本机提取。 */
@@ -111,8 +151,17 @@ internal class DownloadCenter(
      * - [asShell] = false：服务器有身份的抖音行 → `fillExistingFile`（保留 serverId/seq）。
      *
      * 分 P 的页码必须补进链接：服务器写的 `sourceUrl` 不带 `?p=`，漏了就会把 P2 下成 P1。
+     *
+     * **本机提取失败时改走服务端**（0.1.59）：抖音的直链带签名、按客户端返回不同内容，
+     * 个别作品在手机上必被 403，而服务器有独立的 Playwright 链路。换不换路由
+     * [LocalExtractFallback.decide] 这个纯函数决定——取消和"取到的不是这条"不换。
      */
-    private suspend fun extractInto(row: TrackEntity, asShell: Boolean): File {
+    private suspend fun extractInto(
+        row: TrackEntity,
+        asShell: Boolean,
+        onProgress: (downloaded: Long, total: Long?) -> Unit,
+        cancelled: () -> Boolean,
+    ): File {
         val expected = row.restoredKey() ?: throw IllegalStateException("这条缺少作品、分集或媒体类型，无法核对身份")
         val kind = runCatching { MediaKind.valueOf(row.mediaType) }.getOrDefault(MediaKind.AUDIO)
         val url = withPage(row.sourceUrl, row.serverPage)
@@ -124,16 +173,18 @@ internal class DownloadCenter(
             // 「用的是音乐直链还是视频音轨」「第几个候选 403」「身份核对差在哪」才是能定性的证据，
             // 光一句「所有下载地址均失败」什么都查不出来。成功那次不留在导出里。
             return DiagnosticsStore.trace("本机提取") { report ->
-                val result = DirectExtractor(app, row.accountKey) { report(it) }.extractTo(url, kind, staged)
-                check(result.restoredKey() == expected) {
-                    "这次取到的作品、分集或媒体类型与这条不符，已保留原样"
+                val extractor = DirectExtractor(app, row.accountKey) { report(it) }
+                val result = try {
+                    extractor.extractTo(url, kind, staged).also { verify(it, expected, staged) }
+                } catch (error: Exception) {
+                    if (LocalExtractFallback.decide(error, row.serverId) == FallbackAction.FAIL) throw error
+                    report("本机提取失败：${ErrorText.humanMessage(error)}")
+                    report("改走服务端：这条在手机上不再重试")
+                    return@trace refillFromServer(row, onProgress, cancelled, report)
                 }
-                val bytes = result.audioBytes
-                val hash = result.audioSha256
-                check(
-                    result.localPath == staged.absolutePath && bytes != null && bytes > 0 &&
-                        staged.length() == bytes && !hash.isNullOrBlank() && result.audioFormat.isNotBlank(),
-                ) { "这次取到的文件不完整，已保留原样" }
+                // [verify] 已经钉住这两项非空，这里的兜底只是让类型对上，实际走不到。
+                val bytes = result.audioBytes ?: error("这次取到的文件不完整，已保留原样")
+                val hash = result.audioSha256 ?: error("这次取到的文件不完整，已保留原样")
 
                 val saved = if (asShell) {
                     check(prefs.requireManualUpload(session.loginName, row.id)) { "无法保存此项的手动上传设置" }
@@ -147,5 +198,23 @@ internal class DownloadCenter(
         } finally {
             staged.delete()
         }
+    }
+
+    /**
+     * 取到的东西是不是这条。
+     *
+     * 身份不符抛 [IdentityMismatch]（换服务器也拿不到别的，只会覆盖用户的行）；
+     * 长度/校验值不对抛普通 `IllegalStateException`（手机端这次没取好，值得换条路）。
+     */
+    private fun verify(result: TrackEntity, expected: RestoredIdentity, staged: File) {
+        if (result.restoredKey() != expected) {
+            throw IdentityMismatch("这次取到的作品、分集或媒体类型与这条不符，已保留原样")
+        }
+        val bytes = result.audioBytes
+        val hash = result.audioSha256
+        check(
+            result.localPath == staged.absolutePath && bytes != null && bytes > 0 &&
+                staged.length() == bytes && !hash.isNullOrBlank() && result.audioFormat.isNotBlank(),
+        ) { "这次取到的文件不完整，已保留原样" }
     }
 }

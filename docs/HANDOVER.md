@@ -312,6 +312,30 @@ sqlite3 "file:路径.db?mode=ro&immutable=1" "…"
   条目早删了、标记还在，每次启动都拿它再问一遍，还挂着「保留本机文件」这个无从保留的选项。
   同一个弹窗也不再有「稍后处理」（0.1.58）：那个出口什么都不改、标记留着，等于保证下次还弹；
   现在只有「保留」（脱钩留文件）和「删除」（连文件一起移除），两条路都清标记。
+- **抖音个别作品在手机上必被 403，兜底走服务端（0.1.59）**：`DownloadRoute.SERVER_LOCAL`（抖音等
+  非 B 站云端行）先做本机提取，失败后**不再重试手机端**，改由服务器取同一条
+  （`GET /v2/media/{id}`，没有已存文件就让服务器按 target 重新提取）。换不换路由
+  `LocalExtractFallback.decide` 这个纯函数决定，三种不换：用户取消（换路会变成"取消后还在偷偷下"）、
+  没有 `serverId` 的空壳（服务器上没有它）、`IdentityMismatch`（手机端取到的是**别的作品**，
+  服务器取同一条只会把用户的行覆盖成同样的错内容）。判据看**异常类型不看文案**。
+- **服务端的抖音文件是整段 mp4，音频行要在手机上抽音轨（0.1.59）**：`_resolve_douyin` 固定
+  `ext="mp4"`，`_run_target_job` 直接用 `resolved.ext` 命名，所以一条 `media_type=audio` 的抖音行
+  在服务器上存的是带画面的 mp4。手机端落库前用 `trimToAudio` → `DirectExtractor.audioOnly`
+  抽成 AAC/m4a；`fillExistingFile` 不传 format，落库后 `audioFormat` 正好是 `m4a`。
+  不抽也能播，但体积翻几倍、`audioFormat` 说谎。
+- **「实际请求地址」这一行怎么写才不会白写（0.1.59）**：`RequestDigest.of(url)` 只留
+  域名 + 路径 + 参数名。两条硬约束都来自 `DiagnosticArchive.sanitize()`：① 含 `http(s)://` 的整段
+  会被换成「地址已省略」，所以**一行里不能出现协议**；② 命中
+  `cookie|token|session|...` 的**整行**被抹，所以参数名要先过滤——`cookie_enabled`、`msToken`
+  这类看着无害的名字一样会连累整行，宁可少报几个名字。抖音排查就靠这一行区分
+  `playwm` 与 `play`、`video_id` 与 `item_id`。
+- **抖音服务端兜底能不能成，看三样东西**：`GETMEDIA_DOUYIN_BROWSER=true`、
+  `PLAYWRIGHT_BROWSERS_PATH=/var/lib/getmedia/ms-playwright`、以及
+  `/var/lib/getmedia/creator-cookies/douyin.txt` 那份**登录** Cookie。访客 Cookie
+  （`_guest__douyin.txt`）解析不出详情，实测报「页面没有加载出作品详情」；换成登录 Cookie
+  立刻拿到 24 条 `douyinvod.com` 直链并 200 下载。服务器走的是 `douyinvod.com`，
+  手机端拿到的是 `aweme.snssdk.com/aweme/v1/playwm/`——**两边的地址不是同一族**，
+  这也是"手机上 403、服务器能取"能成立的原因。
 - `org.json.optString` 对 JSON `null` 返回字符串 `"null"`，`ifBlank` 拦不住 → 用统一的 `JSONObject.text()`。
 - versionCode 同号或降号，覆盖安装会被系统拒绝。
 - Robolectric 里 `runBlocking` 占主线程时，`withContext(Dispatchers.Main)` 会死锁，测试要

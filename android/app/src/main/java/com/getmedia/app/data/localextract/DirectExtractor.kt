@@ -148,6 +148,7 @@ class DirectExtractor(
         val url = "https://www.douyin.com/aweme/v1/web/aweme/detail/?device_platform=webapp&aid=6383" +
             "&channel=channel_pc_web&pc_client_type=1&version_code=170400&version_name=17.4.0" +
             "&cookie_enabled=true&platform=PC&downlink=10&aweme_id=${link.videoId}"
+        report("实际请求：${RequestDigest.of(url)}")
         var response: JSONObject? = null
         var directError: Exception? = null
         for (attempt in 0..1) {
@@ -221,6 +222,7 @@ class DirectExtractor(
 
     private suspend fun fetchSharePageItem(link: DirectLink): JSONObject? {
         val url = "https://www.iesdouyin.com/share/video/${link.videoId}/"
+        report("实际请求：${RequestDigest.of(url)}")
         repeat(5) { attempt ->
             try {
                 val request = Request.Builder().url(url)
@@ -410,6 +412,10 @@ class DirectExtractor(
     private suspend fun download(urls: List<String>, dest: File, referer: String) {
         var last: Exception? = null
         for ((index, url) in urls.withIndex()) {
+            // 每条候选地址在**第一次请求前**记一次"实际请求的是什么形态"：只留域名、路径与
+            // 参数名，不带签名与参数值。抖音失败时"请求的是 playwm 还是 play、带的是
+            // video_id 还是 item_id"就是定性证据，而这些值本身不能进诊断档案。
+            report("实际请求 ${index + 1}/${urls.size}：${RequestDigest.of(url)}")
             // CDN 常常在响应头之后直接 RST，Android 上表现为 "Software caused connection abort"。
             // 换一条连接重来通常立刻就好，所以每个地址先自留两次重试，全部用完再换下一个地址。
             for (attempt in 0..2) {
@@ -462,8 +468,24 @@ class DirectExtractor(
         else -> error.message ?: error.javaClass.simpleName
     }
 
+    /**
+     * 这条媒体里是否带画面。
+     *
+     * 服务器兜底回来的是整段 mp4 时，用它判断要不要在手机上抽出纯音轨。
+     * 取不到就按"没有画面"处理：宁可不抽，也不要把一份好文件判成"需要重做"。
+     */
+    internal fun hasVideoTrack(source: File): Boolean = runCatching {
+        val extractor = MediaExtractor()
+        try {
+            extractor.setDataSource(source.absolutePath)
+            (0 until extractor.trackCount).any {
+                extractor.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("video/") == true
+            }
+        } finally { extractor.release() }
+    }.getOrDefault(false)
+
     /** Remux AAC without re-encoding; preserve non-AAC audio-only sources. */
-    private fun audioOnly(source: File, output: File): String {
+    internal fun audioOnly(source: File, output: File): String {
         val extractor = MediaExtractor()
         try {
             extractor.setDataSource(source.absolutePath)
