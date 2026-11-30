@@ -301,6 +301,10 @@ sqlite3 "file:路径.db?mode=ro&immutable=1" "…"
   「去列表里点下载」那句只留给**整批入队**（那条路确实没试过下载）。加这条提示时顺带发现：
   `DiagnosticsStore.operation` 只在异常冒出来时记失败，被 `runCatching` 吞掉的失败在诊断档案里
   是「操作完成」——排查这类"界面说失败了但日志干净"的问题先看有没有 `runCatching`。
+- **「长按」在媒体库只有一个含义，按排序方式决定（0.1.58）**：`sortField == MANUAL` 时是拖动改顺序
+  （手势挂在 LazyColumn 上，见 `LibraryTrackList`），一旦按字段排序，顺序由字段说了算、拖动没意义，
+  长按就改成进入多选。这两件事互斥，`dragEnabled` 与 `longPressSelects` 必须一个是 true 一个是 false，
+  否则长按会同时起拖动和选中两个手势。类别视图那个小列表一直是长按多选（`longPressSelects = true`）。
 - `org.json.optString` 对 JSON `null` 返回字符串 `"null"`，`ifBlank` 拦不住 → 用统一的 `JSONObject.text()`。
 - versionCode 同号或降号，覆盖安装会被系统拒绝。
 - Robolectric 里 `runBlocking` 占主线程时，`withContext(Dispatchers.Main)` 会死锁，测试要

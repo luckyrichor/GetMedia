@@ -56,6 +56,27 @@ object DiagnosticsStore {
             throw error
         }
     }
+    /**
+     * 把一段过程的每一行都记进诊断档案，结束时按成败收尾。
+     *
+     * 与 [operation] 的区别：这条**要的是过程**。`operation` 只在异常冒出来时记一条失败，
+     * 而"所有下载地址都 403"这种问题，光看最后那句"下载失败"分不清是哪个域名、第几个候选、
+     * 访客凭证有没有拿到——[report] 的每一行才是证据。失败收尾才进 `exportFailures`，
+     * 所以成功那次不会污染用户的诊断导出。
+     */
+    suspend fun <T> trace(kind: String, block: suspend (report: (String) -> Unit) -> T): T {
+        val id = UUID.randomUUID().toString()
+        enqueue { archive?.begin(kind, com.getmedia.app.BuildConfig.VERSION_NAME, id) }
+        try {
+            val result = block { line -> enqueue { archive?.record(id, line) } }
+            enqueue { archive?.finish(id, true) }
+            return result
+        } catch (error: Exception) {
+            enqueue { archive?.record(id, "${error.javaClass.simpleName}：${ErrorText.humanMessage(error)}") }
+            enqueue { archive?.finish(id, false) }
+            throw error
+        }
+    }
     fun event(kind: String, message: String, success: Boolean) {
         enqueue {
             archive?.let { store ->

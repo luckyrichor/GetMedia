@@ -829,6 +829,11 @@ fun LibraryScreenV2(openCategories: Boolean = false, onGoExtract: () -> Unit = {
                 else LibraryTrackList(
                     tracks = displayTracks,
                     dragEnabled = sortField == SortField.MANUAL,
+                    // 长按只有一种含义，按当前排序决定是哪个（0.1.58）：
+                    // 「手动」时长按 = 拖动改顺序（列表上的手势）；一旦按字段排序，顺序由字段说了算，
+                    // 拖动没有意义，长按就改成多选。以前这里默认 false，非手动排序下长按什么都不发生，
+                    // 用户只能绕去「更多 → 多选」。
+                    longPressSelects = sortField != SortField.MANUAL,
                     selecting = selecting,
                     batchIds = batchIds,
                     deleting = deleting,
@@ -1601,7 +1606,8 @@ internal object LibraryEmptyTags {
  * 音频列表：左侧序号 + 卡片内容。
  *
  * 拖动靠**长按**整行触发（不再单独放把手），松手时把新顺序交给 [onReorder] 落库；
- * 按字段排序时（[dragEnabled] = false）拖动无意义，自动关掉。
+ * 按字段排序时（[dragEnabled] = false）拖动无意义，自动关掉——这时长按改成多选
+ * （[longPressSelects]），保证「长按」永远有一个用户能预期的结果。
  *
  * 三条规则是 2026-10-28 三次真机复现后定下来的（此前分别出现过「第一个往下拖立刻跳到最后」
  * 「拖到 7、8 之间画面还停在最上面、顶部空一大块」）：
@@ -1624,6 +1630,8 @@ private fun LibraryTrackList(
     onSelect: (Long) -> Unit,
     onReorderFailed: (String) -> Unit,
     dragEnabled: Boolean = true,
+    /** 长按整行 = 进入多选。与拖动互斥：拖动开着时这个必须关掉，否则长按会同时起两个手势。 */
+    longPressSelects: Boolean = false,
 ) {
     val state = rememberLazyListState()
     val scope = rememberCoroutineScope()
@@ -1761,6 +1769,7 @@ private fun LibraryTrackList(
                         selected = track.id in batchIds,
                         selectionEnabled = !deleting && draggedId == null,
                         onSelect = { onSelect(track.id) },
+                        longPressSelects = longPressSelects,
                     )
                 }
             }

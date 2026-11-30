@@ -8,6 +8,7 @@ import com.getmedia.app.data.local.SyncState
 import com.getmedia.app.data.local.TrackEntity
 import com.getmedia.app.data.localextract.DirectExtractor
 import com.getmedia.app.data.repo.TrackRepository
+import com.getmedia.app.data.repo.DiagnosticsStore
 import com.getmedia.app.data.serverextract.ServerMediaApi
 import com.getmedia.app.data.serverextract.serverExtractClient
 import java.io.File
@@ -119,25 +120,30 @@ internal class DownloadCenter(
             "repair-", if (kind == MediaKind.VIDEO) ".mp4" else ".audio", app.cacheDir,
         )
         try {
-            val result = DirectExtractor(app, row.accountKey).extractTo(url, kind, staged)
-            check(result.restoredKey() == expected) {
-                "这次取到的作品、分集或媒体类型与这条不符，已保留原样"
-            }
-            val bytes = result.audioBytes
-            val hash = result.audioSha256
-            check(
-                result.localPath == staged.absolutePath && bytes != null && bytes > 0 &&
-                    staged.length() == bytes && !hash.isNullOrBlank() && result.audioFormat.isNotBlank(),
-            ) { "这次取到的文件不完整，已保留原样" }
+            // 整段都进诊断档案（0.1.58）：抖音这类平台失败时，「走的是分享页还是作品详情」
+            // 「用的是音乐直链还是视频音轨」「第几个候选 403」「身份核对差在哪」才是能定性的证据，
+            // 光一句「所有下载地址均失败」什么都查不出来。成功那次不留在导出里。
+            return DiagnosticsStore.trace("本机提取") { report ->
+                val result = DirectExtractor(app, row.accountKey) { report(it) }.extractTo(url, kind, staged)
+                check(result.restoredKey() == expected) {
+                    "这次取到的作品、分集或媒体类型与这条不符，已保留原样"
+                }
+                val bytes = result.audioBytes
+                val hash = result.audioSha256
+                check(
+                    result.localPath == staged.absolutePath && bytes != null && bytes > 0 &&
+                        staged.length() == bytes && !hash.isNullOrBlank() && result.audioFormat.isNotBlank(),
+                ) { "这次取到的文件不完整，已保留原样" }
 
-            val saved = if (asShell) {
-                check(prefs.requireManualUpload(session.loginName, row.id)) { "无法保存此项的手动上传设置" }
-                repo.fillRestoredFile(row, staged, bytes, hash, result.audioFormat, session.loginName, sameSession)
-            } else {
-                repo.fillExistingFile(row, staged, bytes, hash, row.serverSeq, row.serverUpdatedAtMs, sameSession)
+                val saved = if (asShell) {
+                    check(prefs.requireManualUpload(session.loginName, row.id)) { "无法保存此项的手动上传设置" }
+                    repo.fillRestoredFile(row, staged, bytes, hash, result.audioFormat, session.loginName, sameSession)
+                } else {
+                    repo.fillExistingFile(row, staged, bytes, hash, row.serverSeq, row.serverUpdatedAtMs, sameSession)
+                }
+                saved.localPath?.let(::File)
+                    ?: throw IllegalStateException("下载完成但没有落成本地文件")
             }
-            return saved.localPath?.let(::File)
-                ?: throw IllegalStateException("下载完成但没有落成本地文件")
         } finally {
             staged.delete()
         }

@@ -442,7 +442,7 @@ class DirectExtractor(
                     throw cancelled
                 } catch (e: Exception) {
                     last = e
-                    report("媒体下载 ${index + 1}/${urls.size}：${failureKind(e)}（已收 $received 字节）")
+                    report("媒体下载 ${index + 1}/${urls.size}：${hostOf(url)} ${failureKind(e)}（已收 $received 字节）")
                     dest.delete()
                     if (attempt == 2 || e !is java.io.IOException) break
                     delay(400L * (attempt + 1))
@@ -549,6 +549,9 @@ class DirectExtractor(
         else -> Regex("HTTP (\\d{3})").find(error.message.orEmpty())?.value
             ?: error.javaClass.simpleName
     }
+
+    /** 只报域名：直链里带签名与时效参数，整条打进诊断档案既没用也不该外传。 */
+    private fun hostOf(url: String): String = url.toHttpUrlOrNull()?.host ?: "未知域名"
     private fun strings(arr: org.json.JSONArray?): List<String> = if (arr == null) emptyList() else
         (0 until arr.length()).mapNotNull { arr.optString(it).takeIf { s -> s.startsWith("http") } }
 
