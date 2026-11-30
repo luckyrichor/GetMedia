@@ -74,7 +74,7 @@ python3 tools/scan_forbidden.py heavy android/app/src/main android/app/src/free 
 
 | 项 | 现状 |
 |---|---|
-| Android | `free` / `full` 两个包，**0.1.61 / versionCode 62**（构建已出；0.1.60 已装两台手机，0.1.61 待装） |
+| Android | `free` / `full` 两个包，**0.1.62 / versionCode 63**（构建已出；0.1.60 已装两台手机，0.1.61/0.1.62 待装） |
 | 服务端 | release `20261130-main-1`（源为 `main` 上的 squash 合并提交，见发布记录 `DEPLOY-SOURCE`），SQLite schema **23**，运行中 |
 | 线上协议 | 隐私说明 **v5**、用户协议 **v2**；`LibrarySyncGate.MIN_PRIVACY_FOR_SYNC = 5` |
 | 账号等级 | `free` / `full`（可有时效，默认 6 个月）/ `admin`（唯一 `luckyrichor`，永久） |
@@ -167,8 +167,10 @@ python3 tools/scan_forbidden.py heavy android/app/src/main android/app/src/free 
    「管理云端备份」显示「5 个」。**只剩「网页端真传一个 >200 MB 的文件」没跑过全程**（文案已是 1 GB）。
 2. **还没验的零碎**：断网导入时进度停住 → 消失 → 行内「未备份 · …」红字、恢复网络后自动重试。
    批量「下载缺的 N 项」中途取消**已验通过**。
-   注意：改了 `web/owner-app` 的源码必须重新 `npm run build:owner` 并 rsync 部署——0.1.48 就漏过一次，
-   线上文案还停在旧的 200MB。
+   注意：改了 `web/owner-app` 的源码必须重新 `npm run build:owner`，再用
+   `sh deploy/bin/deploy-owner.sh tx` 发布。**不要手敲 rsync**——macOS 会把 `._*` AppleDouble
+   垃圾带到生产（2026-11-30 清过 6 个），脚本内置了排除规则与双端 md5 校验。
+   0.1.48 漏过一次构建，线上文案还停在旧的 200MB。
 3. **管理台两页没在真账号点过**：`/invites` 与「权限管理」（改等级是否踢下线、改有效期是否即时生效）。
 
 几条长期约束，别踩：
