@@ -78,7 +78,7 @@ python3 tools/scan_forbidden.py heavy android/app/src/main android/app/src/free 
 | 服务端 | release `20261130-main-1`（源为 `main` 上的 squash 合并提交，见发布记录 `DEPLOY-SOURCE`），SQLite schema **23**，运行中 |
 | 线上协议 | 隐私说明 **v5**、用户协议 **v2**；`LibrarySyncGate.MIN_PRIVACY_FOR_SYNC = 5` |
 | 账号等级 | `free` / `full`（可有时效，默认 6 个月）/ `admin`（唯一 `luckyrichor`，永久） |
-| 测试基线 | Android **full 758 / free 469**（全 0 failed）、网页 vitest **268**、pytest **561 passed / 52 skipped** |
+| 测试基线 | Android **full 780 / free 477**（全 0 failed）、网页 vitest **283**、pytest **561 passed / 52 skipped** |
 
 ### 语音合成（TTS）主干部署（2026-11-30）
 
