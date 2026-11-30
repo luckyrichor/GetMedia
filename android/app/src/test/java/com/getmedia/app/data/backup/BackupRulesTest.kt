@@ -16,8 +16,10 @@ class BackupRulesTest {
         lastAtMs: Long = 0,
         lastId: String? = "bkp1",
         blocked: String? = null,
+        throttle: Long = 0,
     ) = BackupPrefs.State(
         enabled = enabled, lastHash = lastHash, lastAtMs = lastAtMs, lastId = lastId, blocked = blocked,
+        throttleUntilMs = throttle,
     )
 
     private val now = 1_800_000_000_000L
@@ -72,6 +74,20 @@ class BackupRulesTest {
         assertFalse("停用状态仍然拦住", BackupRules.shouldUpload(
             state(enabled = false, lastHash = "old", lastAtMs = now), "new", now, force = true,
         ))
+    }
+
+    /**
+     * 服务端回过 429 之后，到它说的那个时间点之前一次都不再试——手动「立即备份」也不放行。
+     *
+     * 0.1.64 之前这里没拦，客户端每个触发点都照试，服务端 `rate_limits` 里出现过
+     * "一个 10 分钟窗口 7 次"（1 次放行 + 6 次 429）。白跑请求、日志噪音大，还容易被当成故障。
+     */
+    @Test
+    fun serverThrottleBlocksEvenManualUpload() {
+        val throttled = state(lastHash = "old", lastAtMs = now - BackupRules.WINDOW_MS, throttle = now + 60_000)
+        assertFalse("限频未到点：不发", BackupRules.shouldUpload(throttled, "new", now))
+        assertFalse("手动也不放行", BackupRules.shouldUpload(throttled, "new", now, force = true))
+        assertTrue("到点后照常", BackupRules.shouldUpload(throttled, "new", now + 60_000))
     }
 
     @Test

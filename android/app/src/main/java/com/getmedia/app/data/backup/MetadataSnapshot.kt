@@ -193,6 +193,16 @@ object MetadataSnapshot {
      *
      * 用长度前缀拼接而不是分隔符：标题里带 `|` 或换行也不会让两份不同的清单算出同一个指纹。
      * 这里用的也是截断后的值——第 301 个字符变化本来就不会改变上传内容，不该触发一次上传。
+     *
+     * **`audioBytes` 与 `audioFormat` 故意不参与指纹**（0.1.65）。它们不是"清单内容"，
+     * 而是本机文件的属性，而且会被**事后回填**：云端同步下来的行按设计入库时是
+     * `audioBytes = null, audioFormat = ""`（见 `LibrarySyncEngine` 建行处），等文件真下载
+     * 完，`TrackDao.markFilePresent()` / `RedownloadRunner` 才把真实字节数与格式写回去。
+     *
+     * 这两个字段一旦进指纹，就变成"每下完一批文件 = 清单变了"：34 首分批下完，云端会多出
+     * 两三份内容完全相同、只有 bytes 从 null 变成数字的备份（0.1.64 实测到两份间隔 10 分钟、
+     * 611 个字段里只差这 57 个的快照）。它们在 payload 里照旧带着，恢复端要用；只是不参与
+     * "要不要再传一份"的判断。
      */
     fun fingerprint(
         tracks: List<TrackEntity>,
@@ -212,8 +222,8 @@ object MetadataSnapshot {
             tracks.sortedBy { it.id }.forEach { t ->
                 field("t").field(t.platform).field(videoIdOf(t)).field(pageOf(t).toString())
                     .field(titleOf(t)).field(t.uploader?.let(::clipUploader)).field(t.mediaType)
-                    .field(t.audioFormat).field(t.durationSec?.let { String.format(Locale.US, "%.3f", it) })
-                    .field(t.audioBytes?.toString()).field(clipUrl(t.sourceUrl))
+                    .field(t.durationSec?.let { String.format(Locale.US, "%.3f", it) })
+                    .field(clipUrl(t.sourceUrl))
                     .field(t.addedAtMs.toString()).field(if (t.favorite) "1" else "0")
                     .field(t.localCategoryId.toString()).field(t.sortIndex.toString())
                     .field(titleOverrideOf(t)?.let(::clipTitle)).end()

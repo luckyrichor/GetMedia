@@ -559,6 +559,15 @@ MIGRATIONS: list[tuple[int, list[str]]] = [
         "ALTER TABLE schedules ADD COLUMN start_n INTEGER",
         "ALTER TABLE schedules ADD COLUMN direction TEXT",
     ]),
+    # v24 备份按「内容」去重：原来的去重键是 `sha256(gzip 字节)`，而快照 JSON 里带着
+    # 秒级的 ``generated_at``，同一份清单每次算出来的字节都不一样——那条去重从上线起
+    # 一次都没命中过（0.1.64 实测：三份内容相同的备份并排躺在库里）。
+    # ``content_hash`` 是剔掉易变字段后的规范化 JSON 指纹，老行留 NULL，上传时懒补齐。
+    (24, [
+        "ALTER TABLE metadata_backups ADD COLUMN content_hash TEXT",
+        "CREATE INDEX IF NOT EXISTS idx_meta_backups_content "
+        "ON metadata_backups(user_id, content_hash)",
+    ]),
 ]
 
 

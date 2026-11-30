@@ -74,8 +74,8 @@ python3 tools/scan_forbidden.py heavy android/app/src/main android/app/src/free 
 
 | 项 | 现状 |
 |---|---|
-| Android | `free` / `full` 两个包，**0.1.63 / versionCode 64**（构建已出；0.1.60 已装两台手机，0.1.61/0.1.62/0.1.63 待装） |
-| 服务端 | release `20261130-main-1`（源为 `main` 上的 squash 合并提交，见发布记录 `DEPLOY-SOURCE`），SQLite schema **23**，运行中 |
+| Android | `free` / `full` 两个包，**0.1.65 / versionCode 66**（构建已出；0.1.60 已装两台手机，0.1.61–0.1.65 待装） |
+| 服务端 | release `20261130-main-1`（源为 `main` 上的 squash 合并提交，见发布记录 `DEPLOY-SOURCE`），SQLite schema 线上 **23** / 代码 **24**（备份 `content_hash` 待部署），运行中 |
 | 线上协议 | 隐私说明 **v5**、用户协议 **v2**；`LibrarySyncGate.MIN_PRIVACY_FOR_SYNC = 5` |
 | 账号等级 | `free` / `full`（可有时效，默认 6 个月）/ `admin`（唯一 `luckyrichor`，永久） |
 | 测试基线 | Android **full 780 / free 477**（全 0 failed）、网页 vitest **283**、pytest **561 passed / 52 skipped** |

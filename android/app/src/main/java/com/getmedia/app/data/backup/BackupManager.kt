@@ -664,16 +664,27 @@ object BackupManager {
                 return
             }
 
-            if (!BackupRules.shouldUpload(stored, snapshot.fingerprint, System.currentTimeMillis(), force)) {
+            val nowMs = System.currentTimeMillis()
+            if (!BackupRules.shouldUpload(stored, snapshot.fingerprint, nowMs, force)) {
                 // 内容和上次那份一模一样：手动点「立即备份」也得说一句，否则像没反应。
                 // 自动触发时静默——用户根本没在看这一页。
-                if (force && snapshot.fingerprint == stored.lastHash) hint("内容和上次一样，不用备份")
+                if (force) {
+                    when {
+                        snapshot.fingerprint == stored.lastHash -> hint("内容和上次一样，不用备份")
+                        // 服务端刚说过太频繁：这时候再点也一样会被拒，直接告诉他等多久。
+                        nowMs < stored.throttleUntilMs -> hint("备份太频繁，请稍后再试")
+                    }
+                }
                 // 变过了但还没到窗口：这是「欠一次上传」，**不是失败**。以前这里写 dirty，
                 // 卡片就显示「上次备份失败」——刚删完一首的用户看到红字会以为坏了。
                 // 现在记成 pendingMs（到点自动传），dirty 只留给真正的失败。
+                // 到点时间取"窗口到点"和"限频到点"里更晚的那个，否则到点了还是会被 429 打回来。
                 if (snapshot.fingerprint != stored.lastHash) {
                     p.update(session.loginName) {
-                        it.copy(dirty = false, pendingMs = stored.lastAtMs + BackupRules.WINDOW_MS)
+                        it.copy(
+                            dirty = false,
+                            pendingMs = maxOf(stored.lastAtMs + BackupRules.WINDOW_MS, stored.throttleUntilMs),
+                        )
                     }
                 }
                 return
@@ -697,6 +708,8 @@ object BackupManager {
                         lastError = null,
                         blocked = null,
                         unsupported = false,
+                        // 传成功了，限频那个时间点就没用了；留着会让下一次改动白等到点。
+                        throttleUntilMs = 0,
                     )
                 }
                 DiagnosticsStore.event(

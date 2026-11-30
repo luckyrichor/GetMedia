@@ -267,6 +267,67 @@ def test_identical_payload_is_deduped(user):
     assert len(env.client.get(URL, headers=hdr(token)).json()["backups"]) == 2
 
 
+def test_same_content_with_new_timestamp_is_deduped(user):
+    """同一份清单换个时间戳再传一次，不能多出一份。
+
+    快照 JSON 里带着秒级的 ``generated_at``，所以字节级 sha256 永远对不上——原来那条去重
+    从上线起一次都没命中过（0.1.64 实测：三份内容相同的备份并排躺在库里）。现在按
+    `content_hash` 比，时间戳与 App 版本都不参与。
+    """
+    env, token = user
+    first = upload(env, token, gz(snapshot(generated_at=1731912345, app_version="0.1.64")))
+    assert first.status_code == 201
+    assert first.json()["duplicate"] is not True
+
+    env.clock.advance(600)
+    again = upload(env, token, gz(snapshot(generated_at=1731912999, app_version="0.1.65")))
+    assert again.status_code == 201
+    assert again.json()["id"] == first.json()["id"]
+    assert again.json()["duplicate"] is True
+    assert len(env.client.get(URL, headers=hdr(token)).json()["backups"]) == 1
+
+
+def test_file_attributes_do_not_create_a_second_backup(user):
+    """云端行下完之后 `bytes` / `format` 会被回填，这不叫"清单变了"。
+
+    0.1.64 真机现象：34 首分批下完，云端多出 3 份内容相同的备份，611 个字段里只差
+    bytes 从 null 变成数字。服务端这一层也要兜住——老版本客户端还会这样传。
+    """
+    env, token = user
+    cloud = snapshot(tracks=[track(bytes=None, format="")])
+    downloaded = snapshot(tracks=[track(bytes=1800086, format="m4a")])
+
+    first = upload(env, token, gz(cloud))
+    assert first.status_code == 201
+    env.clock.advance(600)
+    again = upload(env, token, gz(downloaded))
+    assert again.status_code == 201
+    assert again.json()["id"] == first.json()["id"]
+    assert again.json()["duplicate"] is True
+
+    # 真正的内容变化照样是新的一份
+    env.clock.advance(600)
+    changed = upload(env, token, gz(snapshot(tracks=[track(title="换了名字", bytes=1800086)])))
+    assert changed.json()["id"] != first.json()["id"]
+
+
+def test_legacy_rows_without_content_hash_are_backfilled(user):
+    """升级前的行 `content_hash` 是 NULL：不能因为"没算过"就把同样的内容再存一份。"""
+    env, token = user
+    first = upload(env, token, gz(snapshot()))
+    assert first.status_code == 201
+    # 模拟老数据：迁移后新列没值
+    with env.app.state.engine.begin() as c:
+        c.execute(text("UPDATE metadata_backups SET content_hash=NULL"))
+
+    env.clock.advance(600)
+    again = upload(env, token, gz(snapshot(generated_at=1731912999)))
+    assert again.status_code == 201
+    assert again.json()["id"] == first.json()["id"]
+    assert again.json()["duplicate"] is True
+    assert len(env.client.get(URL, headers=hdr(token)).json()["backups"]) == 1
+
+
 def test_delete_one(user):
     env, token = user
     backup_id = upload(env, token, gz(snapshot())).json()["id"]

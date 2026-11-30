@@ -182,6 +182,20 @@ class MetadataSnapshotTest {
     }
 
     @Test
+    fun fingerprintIgnoresDownloadedFileAttributes() {
+        // 云端同步下来的行入库时 bytes=null / format=""，文件下完才被回填。
+        // 这不是"清单变了"，不该再传一份（0.1.64 真机：34 首分批下完，云端多出 3 份内容相同的备份）。
+        val cloud = build(tracks = listOf(track(bytes = null, format = "")))
+        val downloaded = build(tracks = listOf(track(bytes = 1_800_086, format = "m4a")))
+        assertEquals("bytes / format 回填不参与指纹", cloud.fingerprint, downloaded.fingerprint)
+
+        // 但 payload 里必须还带着——恢复端要靠 format 决定落盘后缀。
+        val t = JSONObject(gunzip(downloaded.gzip)).getJSONArray("tracks").getJSONObject(0)
+        assertEquals("m4a", t.getString("format"))
+        assertEquals(1_800_086L, t.getLong("bytes"))
+    }
+
+    @Test
     fun titleOverrideWins() {
         val snap = build(tracks = listOf(track(title = "原标题", override = "我改的名字")))
         val t = JSONObject(gunzip(snap.gzip)).getJSONArray("tracks").getJSONObject(0)

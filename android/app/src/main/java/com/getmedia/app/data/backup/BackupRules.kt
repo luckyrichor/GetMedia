@@ -40,6 +40,8 @@ object BackupRules {
      * - 关闭、被服务端停用 → 不发；
      * - **内容和上次那份完全一样、而那份还在云端 → 不发**（手动「立即备份」也一样：
      *   传上去只是多一份同样的清单，白占云端 3 份里的一个位置）；
+     * - 服务端刚回过 429、还没到它说的那个时间点 → 不发，手动也不发：同一窗口里重试只会
+     *   再吃一次 429。0.1.64 之前这条没拦，服务端计数里出现过"一个 10 分钟窗口 7 次"；
      * - 距上次成功不足 10 分钟 → 不发，本地先拦一道，正常路径不会撞 429（`force` 跳过这一条）。
      *
      * `lastId` 必须一起看：云端那份被删掉后 `lastId` 会清空、`lastHash` 还留着
@@ -48,6 +50,8 @@ object BackupRules {
     fun shouldUpload(state: BackupPrefs.State, hash: String, nowMs: Long, force: Boolean = false): Boolean {
         if (!shouldRun(state)) return false
         if (hash == state.lastHash && state.lastId != null) return false
+        // 限频窗口是服务端说了算的，本地别自作主张重试。
+        if (nowMs < state.throttleUntilMs) return false
         if (force) return true
         return nowMs - state.lastAtMs >= WINDOW_MS
     }

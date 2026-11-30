@@ -44,6 +44,33 @@ def new_id() -> str:
     return "bkp_" + secrets.token_hex(8)
 
 
+# 内容指纹里要剔掉的字段：快照每次上传都不一样、但都不代表"清单变了"。
+#
+# 顶层两个是客户端写进去的元信息（秒级时间戳、App 版本）；track 里的两个是**本机文件属性**，
+# 云端同步下来的行入库时是 ``bytes=null / format=""``，文件真下载完才被回填
+# （`TrackDao.markFilePresent` / `RedownloadRunner`）。它们一变，字节就变，但用户眼里的
+# 清单一个字都没动。
+_VOLATILE_KEYS = ("generated_at", "app_version")
+_FILE_KEYS = ("bytes", "format")
+
+
+def content_hash(data: dict) -> str:
+    """按「清单内容」算指纹，与上传时刻、客户端版本、本机文件属性无关。
+
+    不能直接用 `sha256(body)`：gzip 里装着秒级的 ``generated_at``，同一份清单每次的字节
+    都不同，按字节去重等于没去重（这正是 0.1.64 之前那条 dedupe 从没命中的原因）。
+    """
+    body = {k: v for k, v in data.items() if k not in _VOLATILE_KEYS}
+    tracks = body.get("tracks")
+    if isinstance(tracks, list):
+        body["tracks"] = [
+            {k: v for k, v in t.items() if k not in _FILE_KEYS} if isinstance(t, dict) else t
+            for t in tracks
+        ]
+    canonical = json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
 def _invalid(detail: str = "备份内容不符合格式要求") -> ApiError:
     return ApiError(422, "backup_invalid", detail)
 
@@ -172,10 +199,11 @@ class MetadataBackupService:
 
     # ---------- 上传 ----------
     def create(self, user_id: str, body: bytes, app_version: str = "", device: str = "") -> dict:
-        _, counts, raw = parse(body)   # 先校验
+        data, counts, raw = parse(body)   # 先校验
         self._hit(user_id)             # 全部通过后才计限频
         backup_id, created_at = new_id(), int(self.now())
         digest = hashlib.sha256(body).hexdigest()
+        chash = content_hash(data)
         with self.engine.begin() as c:
             # 同一个账号里内容完全一样的快照只留一份。
             #
@@ -183,21 +211,46 @@ class MetadataBackupService:
             # 用户点开「管理云端备份」就看到两份内容一模一样、只有机型不同的备份，
             # 还会把 3 份配额占掉两份。内容相同就直接返回已有的那一行（客户端照常
             # 记下 id 与时间，不会再传）。
+            #
+            # 0.1.65 起按 `content_hash` 而不是 `sha256(body)` 比：后者含秒级时间戳，
+            # 永远不可能命中，这条去重实际一直是死的。
+            self._backfill_hashes(c, user_id)
             same = c.execute(text(
-                "SELECT id,created_at FROM metadata_backups WHERE user_id=:u AND sha256=:h "
+                "SELECT id,created_at FROM metadata_backups WHERE user_id=:u AND content_hash=:h "
                 "ORDER BY created_at DESC, rowid DESC LIMIT 1"),
-                {"u": user_id, "h": digest}).first()
+                {"u": user_id, "h": chash}).first()
             if same is not None:
                 return {"id": same[0], "created_at": same[1], "pruned": [], "duplicate": True}
             c.execute(text(
                 "INSERT INTO metadata_backups(id,user_id,bytes,raw_bytes,sha256,counts_json,"
-                "app_version,device,payload,created_at) "
-                "VALUES(:i,:u,:b,:r,:h,:c,:v,:d,:p,:t)"),
+                "app_version,device,payload,created_at,content_hash) "
+                "VALUES(:i,:u,:b,:r,:h,:c,:v,:d,:p,:t,:ch)"),
                 {"i": backup_id, "u": user_id, "b": len(body), "r": len(raw), "h": digest,
                  "c": json.dumps(counts, sort_keys=True), "v": app_version[:32], "d": device[:64],
-                 "p": body, "t": created_at})
+                 "p": body, "t": created_at, "ch": chash})
             pruned = self._prune(c, user_id)
         return {"id": backup_id, "created_at": created_at, "pruned": pruned, "duplicate": False}
+
+    def _backfill_hashes(self, conn, user_id: str) -> None:
+        """把老行的 `content_hash` 补上（每账号最多 3 行，只在有 NULL 时才动）。
+
+        不补的话，升级后第一次上传会把"昨天那份内容相同的老备份"当成不存在，
+        又多插一份——正好是这次要修的现象。
+        """
+        rows = conn.execute(text(
+            "SELECT id,payload FROM metadata_backups WHERE user_id=:u AND content_hash IS NULL"),
+            {"u": user_id}).all()
+        for row in rows:
+            try:
+                data = json.loads(_gunzip(bytes(row[1])).decode("utf-8"))
+                if not isinstance(data, dict):
+                    continue
+                conn.execute(text("UPDATE metadata_backups SET content_hash=:h WHERE id=:i"),
+                             {"h": content_hash(data), "i": row[0]})
+            except (ApiError, zlib.error, UnicodeDecodeError, json.JSONDecodeError):
+                # 老行内容不合法（理论上不该有）：留着 NULL，不影响新上传
+                continue
+
 
     def _prune(self, conn, user_id: str) -> list[str]:
         """按 created_at 倒序保留最近 KEEP 份，返回被删掉的 id。"""
@@ -244,4 +297,4 @@ class MetadataBackupService:
                 "app_version": row[3], "device": row[4], "created_at": row[5]}
 
 
-__all__ = ["MetadataBackupService", "parse", "GZIP_MAX", "RAW_MAX", "KEEP", "UPLOAD_LIMIT"]
+__all__ = ["MetadataBackupService", "parse", "content_hash", "GZIP_MAX", "RAW_MAX", "KEEP", "UPLOAD_LIMIT"]
