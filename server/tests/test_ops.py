@@ -131,6 +131,27 @@ def test_cleanup_retention(u):
     assert q(env, "select count(*) from daily_stats")[0][0] >= 1  # 只剩数字，长期保留
 
 
+def test_cleanup_prunes_diagnostic_logs(open_reg):
+    """失败上报的日志全文也吃保留期：按天目录整目录删掉，别指望它自己消失。"""
+    token = make_owner(open_reg, name="boss")
+    r = open_reg.client.post("/v2/diagnostics/extractions", headers=hdr(token), json={
+        "platform": "bilibili", "video_id": "BV1xx411c7mD", "stage": "extract",
+        "error_code": "http_403", "detail": "平台要求验证", "log": "[+1s] 提取失败",
+    })
+    path = Path(open_reg.settings.diagnostics_dir) / r.json()["log_file"]
+    assert path.is_file()
+    # 再造一个很老的日期目录（模拟很久以前的那批）
+    old_dir = Path(open_reg.settings.diagnostics_dir) / "2020-01-01"
+    old_dir.mkdir(parents=True, exist_ok=True)
+    (old_dir / "old.log").write_text("old", encoding="utf-8")
+
+    open_reg.clock.advance(31 * 86400)
+    out = open_reg.app.state.ops.cleanup()
+    assert out["diagnostic_logs"] == 2
+    assert not path.exists() and not old_dir.exists()
+    assert q(open_reg, "select count(*) from extraction_failures")[0][0] == 0
+
+
 def test_snapshot_rotation_and_permissions(u):
     env, _ = u
     ops = env.app.state.ops
