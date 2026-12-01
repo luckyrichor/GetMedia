@@ -375,6 +375,99 @@ describe('剪辑弹窗', () => {
     await click(x as HTMLElement);
     await until(() => dialog() === null);
   });
+
+  test('点时间轴：画面跟着跳到那一帧（不是只挪红线）', async () => {
+    server(ownerRoutes({
+      [LIST]: {
+        json: { items: [track(4, { media_type: 'video', duration_sec: 204 })], count: 1 },
+      },
+      'GET /v2/trim/waveform': { json: { available: true, buckets: [], duration_sec: 204, cached: false } },
+    }));
+    mount('/library');
+    await until(() => text().includes('视频1'));
+    await click(button('视频1'));
+    await until(() => text().includes('曲目 4'));
+    await rowAction('曲目 4', '剪辑');
+    await until(() => dialogText().includes('片段 1'));
+
+    const video = document.querySelector('.trim-video') as HTMLVideoElement;
+    expect(video).not.toBeNull();
+
+    // 800px 对应 204 秒：点 1/4 处 = 51 秒
+    await pointer('pointerdown', 200);
+    await pointer('pointerup', 200);
+    expect(video.currentTime).toBeCloseTo(51, 1);
+    expect(dialogText()).toContain('00:51.000');
+  });
+
+  test('快捷剪辑：剪掉开头 / 结尾 / 两头，按输入的秒数算', async () => {
+    server(ownerRoutes({
+      [LIST]: { json: { items: [track(1)], count: 1 } },
+      'GET /v2/trim/waveform': { json: { available: true, buckets: [], duration_sec: 204, cached: false } },
+      'POST /v2/trim': { json: job() },
+      'GET /v2/trim/7': { json: job({ status: 'done' }) },
+    }));
+    mount('/library');
+    await until(() => text().includes('曲目 1'));
+    await rowAction('曲目 1', '剪辑');
+    await until(() => dialogText().includes('片段 1'));
+
+    const secs = document.querySelector('input[aria-label="快捷剪辑秒数"]') as HTMLInputElement;
+    expect(secs.value).toBe('3');
+    await typeInto(secs, '10');
+
+    await click(dialogButton('剪掉开头'));
+    await until(() => (timeInput('第几段起点') as HTMLInputElement).value === '00:10.000');
+    expect(timeInput('第几段终点').value).toBe('03:24.000');
+
+    await click(dialogButton('两头都剪'));
+    await until(() => (timeInput('第几段终点') as HTMLInputElement).value === '03:14.000');
+    expect(timeInput('第几段起点').value).toBe('00:20.000');
+
+    await click(dialogButton('开始剪辑'));
+    await until(() => posted().length === 1);
+    // 20 秒起、剩 174 秒
+    expect(posted()[0].segments).toEqual([[20_000, 194_000]]);
+  });
+
+  test('快捷剪辑：剪掉结尾就是只留前半段', async () => {
+    server(ownerRoutes({
+      [LIST]: { json: { items: [track(1)], count: 1 } },
+      'GET /v2/trim/waveform': { json: { available: true, buckets: [], duration_sec: 204, cached: false } },
+      'POST /v2/trim': { json: job() },
+      'GET /v2/trim/7': { json: job({ status: 'done' }) },
+    }));
+    mount('/library');
+    await until(() => text().includes('曲目 1'));
+    await rowAction('曲目 1', '剪辑');
+    await until(() => dialogText().includes('片段 1'));
+
+    await typeInto(document.querySelector('input[aria-label="快捷剪辑秒数"]') as Element, '4');
+    await click(dialogButton('剪掉结尾'));
+    await until(() => (timeInput('第几段终点') as HTMLInputElement).value === '03:20.000');
+    expect(timeInput('第几段起点').value).toBe('00:00.000');
+  });
+
+  test('快捷剪辑：秒数填得不对就不动段，给个提示', async () => {
+    server(ownerRoutes({
+      [LIST]: { json: { items: [track(1)], count: 1 } },
+      'GET /v2/trim/waveform': { json: { available: true, buckets: [], duration_sec: 204, cached: false } },
+    }));
+    mount('/library');
+    await until(() => text().includes('曲目 1'));
+    await rowAction('曲目 1', '剪辑');
+    await until(() => dialogText().includes('片段 1'));
+
+    await typeInto(document.querySelector('input[aria-label="快捷剪辑秒数"]') as Element, '0');
+    await click(dialogButton('剪掉开头'));
+    await until(() => dialogText().includes('大于 0 的秒数'));
+    expect(timeInput('第几段起点').value).toBe('00:00.000');
+
+    // 比整条还长：也剪不动
+    await typeInto(document.querySelector('input[aria-label="快捷剪辑秒数"]') as Element, '999');
+    await click(dialogButton('剪掉开头'));
+    await until(() => dialogText().includes('剪不掉 999 秒'));
+  });
 });
 
 describe('剪辑入口：另外两个页面', () => {

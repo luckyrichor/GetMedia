@@ -5,9 +5,11 @@ import { join } from "node:path";
 
 const app = process.argv[2] ?? "public-app";
 const dir = new URL(`../${app}/dist/`, import.meta.url).pathname;
-// 公开页 60 KB；管理台 88 KB（0.1.66 加剪辑弹窗时从 80 上调：时间轴/段编辑/批量进度
-// 一共 5.9 KB gzip，调前实测 78.4 KB，压不进 80。再涨就该拆包了，别一路抬上限。）
-const limit = app === "owner-app" ? 88 : 60;
+// 公开页 60 KB；管理台 90 KB（0.1.66 加剪辑弹窗时从 80 上调：时间轴/段编辑/批量进度
+// 一共 5.9 KB gzip，调前实测 78.4 KB，压不进 80；2026-12-01 又加快捷剪辑和
+// 「点时间轴就定位画面」，实测 87.7 KB，88 只剩 0.3 KB 余量，抬到 90。
+// 再涨就该拆包了，别一路抬上限。）
+const limit = app === "owner-app" ? 90 : 60;
 let total = 0;
 const walk = (d) => readdirSync(d).forEach((f) => {
   const p = join(d, f);

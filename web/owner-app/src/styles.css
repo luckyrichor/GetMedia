@@ -2241,12 +2241,25 @@ td.zero .bytes-u { color: inherit; }
 
 .trim-addrow { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 
+/* 快捷剪辑：一个秒数输入 + 三个胶囊，窄屏自动折行 */
+.trim-quick { display: grid; gap: 8px; }
+.trim-quick-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.trim-quick-field { display: inline-flex; align-items: center; gap: 6px; }
+.trim-quick-field input { width: 84px; font-family: var(--mono); }
+
 .trim-save { display: grid; gap: 6px; }
 .trim-note { margin: 0; }
 .trim-radio { display: inline-flex; align-items: center; gap: 6px; font-size: 0.9rem; cursor: pointer; }
 .trim-radio.off { color: var(--muted); cursor: not-allowed; }
 
-.trim-titles { display: grid; gap: 6px; max-height: 190px; overflow-y: auto; }
+/* 逐个改名列表。`overflow-y: auto` 是为了批量时文件多也不把弹窗撑长，
+   但它同时会裁掉**画在盒子外面**的焦点环（outline 3px + offset 1px）——
+   用户看到的就是「点视频名称，上下左右的框线显示不全」。留 5px 内边距、
+   再用负外边距抵消，视觉位置不变，环有地方画。 */
+.trim-titles {
+  display: grid; gap: 6px; max-height: 190px; overflow-y: auto;
+  padding: 5px; margin: -5px;
+}
 /* 名称区跟上面的单选/勾选拉开一点：贴太近会被当成「精确到帧」的附属说明 */
 .trim-save .trim-titles { margin-top: 4px; }
 .trim-title-row { display: flex; align-items: center; gap: 8px; }

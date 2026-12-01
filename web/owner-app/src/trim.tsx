@@ -138,12 +138,21 @@ function TrimBody({ targets, first, onClose, onDone }: {
   const [phase, setPhase] = useState<'edit' | 'running' | 'done'>('edit');
   const [rows, setRows] = useState<Row[]>([]);
   const [playMode, setPlayMode] = useState<'none' | 'all' | 'kept'>('none');
+  const [quickSecs, setQuickSecs] = useState('3');
   const [err, setErr] = useState('');
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const mediaRef = useRef<HTMLMediaElement | null>(null);
   const imgRef = useRef<HTMLImageElement | null>(null);
-  const dragRef = useRef<{ kind: 'start' | 'end' | 'move'; index: number; grabMs: number } | null>(null);
+  const dragRef = useRef<{
+    kind: 'start' | 'end' | 'move';
+    index: number;
+    grabMs: number;
+    /** 按下时的横坐标：用来判断「只点不拖」，见 `onMove` */
+    downX: number;
+    /** 已经超过抖动阈值，真正进入拖拽 */
+    moved: boolean;
+  } | null>(null);
   const cancelRef = useRef(false);
 
   // ---- 时间轴数据 ------------------------------------------------------
@@ -313,22 +322,24 @@ function TrimBody({ targets, first, onClose, onDone }: {
   function onDown(clientX: number, pointerId: number) {
     if (total <= 0) return;
     const ms = msAt(clientX);
-    // 点哪儿播放头就挪到哪儿：这样「添加一段」才能在任意位置断开，
-    // 而不是只有放完一段之后才知道播放头在哪。
+    // 点哪儿播放头就挪到哪儿，画面/声音也跟过去：这样「添加一段」能在任意位置断开，
+    // 也能点着看某一帧。**必须先 seek 再判段**——只在空档里 seek 的话，
+    // 点在保留段里（最常见的情况）画面就一直停在原处，看起来像没反应。
     setPosition(ms);
+    seekMedia(ms);
     const near = 7 / Math.max(pxPerMs(), 0.0001);   // 7px 换算成毫秒
     for (let i = 0; i < segments.length; i++) {
       const seg = segments[i];
       if (!seg) continue;
       if (Math.abs(ms - seg.start) <= near) {
         setActive(i);
-        dragRef.current = { kind: 'start', index: i, grabMs: ms };
+        dragRef.current = { kind: 'start', index: i, grabMs: ms, downX: clientX, moved: false };
         canvasRef.current?.setPointerCapture(pointerId);
         return;
       }
       if (Math.abs(ms - seg.end) <= near) {
         setActive(i);
-        dragRef.current = { kind: 'end', index: i, grabMs: ms };
+        dragRef.current = { kind: 'end', index: i, grabMs: ms, downX: clientX, moved: false };
         canvasRef.current?.setPointerCapture(pointerId);
         return;
       }
@@ -336,17 +347,19 @@ function TrimBody({ targets, first, onClose, onDone }: {
     const inside = segments.findIndex((s) => ms >= s.start && ms <= s.end);
     if (inside >= 0) {
       setActive(inside);
-      dragRef.current = { kind: 'move', index: inside, grabMs: ms };
+      dragRef.current = { kind: 'move', index: inside, grabMs: ms, downX: clientX, moved: false };
       canvasRef.current?.setPointerCapture(pointerId);
-      return;
     }
-    // 点在空档里：只挪播放头，顺手把试听也定位过去
-    if (mediaRef.current) mediaRef.current.currentTime = ms / 1000;
   }
 
   function onMove(clientX: number) {
     const drag = dragRef.current;
     if (!drag) return;
+    // 只点不拖：手指/鼠标抖个一两像素不该把整段挪走（点在段里本来就会 seek）
+    if (!drag.moved) {
+      if (Math.abs(clientX - drag.downX) < 4) return;
+      drag.moved = true;
+    }
     const ms = msAt(clientX);
     setSegments((prev) => {
       if (drag.kind === 'move') {
@@ -374,6 +387,27 @@ function TrimBody({ targets, first, onClose, onDone }: {
   const audioSrc = first.source.kind === 'track'
     ? mediaUrl(first.source.track_id)
     : creatorItemUrl(first.source.job_id, first.source.video_id, first.source.format ?? undefined);
+
+  /** 把播放器（画面或声音）定位到某个时刻。点在时间轴上、拖动、快捷剪辑之后都走这里。
+   *
+   *  两个细节：
+   *  - 播放中改 `currentTime` 会从新位置接着放，不用先暂停；
+   *  - 正在「只放保留片段」时点到空档里，切回「播放原文件」——否则 `onTimeUpdate`
+   *    会立刻把播放头拽到下一段开头，用户看到的就是「点了没反应」。
+   */
+  function seekMedia(ms: number) {
+    const el = mediaRef.current;
+    if (!el) return;
+    const sec = Math.max(0, ms) / 1000;
+    try {
+      el.currentTime = sec;
+    } catch {
+      /* 没有可播放的源（仅元数据的条目）时浏览器会抛，忽略即可 */
+    }
+    if (playMode === 'kept' && !segments.some((s) => ms >= s.start && ms <= s.end)) {
+      setPlayMode('all');
+    }
+  }
 
   function playFrom(ms: number, kind: 'all' | 'kept') {
     const el = mediaRef.current;
@@ -463,6 +497,45 @@ function TrimBody({ targets, first, onClose, onDone }: {
 
   function setBoundAtPosition(field: 'start' | 'end') {
     setSegments((prev) => withBound(prev, active, field, Math.round(position), total));
+  }
+
+  /** 快捷剪辑：按秒掐头去尾，最常见的「去掉片头片尾」不用去拖两端手柄。
+   *
+   *  作用在**保留段的首尾**（第一段起点 / 最后一段终点），不是把整条重置成一段——
+   *  这样已经排好的多段拼接不会被冲掉；连点两次就是各剪两倍。
+   */
+  function quickTrim(where: 'start' | 'end' | 'both') {
+    const secs = Number(quickSecs.trim());
+    if (!Number.isFinite(secs) || secs <= 0) {
+      setErr('快捷剪辑要先填一个大于 0 的秒数');
+      return;
+    }
+    const cut = Math.round(secs * 1000);
+    const out = segments.map((s) => ({ ...s }));
+    const head = out[0];
+    const tail = out[out.length - 1];
+    if (!head || !tail) return;
+    const wantStart = where !== 'end';
+    const wantEnd = where !== 'start';
+    // 单段时 head 和 tail 是同一个对象：先判断、再一起改，两个上限不会互相踩
+    const headLeft = head.end - head.start - cut;
+    if (wantStart && headLeft < MIN_MS) {
+      setErr(`开头只剩 ${((head.end - head.start) / 1000).toFixed(1)} 秒，剪不掉 ${secs} 秒`);
+      return;
+    }
+    const tailLeft = tail.end - tail.start - cut - (wantStart && head === tail ? cut : 0);
+    if (wantEnd && tailLeft < MIN_MS) {
+      setErr(`结尾只剩 ${((tail.end - tail.start) / 1000).toFixed(1)} 秒，剪不掉 ${secs} 秒`);
+      return;
+    }
+    setErr('');
+    if (wantStart) head.start += cut;
+    if (wantEnd) tail.end -= cut;
+    setSegments(out);
+    // 播放头跟到刚剪出来的那一端，能立刻看到从哪开始 / 到哪结束
+    const at = wantStart ? head.start : tail.end;
+    setPosition(at);
+    seekMedia(at);
   }
 
   // ---- 提交 ------------------------------------------------------------
@@ -590,7 +663,9 @@ function TrimBody({ targets, first, onClose, onDone }: {
               <video
                 ref={(el) => { mediaRef.current = el; }}
                 src={audioSrc}
-                preload="metadata"
+                /* metadata 时浏览器常常一帧都不解，点开弹窗就是一块黑；auto 会先缓冲
+                   一小段，首帧能直接画出来。点时间轴 seek 之后也靠它立刻出画面。 */
+                preload="auto"
                 playsInline
                 class="trim-video"
                 onPlay={() => setPlaying(true)}
@@ -732,6 +807,31 @@ function TrimBody({ targets, first, onClose, onDone }: {
             <span class={keepTotal > 0 ? 'small muted' : 'small bad-text'}>
               最终时长 {fmtMs(keepTotal)}（剪掉 {fmtMs(Math.max(0, total - keepTotal))}）· 多段按原顺序拼接
             </span>
+          </div>
+
+          {/* 快捷剪辑：掐头去尾是最常见的需求，不必去拖两端手柄 */}
+          <div class="trim-card trim-quick">
+            <span class="small muted">快捷剪辑 · 按秒掐头去尾（作用在保留段的首尾，连点就累加）</span>
+            <div class="trim-quick-row">
+              <label class="trim-quick-field">
+                <input type="number" min="0.1" step="0.5" value={quickSecs}
+                       aria-label="快捷剪辑秒数" disabled={total <= 0}
+                       onInput={(e) => setQuickSecs((e.target as HTMLInputElement).value)} />
+                <span class="small muted">秒</span>
+              </label>
+              <button type="button" class="trim-pill" disabled={total <= 0}
+                      onClick={() => quickTrim('start')}>
+                剪掉开头
+              </button>
+              <button type="button" class="trim-pill" disabled={total <= 0}
+                      onClick={() => quickTrim('end')}>
+                剪掉结尾
+              </button>
+              <button type="button" class="trim-pill" disabled={total <= 0}
+                      onClick={() => quickTrim('both')}>
+                两头都剪
+              </button>
+            </div>
           </div>
 
           {/* 保存：另存还是覆盖、视频要不要精确切、叫什么名字 */}
