@@ -43,7 +43,7 @@
 `DouyinAuthActivity` 各 **0** 处，full 分别 24 / 13 处；`tools/forbidden-heavy.txt` 的裸词 `PlatformAuth`
 改成 `re:PlatformAuth(Api|Screen|Session|Service)`——接口里的接缝名（`PlatformAuth` 方法、`getPlatformAuth`
 getter）本来就在 `main` 里，跟 `Recreation` 那条同一个理由。
-⑥ APK **0.1.67 / vc 68**（free + full）：SHA-256 `full` = `0ea77e18…ef43da`、`free` = `61989eea…6d7c64`。
+⑥ APK **0.1.67 / vc 68**（free + full）：SHA-256 `full` = `55693a46…6ec85a8`、`free` = `61989eea…6d7c64`。
 管理台产物 `index-CQef1nJD.js` / `style-CMcK19ln.css`（首包 gzip **84.1 KB**，上限 90）。
 ⑦ 测试：pytest **771**（+1：`test_app_method_is_cookie_path_with_its_own_source`——app 会话不出二维码、
 来源记 `app`、拿它去轮询要 409）、vitest **362**、Android 单测 free/full 两个风味全过
