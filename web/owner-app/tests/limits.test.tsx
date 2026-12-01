@@ -118,6 +118,36 @@ describe('概览：可改的运行上限', () => {
     await until(() => text().includes('12 小时'));
   });
 
+  test('弹窗只有右上角的叉、底部取消与 Esc 能关，点遮罩不关', async () => {
+    server(luckyRoutes());
+    mount();
+    await until(() => document.querySelectorAll('.metric button').length === 5);
+
+    await click(editButton('媒体缓存上限'));
+    await until(() => !!document.querySelector('.modal'));
+
+    // 1) 点遮罩：不动（改到一半误点不该把值丢掉）
+    await click(document.querySelector('.modal-mask') as HTMLElement);
+    expect(document.querySelector('.modal')).not.toBeNull();
+
+    // 2) 右上角的叉
+    const x = document.querySelector('.modal .modal-x');
+    expect(x?.getAttribute('aria-label')).toBe('关闭');
+    await click(x as HTMLElement);
+    await until(() => !document.querySelector('.modal'));
+
+    // 3) Esc 也能关（对应手机端的返回键）
+    await click(editButton('媒体缓存上限'));
+    await until(() => !!document.querySelector('.modal'));
+    await act(async () => {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+    });
+    await until(() => !document.querySelector('.modal'));
+
+    // 全程没有发出任何写请求
+    expect(calls.some((c) => c.method === 'PUT')).toBe(false);
+  });
+
   test('越界时本地就拦住，不发请求', async () => {
     server(luckyRoutes());
     mount();

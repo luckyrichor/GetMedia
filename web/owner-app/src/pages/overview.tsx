@@ -142,8 +142,10 @@ function LimitEditor({ spec, value, range, onClose, onSaved }: {
     }
   }
 
+  // 收尾方式和剪辑弹窗一致：只有右上角的叉、底部「取消」或 Esc 能关。
+  // 点遮罩不算——改到一半手一滑点到外面，填好的值不该就这么没了。
   return (
-    <Modal title={`修改${spec.label}`} onClose={onClose}>
+    <Modal title={`修改${spec.label}`} onClose={onClose} closeIcon maskClose={false}>
       <div class={err ? 'field is-bad' : 'field'}>
         <span>{spec.kind === 'duration' ? '新的保留时长' : '新的上限'}</span>
         <div class="field-inline limit-field">
