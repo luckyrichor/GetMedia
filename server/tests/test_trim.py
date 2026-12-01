@@ -409,6 +409,33 @@ def test_overwrite_video_with_other_containers_writes_back_the_first(env, video)
 
 
 @needs_ffmpeg
+def test_overwrite_prefers_the_source_container(env, video):
+    """覆盖优先写回和源文件同容器的那份：源是 mkv、勾了 mp4 + mkv，
+    写回的是 mkv（覆盖不该顺手把条目换成别的容器），mp4 另存成一条新条目。"""
+    mkv = video.with_suffix(".mkv")
+    subprocess.run([ff.binary(), "-v", "error", "-y", "-i", str(video), "-c", "copy", str(mkv)],
+                   check=True, timeout=120)
+    tid = upload_track(env, mkv, media_type="video")
+
+    r = submit(env, {"source": {"kind": "track", "track_id": tid},
+                     "segments": [[0, 1000]], "mode": "overwrite", "title": "改过的",
+                     "formats": ["mp4", "mkv"]})
+    job = wait(env, r.json()["id"])
+    assert job["status"] == "done", job
+    assert job["result_track_id"] == tid
+    # mkv 是写回原条目的那份，排最前
+    assert [x["format"] for x in job["results"]] == ["mkv", "mp4"]
+
+    after = sorted(p.name for p in Path(env.settings.media_dir).glob(f"{tid}-*"))
+    assert len(after) == 1 and after[0].endswith(".mkv"), after
+
+    extra = job["results"][1]
+    assert extra["track_id"] not in (None, tid)
+    copy = env.client.get(f"/v2/tracks/{extra['track_id']}", headers=hdr(env.token)).json()
+    assert copy["title"] == "改过的（mp4）" and copy["media_type"] == "video"
+
+
+@needs_ffmpeg
 def test_overwrite_with_two_video_containers_only_the_first_is_written_back(env, video):
     """视频条目覆盖，勾两个视频容器（mkv + webm）：**只有排最前那份**写回原条目，
     另一个视频格式也另存成新条目——一条曲库条目背后只有一个文件。"""

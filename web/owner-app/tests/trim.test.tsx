@@ -518,6 +518,41 @@ describe('剪辑弹窗', () => {
     expect(document.querySelector('button[aria-label="输出格式 m4a"]')).not.toBeNull();
   });
 
+  test('只勾了浏览器播不了的容器时，胶囊上有悬停提示；勾了能播的就没有', async () => {
+    server(ownerRoutes({
+      [LIST]: { json: { items: [track(2, { media_type: 'video', duration_sec: 60 })], count: 1 } },
+      'GET /v2/trim/waveform': { json: { available: true, buckets: [], duration_sec: 60, cached: false, format: 'mp4' } },
+    }));
+    mount('/library');
+    await until(() => text().includes('视频1'));
+    await click(button('视频1'));
+    await until(() => text().includes('曲目 2'));
+    await rowAction('曲目 2', '剪辑');
+    await until(() => dialogText().includes('片段 1'));
+
+    const chip = (fmt: string) =>
+      document.querySelector(`button[aria-label="输出格式 ${fmt}"]`) as HTMLElement;
+    // 默认勾着 mp4（能播）→ mkv 上不挂提示
+    await until(() => chip('mp4').getAttribute('aria-pressed') === 'true');
+    expect(chip('mkv').getAttribute('data-tip')).toBeNull();
+
+    // mp4 + mkv 都勾着 → 还是能播，不提示
+    await click(chip('mkv'));
+    expect(chip('mkv').getAttribute('data-tip')).toBeNull();
+
+    // 取消 mp4，只剩 mkv → 挂上提示（悬停显示，不是弹窗）
+    await click(chip('mp4'));
+    const tip = chip('mkv').getAttribute('data-tip') ?? '';
+    expect(tip).toContain('浏览器不支持播放 .mkv');
+    expect(tip).toContain('.mp4');
+    // 提示只挂在播不了的那个上
+    expect(chip('webm').getAttribute('data-tip')).toBeNull();
+
+    // 再勾一个能播的（webm）→ 提示消失（不是"必须选 mp4"，任意能播的就行）
+    await click(chip('webm'));
+    expect(chip('mkv').getAttribute('data-tip')).toBeNull();
+  });
+
   test('覆盖时只勾音频格式：拦住并说明原因', async () => {
     server(ownerRoutes({
       [LIST]: { json: { items: [track(2, { media_type: 'video', duration_sec: 60 })], count: 1 } },

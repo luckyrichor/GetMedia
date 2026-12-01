@@ -48,6 +48,10 @@ const MIN_MS = 200;
 /** 裁剪能产出的格式：音频只给音频；视频两种都给（"剪一段顺便抽条音轨"）。 */
 const VIDEO_OUT = ['mp4', 'mkv', 'webm'];
 const AUDIO_OUT = ['m4a', 'mp3', 'flac', 'wav'];
+/** 浏览器播不了的容器：只勾了这些（没勾任何能播的）时，胶囊上挂一条悬停提示。
+ *  mkv（matroska）Chrome / Firefox / Safari 都不认；手机端 ExoPlayer 正常。
+ *  以后再有这类容器（比如 avi / mov）加进来即可，其余格式默认当作能播。 */
+const BROWSER_UNPLAYABLE = ['mkv'];
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /** 毫秒 → `mm:ss.mmm`（与手机端的时间输入格式一致）。 */
@@ -687,12 +691,19 @@ function TrimBody({ targets, first, onClose, onDone }: {
   }
 
   const keepTotal = segments.reduce((sum, s) => sum + (s.end - s.start), 0);
+  /** 当前勾选里有没有浏览器能播的容器。一个都没有时，播不了的那几个胶囊要提示。
+   *  用户只要勾了任意一个能播的（mp4 / webm / m4a / mp3 / flac / wav），就不再提示。 */
+  const hasPlayable = formats.some((f) => !BROWSER_UNPLAYABLE.includes(f));
   /** 一个格式胶囊：点一下切换，至少留一个。 */
   const fmtChip = (fmt: string) => {
     const on = formats.includes(fmt);
+    const tip = !hasPlayable && BROWSER_UNPLAYABLE.includes(fmt)
+      ? `浏览器不支持播放 .${fmt}，建议先勾选浏览器能播的格式（如 .mp4）`
+      : undefined;
     return (
       <button type="button" key={fmt} class={on ? 'trim-fmt on' : 'trim-fmt'}
               aria-pressed={on} aria-label={`输出格式 ${fmt}`}
+              data-tip={tip}
               onClick={() => toggleFormat(fmt)}>
         {`.${fmt}`}
       </button>

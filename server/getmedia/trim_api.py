@@ -438,13 +438,29 @@ def register(app, guard, engine, clock, *, store: MediaStore, items=None, resolv
         return {"track_id": track["id"], "format": out["format"],
                 "media_type": out["media_type"], "bytes": size}
 
+    def _primary_output(outputs: list[dict], same_type: str,
+                        src_ext: str) -> dict | None:
+        """覆盖时选哪一份写回原条目。
+
+        优先**和源文件同容器**的那份（覆盖不该顺手把条目换个格式：源是 mkv 就还是 mkv），
+        没勾源容器才退回「第一个同类型」。
+        """
+        same = [o for o in outputs if o["media_type"] == same_type]
+        if not same:
+            return None
+        if src_ext:
+            for out in same:
+                if out["ext"] == src_ext:
+                    return out
+        return same[0]
+
     def _save_overwrite_track(user_id: str, info: dict, outputs: list[dict], title: str,
                               duration: float) -> list[dict]:
         """覆盖曲库条目：同类型那份写回，其它格式（比如顺带要的 mp3）另存为新条目。"""
         if info["file"] is None:
             raise ApiError(409, "overwrite_needs_file", "这条在服务器上没有文件，只能另存为新文件")
-        same_type = info["track"]["media_type"]
-        primary = next((o for o in outputs if o["media_type"] == same_type), None)
+        src_ext = info["file"].suffix.lstrip(".").lower()
+        primary = _primary_output(outputs, info["track"]["media_type"], src_ext)
         if primary is None:
             raise ApiError(409, "no_matching_format",
                            "覆盖需要一个和原条目同类型的格式；只想要别的格式请用「另存为新文件」")
@@ -473,6 +489,8 @@ def register(app, guard, engine, clock, *, store: MediaStore, items=None, resolv
             store.ensure_room(storage, delta)
         dest_dir = store.dir_for(storage)
         dest_dir.mkdir(parents=True, exist_ok=True)
+        # 主格式同样优先落在和源文件同容器的那份上（批量条目是多份并存，这里只是"哪份算主"）
+        primary = _primary_output(outputs, info["media_type"], old.suffix.lstrip(".").lower())
         saved, primary_key = [], None
         for out, size in zip(outputs, sizes):
             filename = f"c{item['id']}-{item['video_id']}-{uuid.uuid4().hex[:8]}.{out['ext']}"
@@ -480,7 +498,7 @@ def register(app, guard, engine, clock, *, store: MediaStore, items=None, resolv
             # source 没有自己的格式名，沿用原来那个键（就是"换掉这一份"）
             key = fmt if out["format"] == "source" else out["format"]
             files[key] = {"path": filename, "bytes": size}
-            if primary_key is None and out["media_type"] == info["media_type"]:
+            if primary_key is None and out is primary:
                 primary_key = key
             saved.append({"track_id": None, "format": out["format"],
                           "media_type": out["media_type"], "bytes": size})

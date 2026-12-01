@@ -2261,10 +2261,24 @@ td.zero .bytes-u { color: inherit; }
 .trim-fmt {
   border: 1px solid var(--line); background: var(--surface); color: var(--text);
   border-radius: 999px; padding: 3px 10px; font: inherit; font-size: 0.78rem;
-  cursor: pointer; letter-spacing: 0.02em;
+  cursor: pointer; letter-spacing: 0.02em; position: relative;
 }
 .trim-fmt:hover { border-color: var(--accent); }
 .trim-fmt.on { border-color: var(--accent); background: var(--info-bg); color: var(--accent); font-weight: 600; }
+/* 悬停提示：勾了浏览器播不了的容器、又没勾任何能播的格式时才挂 data-tip。
+   纯 CSS（不用弹窗、不用点关闭），鼠标移开就消失。 */
+.trim-fmt[data-tip]:hover::after {
+  content: attr(data-tip);
+  position: absolute; left: 50%; bottom: calc(100% + 9px); transform: translateX(-50%);
+  width: max-content; max-width: 200px; white-space: normal; text-align: left;
+  background: var(--text); color: var(--surface); border-radius: 8px;
+  padding: 6px 9px; font: inherit; font-size: 0.74rem; font-weight: 400; line-height: 1.45;
+  letter-spacing: 0; box-shadow: var(--shadow-2); z-index: 20; pointer-events: none;
+}
+.trim-fmt[data-tip]:hover::before {
+  content: ''; position: absolute; left: 50%; bottom: calc(100% + 4px); transform: translateX(-50%);
+  border: 5px solid transparent; border-top-color: var(--text); z-index: 20; pointer-events: none;
+}
 
 .trim-save { display: grid; gap: 6px; }
 .trim-note { margin: 0; }
