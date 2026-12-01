@@ -143,7 +143,7 @@ def test_api_locations_whitelist_and_proxy_headers():
 
 def test_download_location_limits_bandwidth():
     body = locations()["^~ /getmedia/download/"]
-    for want in ("limit_conn gm_dl_ip 1;", "limit_conn gm_dl_all 3;", "limit_rate 300k;", "autoindex off;"):
+    for want in ("limit_conn gm_dl_ip 3;", "limit_conn gm_dl_all 10;", "limit_rate 1m;", "autoindex off;"):
         assert want in body
 
 

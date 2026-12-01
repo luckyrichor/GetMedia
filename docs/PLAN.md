@@ -271,7 +271,7 @@ GetMedia/
   - 独立的精确匹配 `location = /getmedia/api/v2/feedback`（优先于前缀匹配）：`client_max_body_size 14m`；其余沿用 server 块的 `1m`。
   - 对注册、登录、恢复、反馈设 `limit_req`。
 - `location ^~ /getmedia/`：静态网页，`alias` 到仓库之外的目录（如 `/var/www/getmedia/public/`），`try_files $uri $uri/ /getmedia/index.html`。`/getmedia/api/` 前缀更长，优先匹配，二者不冲突。
-- `location ^~ /getmedia/download/`：APK 备用直链，`limit_conn` 每 IP 1 个、全站同时下载数上限 3、`limit_rate` 约 300 KB/s（总带宽只有 10 Mbps）；主下载走 GitHub Release。
+- `location ^~ /getmedia/download/`：APK 直链（网页「下载安装包」按钮指向这里，GitHub Release 是镜像），`limit_conn` 每 IP 3 条、全站同时下载数上限 10、`limit_rate 1m`（总带宽只有 10 Mbps，限的是单连接）。2026-12-01 之前是「每 IP 1 条 / 全站 3 条 / 300k」，300k 让一次 33 MB 下载要挂 110 秒，期间再点必然 429，手机端实测连点 6 次全被挡，故放宽。
 - GetMedia 的每个 location 里：安全头同 §4.6（`add_header` 不继承，每个 location 各自声明）；不开 CORS；`access_log /var/log/nginx/getmedia.access.log getmedia;`。
 
 **证书与端口**
