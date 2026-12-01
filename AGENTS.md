@@ -78,7 +78,7 @@ python3 tools/scan_forbidden.py heavy android/app/src/main android/app/src/free 
 | 服务端 | release `20261201-main-1`（确切 SHA 见发布记录 `DEPLOY-SOURCE`），SQLite schema 线上 **25** / 代码 **25**（v24 = 备份去重的 `metadata_backups.content_hash` + 索引；v25 = 网页端剪辑的 `trim_jobs`），运行中 |
 | 线上协议 | 隐私说明 **v5**、用户协议 **v2**；`LibrarySyncGate.MIN_PRIVACY_FOR_SYNC = 5` |
 | 账号等级 | `free` / `full`（可有时效，默认 6 个月）/ `admin`（唯一 `luckyrichor`，永久） |
-| 测试基线 | Android **full 788 / free 485**（全 0 failed）、网页 vitest **334**、pytest **746 passed / 56 skipped** |
+| 测试基线 | Android **full 788 / free 485**（全 0 failed）、网页 vitest **337**、pytest **746 passed / 56 skipped** |
 
 ### 语音合成（TTS）主干部署（2026-11-30）
 
@@ -204,6 +204,15 @@ python3 tools/scan_forbidden.py heavy android/app/src/main android/app/src/free 
   流水账写 `docs/STATUS.local.md`（本机，不入库）。CLAUDE.md 只有一行 `@AGENTS.md`，不重复维护正文。
 
 ## 更新日志
+
+- 2026-12-01：**剪辑弹窗照手机端重排 + 单个提取的操作列不再被裁**（只换管理台静态产物，release 与服务端未动）。
+  弹窗改成手机端 `AudioEditScreen` 那种一块一块的版式：视频画面（同一条 `<video>` 兼作试听）→ 时间轴卡片
+  （缩小/放大 + 视窗范围）→ 当前位置淡蓝条 → 播放原文件/播放保留片段/暂停 → 片段卡片 → 起终点输入 +
+  应用时间/当前位置为起点终点 → 添加一段 + 最终时长 → 保存卡片 → 通栏「开始剪辑」；宽度 920→760。
+  `Modal` 新增 `subtitle` / `maskClose` / `closeIcon`，剪辑弹窗**只有右上角的叉能关**（点遮罩不再关闭，
+  Esc 仍等于手机端返回键）。单个提取的「剪辑」被裁是列宽不够 + `.box` 的 `overflow: clip` 静默裁掉：
+  操作列 92→124、其余列各让几像素（合计仍 1028），宽屏吸顶断点 1272→1280。
+  产物 `index-BI-S4g3H.js` / `style-C78TVI7W.css`（gzip 87.1 KB，上限 88）；vitest **337**。
 
 - 2026-12-01：批量提取和定时任务将置顶作品额外选取。预览与任务条目单列置顶分组，普通条目分页和序号不受影响。右键复制菜单锚定点击行，定时任务移除过时文案。API 与管理台一并发布，SQLite schema 25。
 
