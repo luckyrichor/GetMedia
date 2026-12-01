@@ -540,10 +540,12 @@ function TaskCard({ index, task, caps, online, open, hidden, onToggle, onChanged
     }));
   }, [caps.separation[0]?.id, caps.formats[0], caps.voice[0]?.id, caps.f0_methods[0]]);
 
-  const inputs = task.files.filter((f) => f.ready && (
+  const readyFiles = task.files.filter((f) => f.kind === 'input' && f.ready);
+  const inputs = readyFiles.filter((f) =>
     /\.(wav|flac|mp3|m4a|ogg|aac|opus|aiff|wma)$/i.test(f.name)
-    || (job.kind === 'train' && /\.zip$/i.test(f.name))
-  ));
+    || (job.kind === 'train' ? /\.zip$/i : /\.mp4$/i).test(f.name)
+  );
+  const inputHint = job.kind === 'train' ? '请上传音频或 ZIP 数据集。' : '请上传音频或带音轨的 MP4。';
   const logView = useRef<HTMLPreElement | null>(null);
   const openJob = logId ? task.jobs.find((j) => j.id === logId) ?? null : null;
   const openSig = openJob
@@ -888,7 +890,7 @@ function TaskCard({ index, task, caps, online, open, hidden, onToggle, onChanged
 
           <section class="tts-step">
             <div class="tts-step-head">
-              <div><h4>素材与产物</h4><span>上传音频或训练数据，处理完成后在这里取回产物。</span></div>
+              <div><h4>素材与产物</h4><span>上传音频、MP4 或训练数据，处理完成后在这里取回产物。</span></div>
               <label class={`tts-upload btn tts-secondary tts-upload-accent${uploading || busy ? ' tts-upload-disabled' : ''}`}>
                 <input ref={fileRef} type="file" multiple disabled={uploading || busy}
                        aria-label="上传素材" onChange={(e) => void upload((e.target as HTMLInputElement).files)} />
@@ -971,7 +973,9 @@ function TaskCard({ index, task, caps, online, open, hidden, onToggle, onChanged
                     ariaLabel="输入素材"
                     values={job.inputIds}
                     options={inputOptions}
-                    placeholder={inputs.length === 0 ? '还没有就绪的素材' : '选择一个或多个'}
+                    placeholder={inputs.length === 0
+                        ? (readyFiles.length ? '没有适用于此类型的素材' : '还没有就绪的素材')
+                        : (job.kind === 'train' ? '选择一个或多个' : '选择一个素材')}
                     disabled={inputs.length === 0}
                     onChange={(v) => setJob((d) => ({ ...d, inputIds: d.kind === 'train' ? v : v.slice(-1) }))}
                   />
@@ -1130,7 +1134,7 @@ function TaskCard({ index, task, caps, online, open, hidden, onToggle, onChanged
               {jobErr && <p class="tts-feedback tts-feedback-bad" role="alert">{jobErr}</p>}
               <div class="tts-submit">
                 <span class="tts-muted" id={`tts-queue-hint-${task.id}`}>
-                  {!online ? 'Worker 离线，暂时不能入队。' : inputs.length === 0 ? '请先上传可用素材，并等待就绪。' : ''}
+                  {!online ? 'Worker 离线，暂时不能入队。' : inputs.length === 0 ? (readyFiles.length ? inputHint : '请先上传可用素材，并等待就绪。') : ''}
                 </span>
                 <button type="button" class="btn tts-primary" disabled={busy || !online || inputs.length === 0}
                         aria-busy={submitting} aria-describedby={`tts-queue-hint-${task.id}`} onClick={() => void submitJob()}>

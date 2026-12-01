@@ -256,7 +256,8 @@ def test_output_capacity_refusal_keeps_success_with_error(tts_env):
     detail = env.client.get(f"/v2/tts/jobs/{job['id']}", headers=env.h).json()
     assert detail["status"] == "succeeded" and "暂存空间不足" in detail["error"]
     state = env.client.get("/v2/tts/state", headers=env.h).json()
-    f = [x for x in state["tasks"][0]["files"] if x["id"] == out["id"]][0]
+    source_task = next(item for item in state["tasks"] if item["id"] == task["id"])
+    f = next(item for item in source_task["files"] if item["id"] == out["id"])
     assert f["staged"] is False and f["ready"] is True
 
 

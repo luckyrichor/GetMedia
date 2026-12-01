@@ -75,7 +75,7 @@ python3 tools/scan_forbidden.py heavy android/app/src/main android/app/src/free 
 | 项 | 现状 |
 |---|---|
 | Android | `free` / `full` 两个包，**0.1.65 / versionCode 66**（构建已出；0.1.60 已装两台手机，0.1.61–0.1.65 待装） |
-| 服务端 | release `20261201-main-1`（确切 SHA 见发布记录 `DEPLOY-SOURCE`），SQLite schema 线上 **25** / 代码 **25**（v24 = 备份去重的 `metadata_backups.content_hash` + 索引；v25 = 网页端剪辑的 `trim_jobs`），运行中 |
+| 服务端 | release `20261201-main-2`（确切 SHA 见发布记录 `DEPLOY-SOURCE`），SQLite schema 线上 **25** / 代码 **25**（v24 = 备份去重的 `metadata_backups.content_hash` + 索引；v25 = 网页端剪辑的 `trim_jobs`），运行中 |
 | 线上协议 | 隐私说明 **v5**、用户协议 **v2**；`LibrarySyncGate.MIN_PRIVACY_FOR_SYNC = 5` |
 | 账号等级 | `free` / `full`（可有时效，默认 6 个月）/ `admin`（唯一 `luckyrichor`，永久） |
 | 测试基线 | Android **full 788 / free 485**（全 0 failed）、网页 vitest **337**、pytest **746 passed / 56 skipped** |
@@ -198,12 +198,13 @@ python3 tools/scan_forbidden.py heavy android/app/src/main android/app/src/free 
 
 ## 飞书与更新约定
 
-- `docs/PLAN.md` §2 决定 16 明确本任务不做飞书同步，用户另行处理。本轮没有飞书写入或新建目录；尚无 GetMedia 飞书目录/文档链接。
-- 后续用户明确恢复飞书同步时，先核对目录、身份和授权范围，再按要求创建及回查，不继承 GetAudio/GetVideo 的发布授权。
+- GetMedia 已有飞书《GetMedia 项目概览与接手指南》，归档位置和链接记在本机 `docs/STATUS.local.md`。按用户本轮要求在既有文档追加更新，修改前核对身份和目录。
 - 每次发版更新本文件、[docs/HANDOVER.md](docs/HANDOVER.md)、[docs/STATUS.md](docs/STATUS.md) 与 `docs/PLAN.md` §15-7；
   流水账写 `docs/STATUS.local.md`（本机，不入库）。CLAUDE.md 只有一行 `@AGENTS.md`，不重复维护正文。
 
 ## 更新日志
+
+- 2026-12-01：语音合成的分离、转换支持就绪 MP4，Windows Worker 提取首条音轨后交给 GPU 流程。训练仍收音频或 ZIP。任务按创建时间从新到旧，同秒按新增顺序倒序。API、管理台和 Windows Worker 一起发布。
 
 - 2026-12-01：**剪辑弹窗照手机端重排 + 单个提取的操作列不再被裁**（只换管理台静态产物，release 与服务端未动）。
   弹窗改成手机端 `AudioEditScreen` 那种一块一块的版式：视频画面（同一条 `<video>` 兼作试听）→ 时间轴卡片

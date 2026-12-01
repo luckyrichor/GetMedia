@@ -279,6 +279,38 @@ describe('语音合成', () => {
     });
   });
 
+  test('已就绪的 MP4 可作为分离和转换素材，训练会提示所需格式', async () => {
+    server(ttsRoutes({
+      [STATE]: { json: state({ tasks: [task({ files: [file({ name: '声源.MP4' })], jobs: [] })] }) },
+      'POST /v2/tts/tasks/t1/jobs': { json: job({ kind: 'separate', status: 'queued' }) },
+    }));
+    mount('/tts');
+    await until(() => text().includes('旁白第一版'));
+    await click(button('展开'));
+    for (const kind of ['分离音轨', '转换音色']) {
+      await choose('任务类型', kind);
+      await click(document.querySelector('button[aria-label="输入素材"]')!);
+      const option = Array.from(document.querySelectorAll('[role="option"]'))
+        .find((entry) => entry.textContent?.includes('声源.MP4'));
+      expect(option).toBeDefined();
+      await click(option!);
+      await click(document.querySelector('button[aria-label="输入素材"]')!);
+    }
+    await choose('任务类型', '训练模型');
+    expect(text()).toContain('没有适用于此类型的素材');
+    expect(text()).toContain('请上传音频或 ZIP 数据集。');
+    expect(button('加入队列').disabled).toBe(true);
+    await choose('任务类型', '分离音轨');
+    await click(document.querySelector('button[aria-label="输入素材"]')!);
+    await click(Array.from(document.querySelectorAll('[role="option"]'))
+      .find((entry) => entry.textContent?.includes('声源.MP4'))!);
+    await click(button('加入队列'));
+    await until(() => calls.some(({ path }) => path === '/v2/tts/tasks/t1/jobs'));
+    expect(calls.find(({ path }) => path === '/v2/tts/tasks/t1/jobs')?.body).toMatchObject({
+      kind: 'separate', input_ids: ['f1'],
+    });
+  });
+
   test('转换任务默认参数对齐文档与服务端：0.75、rmvpe、0.5、WAV', async () => {
     server(ttsRoutes({
       [STATE]: { json: state() },

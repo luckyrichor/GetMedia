@@ -356,7 +356,7 @@ class TtsService:
             used = int(c.execute(text("SELECT COALESCE(SUM(size),0) FROM tts_files WHERE staged=1")).scalar_one())
             worker = c.execute(text("SELECT * FROM tts_workers ORDER BY last_seen_at DESC LIMIT 1")).first()
             tasks = [self._task_json(c, r) for r in c.execute(
-                text("SELECT * FROM tts_tasks WHERE delete_requested=0 ORDER BY created_at, rowid"))]
+                text("SELECT * FROM tts_tasks WHERE delete_requested=0 ORDER BY created_at DESC, rowid DESC"))]
             active_job = None
             online = False
             gpu, caps = None, dict(EMPTY_CAPABILITIES)

@@ -170,3 +170,14 @@ def test_concurrent_poll_only_claims_once(tts_env):
     with ThreadPoolExecutor(max_workers=2) as pool:
         got = list(pool.map(poll, ["x1", "x2"]))
     assert sum(1 for a in got if a is not None) == 1
+
+
+def test_state_lists_newest_tasks_first_and_breaks_same_second_ties(tts_env):
+    env = tts_env
+    early = _task(env, "早先任务")
+    env.clock.t += 1
+    first = _task(env, "同秒第一项")
+    second = _task(env, "同秒第二项")
+
+    state = env.client.get("/v2/tts/state", headers=env.h).json()
+    assert [task["id"] for task in state["tasks"]] == [second["id"], first["id"], early["id"]]

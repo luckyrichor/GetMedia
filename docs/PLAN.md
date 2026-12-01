@@ -9,7 +9,7 @@
 > 账号等级已从 `free` / `owner` 改为 **`free` / `full`（可有时效）/ `admin`（唯一、永久）**，
 > 「owner」此后只作通道名（`/getmedia/owner/`、`owner-app`）；
 > 单文件上传上限已从 200 MiB 提到 **1 GiB**（归档池 5 GiB 不变）；
-> 服务端 schema 已到 **25**（线上 **25**，release `20261201-main-1`），Android 已到 **0.1.65 / vc 66**。
+> 服务端 schema 已到 **25**（线上 **25**，release `20261201-main-2`），Android 已到 **0.1.65 / vc 66**。
 
 **方案版本：v4.1（2026-10-31）**　状态：**已生效**（用户 2026-10-31 指示"没有问题就对着这个方案开发"；v3 中未在 v4 变化里列出的部分，用户已确认，保持不变）
 **用途**：多个 Agent 接力开发的唯一依据。开工前依次读：本文 → `docs/STATUS.md` → `docs/DECISIONS.md`。方案有改动，必须先改本文并在 §16 登记，再动手。
@@ -399,6 +399,8 @@ GetMedia/
 **批量与定时任务置顶规则（2026-12-01）**：两者共用普通条目与置顶分别计数的规则。补充分组条目接口，修复右键复制菜单定位和定时任务过时提示。生产 release `20261201-main-1`（schema **25**），管理台 `index-CkqD7t9e.js` / `style-DbeP51tD.css`。
 
 **网页端剪辑弹窗改版（2026-12-01）**：弹窗版式照手机端 `AudioEditScreen.kt`（`MediaEditScreen`）重排——视频画面 → 时间轴卡片（缩小/放大 + 视窗范围）→ 当前位置淡蓝条 → 播放原文件/播放保留片段/暂停 → 片段卡片 → 起终点输入 + 应用时间/当前位置为起点终点 → 添加一段 + 最终时长 → 保存卡片 → 通栏「开始剪辑」；宽度 920→760。`Modal` 新增 `subtitle` / `maskClose` / `closeIcon`，剪辑弹窗**只有右上角的叉能关**（点遮罩不再关闭，Esc 仍等于手机端返回键）。同一轮修掉单个提取表格最右侧「剪辑」被裁：操作列 92→124、其余列各让几像素（合计仍 1028），宽屏吸顶断点 1272→1280。管理台产物 `index-BI-S4g3H.js` / `style-C78TVI7W.css`，**只换静态文件**，release 与服务端未动。
+
+**语音合成 MP4 输入（2026-12-01）**：已就绪的 MP4 可选作分离或转换的输入，Windows Worker 用 FFmpeg 提取音轨。任务按创建时间从新到旧。生产 release `20261201-main-2`（schema **25**），管理台 `index-Cl-uCPOA.js` / `style-C78TVI7W.css`。
 
 **下一次 `full` 构建 `versionCode` 必须 ≥ 57**；按 §14.1 的约定，`full` 另起 `1.0.0 / 100` 之后各自独立递增。
    - **两个包怎么打**：正式包 `./gradlew :app:assembleFullRelease`；预览包 `./gradlew :app:assembleFullPreview`。`preview` 是独立构建类型（同名源集 `src/preview`），自带 `.preview` 包名与「GetMedia 新版」桌面名，同签名可覆盖安装、与正式包并存。只在预览包出现的代码（如「重置云端恢复决策」诊断入口）必须放 `src/preview`，`main` 里只能留一个由 debug/release 空实现占位的调用点——正式包 APK 里不得出现它的代码或文案。

@@ -456,3 +456,62 @@ def test_start_failure_points_at_the_configured_path():
     from tools.tts_worker.engine_tasks import explain_failure
     message = explain_failure("声音转换", _failed("", 127))
     assert "worker.env" in message
+
+
+@pytest.mark.parametrize("kind, phase", [("separate", "GPU 分离"), ("convert", "声音转换")])
+def test_mp4_audio_is_extracted_before_gpu_processing(tmp_path, monkeypatch, kind, phase):
+    from types import SimpleNamespace
+    from threading import Event
+    from tools.tts_worker import engine_tasks
+    from tools.tts_worker.process import ProcessResult
+
+    source = tmp_path / "声源.MP4"
+    source.write_bytes(b"fixture")
+    folder = tmp_path / "job"
+    folder.mkdir()
+    model = tmp_path / "model.onnx"
+    config = SimpleNamespace(
+        root=tmp_path, ffmpeg=tmp_path / "ffmpeg", python_exe=Path(sys.executable),
+        applio_core=tmp_path / "core.py", applio_root=tmp_path, gpu="0",
+        child_env=lambda args: args, command_timeout=20,
+    )
+    models = SimpleNamespace(
+        resolve_separation=lambda _: {"resolved_path": model, "stems": []},
+        resolve_voice=lambda _: {"resolved_path": model, "resolved_index": None},
+    )
+    calls = []
+
+    class Runner:
+        def __init__(self, *, phase, **kwargs):
+            self.phase = phase
+
+        def run(self, argv, **kwargs):
+            calls.append((self.phase, argv))
+            if self.phase == "提取视频音轨":
+                assert argv[0] == str(config.ffmpeg)
+                assert argv[argv.index("-i") + 1] == str(source)
+                assert argv[argv.index("-map") + 1] == "0:a:0"
+                Path(argv[-1]).write_bytes(b"decoded")
+            else:
+                wav = folder / "source-audio.wav"
+                assert str(wav) in argv
+                assert wav.read_bytes() == b"decoded"
+                assert str(source) not in argv
+                (folder / "output" / "result.wav").write_bytes(b"result")
+            return ProcessResult(argv=argv, returncode=0)
+
+    monkeypatch.setattr(engine_tasks, "ProcessRunner", Runner)
+    outputs = engine_tasks.run_engine(config, models, {"kind": kind, "params": {"model": "example"}},
+                                      [source], folder, Event(), lambda *_: None)
+    assert [name for name, _ in calls] == ["提取视频音轨", phase]
+    assert outputs == [folder / "output" / "result.wav"]
+    assert not (folder / "source-audio.wav").exists()
+    assert source.read_bytes() == b"fixture"
+
+
+def test_video_without_audio_reports_a_clear_error():
+    from tools.tts_worker.engine_tasks import explain_failure
+    from tools.tts_worker.process import ProcessResult
+
+    result = ProcessResult(argv=["ffmpeg"], returncode=1, tail="Stream map '0:a:0' matches no streams.")
+    assert "没有可用的音轨" in explain_failure("提取视频音轨", result)

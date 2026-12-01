@@ -85,6 +85,11 @@ def explain_failure(phase: str, result: ProcessResult) -> str:
 
     if result.timed_out:
         return f"{phase}失败：运行超过允许的最长时间，已被强制结束。缩短音频或减少训练轮数后重试。"
+    if phase == "提取视频音轨":
+        if "matches no streams" in tail:
+            return "这个 MP4 没有可用的音轨，请换用带声音的视频或音频文件。"
+        if result.returncode == 127:
+            return "无法启动 FFmpeg，请检查 Windows Worker 的 FFmpeg 路径。"
     if result.returncode == 127:
         return f"{phase}失败：处理程序启动不了。检查 worker.env 里的 Python / Applio 路径是否还在。"
     if "cuda out of memory" in tail or "outofmemoryerror" in tail:
@@ -163,41 +168,59 @@ def run_engine(config: WorkerConfig, models: ModelRegistry, job: dict, inputs: l
             raise RuntimeError(explain_failure(phase, result))
 
     if kind in {"separate", "convert"}:
-        if len(inputs) != 1 or inputs[0].suffix.lower() not in AUDIO:
-            raise ValueError("请选一个受支持的音频文件")
+        if len(inputs) != 1 or inputs[0].suffix.lower() not in AUDIO | {".mp4"}:
+            raise ValueError("请选择一个音频文件或带音轨的 MP4")
         fmt = str(params.get("format", "wav")).lower()
         if fmt not in FORMATS:
             raise ValueError("输出格式不受支持")
-        if kind == "separate":
-            model = models.resolve_separation(params["model"])
-            model_path = model["resolved_path"]
-            stem = params.get("stem", "all")
-            if stem != "all" and stem not in model["stems"]:
-                raise ValueError("分离模型不支持这个输出轨")
-            arguments = [*command, "-c", CUDA_SEPARATOR, str(inputs[0]), "-m", model_path.name,
-                         "--model_file_dir", str(model_path.parent), "--output_dir", str(out),
-                         "--output_format", fmt.upper()]
-            if stem != "all":
-                arguments += ["--single_stem", stem]
-            if model_path.suffix.lower() == ".onnx":
-                arguments += ["--mdx_segment_size", "256", "--mdx_overlap", "0.25", "--mdx_batch_size", "1"]
-            elif model_path.suffix.lower() == ".pth":
-                arguments += ["--vr_window_size", "512", "--vr_aggression", "5"]
-            run(arguments, "GPU 分离", (0, 96), cwd=config.root)
-        else:
-            model = models.resolve_voice(params["model"])
-            f0 = params.get("f0_method", "rmvpe")
-            if f0 not in METHODS:
-                raise ValueError("音高算法不受支持")
-            arguments = [*app_command, "infer", "--input-path", str(inputs[0]),
-                         "--output-path", str(out / "converted.wav"),
-                         "--pth-path", str(model["resolved_path"]),
-                         "--index-path", str(model["resolved_index"] or ""),
-                         "--pitch", _number(params, "pitch", 0, -24, 24, int),
-                         "--index-rate", _number(params, "index_rate", 0.75, 0, 1, (int, float)),
-                         "--protect", _number(params, "protect", 0.5, 0, 0.5, (int, float)),
-                         "--f0-method", f0, "--export-format", fmt.upper()]
-            run(arguments, "声音转换", (0, 96))
+        extracted: Path | None = None
+        try:
+            source = inputs[0]
+            start = 0
+            if source.suffix.lower() == ".mp4":
+                if config.ffmpeg is None:
+                    raise RuntimeError("Windows Worker 未配置 FFmpeg，无法提取 MP4 的音轨")
+                target = folder / "source-audio.wav"
+                assert_chain_safe(config.root, target)
+                extracted = target
+                run([str(config.ffmpeg), "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
+                     "-protocol_whitelist", "file", "-f", "mov", "-i", str(source), "-map", "0:a:0", "-vn", "-sn", "-dn", "-c:a", "pcm_s16le",
+                     str(extracted)], "提取视频音轨", (0, 8), cwd=folder)
+                source = extracted
+                start = 8
+            if kind == "separate":
+                model = models.resolve_separation(params["model"])
+                model_path = model["resolved_path"]
+                stem = params.get("stem", "all")
+                if stem != "all" and stem not in model["stems"]:
+                    raise ValueError("分离模型不支持这个输出轨")
+                arguments = [*command, "-c", CUDA_SEPARATOR, str(source), "-m", model_path.name,
+                             "--model_file_dir", str(model_path.parent), "--output_dir", str(out),
+                             "--output_format", fmt.upper()]
+                if stem != "all":
+                    arguments += ["--single_stem", stem]
+                if model_path.suffix.lower() == ".onnx":
+                    arguments += ["--mdx_segment_size", "256", "--mdx_overlap", "0.25", "--mdx_batch_size", "1"]
+                elif model_path.suffix.lower() == ".pth":
+                    arguments += ["--vr_window_size", "512", "--vr_aggression", "5"]
+                run(arguments, "GPU 分离", (start, 96), cwd=config.root)
+            else:
+                model = models.resolve_voice(params["model"])
+                f0 = params.get("f0_method", "rmvpe")
+                if f0 not in METHODS:
+                    raise ValueError("音高算法不受支持")
+                arguments = [*app_command, "infer", "--input-path", str(source),
+                             "--output-path", str(out / "converted.wav"),
+                             "--pth-path", str(model["resolved_path"]),
+                             "--index-path", str(model["resolved_index"] or ""),
+                             "--pitch", _number(params, "pitch", 0, -24, 24, int),
+                             "--index-rate", _number(params, "index_rate", 0.75, 0, 1, (int, float)),
+                             "--protect", _number(params, "protect", 0.5, 0, 0.5, (int, float)),
+                             "--f0-method", f0, "--export-format", fmt.upper()]
+                run(arguments, "声音转换", (start, 96))
+        finally:
+            if extracted is not None:
+                extracted.unlink(missing_ok=True)
     elif kind == "train":
         dataset = ensure_dir(folder / "dataset")
         max_dataset = config.max_dataset_bytes
