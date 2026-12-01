@@ -320,6 +320,91 @@ def test_precise_video_trim(env, video):
     assert job["duration_sec"] == pytest.approx(0.6, abs=0.2)
 
 
+# ---------------------------------------------------------------- 多格式
+
+@needs_ffmpeg
+def test_copy_with_two_formats_makes_one_entry_each(env, video):
+    """视频勾 mp4 + mp3：两个文件、两条条目，视频那条拿原名，音频那条带后缀。"""
+    tid = upload_track(env, video, media_type="video")
+    r = submit(env, {"source": {"kind": "track", "track_id": tid},
+                     "segments": [[0, 2000]], "mode": "copy", "title": "剪过的",
+                     "formats": ["mp4", "mp3"]})
+    assert r.status_code == 202, r.text
+    job = wait(env, r.json()["id"])
+    assert job["status"] == "done", job
+    assert [x["format"] for x in job["results"]] == ["mp4", "mp3"]
+    assert [x["media_type"] for x in job["results"]] == ["video", "audio"]
+    assert job["result_track_id"] == job["results"][0]["track_id"]
+    assert job["bytes"] == sum(x["bytes"] for x in job["results"])
+
+    got = []
+    for res in job["results"]:
+        t = env.client.get(f"/v2/tracks/{res['track_id']}", headers=hdr(env.token)).json()
+        got.append((t["title"], t["media_type"], t["storage"]))
+    assert got == [("剪过的", "video", "archive"), ("剪过的（mp3）", "audio", "archive")]
+
+
+@needs_ffmpeg
+def test_copy_default_format_keeps_source_container(env, audio):
+    """不传 formats：沿用切出来的容器，只有一条条目。"""
+    tid = upload_track(env, audio, media_type="audio")
+    r = submit(env, {"source": {"kind": "track", "track_id": tid}, "segments": [[0, 1000]]})
+    job = wait(env, r.json()["id"])
+    assert job["status"] == "done", job
+    assert len(job["results"]) == 1
+    assert job["results"][0]["format"] == "source"
+    assert job["results"][0]["media_type"] == "audio"
+
+
+@needs_ffmpeg
+def test_overwrite_writes_same_type_back_and_copies_the_rest(env, video):
+    """覆盖 + mp4/mp3：mp4 写回原条目，mp3 另存成一条音频条目。"""
+    tid = upload_track(env, video, media_type="video")
+    r = submit(env, {"source": {"kind": "track", "track_id": tid},
+                     "segments": [[0, 2000]], "mode": "overwrite", "title": "改过的",
+                     "formats": ["mp4", "mp3"]})
+    job = wait(env, r.json()["id"])
+    assert job["status"] == "done", job
+    assert job["result_track_id"] == tid
+
+    origin = env.client.get(f"/v2/tracks/{tid}", headers=hdr(env.token)).json()
+    assert origin["title"] == "改过的" and origin["media_type"] == "video"
+    assert origin["duration_sec"] == pytest.approx(2.0, abs=0.25)
+
+    extra = [x for x in job["results"] if x["format"] == "mp3"]
+    assert len(extra) == 1 and extra[0]["track_id"] not in (None, tid)
+    copy = env.client.get(f"/v2/tracks/{extra[0]['track_id']}", headers=hdr(env.token)).json()
+    assert copy["media_type"] == "audio" and copy["title"] == "改过的（mp3）"
+
+
+@needs_ffmpeg
+def test_overwrite_without_matching_format_is_rejected(env, video):
+    """视频条目只勾 mp3：没有能写回原条目的产物，提交时就 409。"""
+    tid = upload_track(env, video, media_type="video")
+    r = submit(env, {"source": {"kind": "track", "track_id": tid},
+                     "segments": [[0, 1000]], "mode": "overwrite", "formats": ["mp3"]})
+    assert r.status_code == 409
+    assert r.json()["code"] == "no_matching_format"
+
+
+@needs_ffmpeg
+def test_format_not_allowed_for_audio(env, audio):
+    """音频剪辑不给视频容器。"""
+    tid = upload_track(env, audio, media_type="audio")
+    r = submit(env, {"source": {"kind": "track", "track_id": tid},
+                     "segments": [[0, 1000]], "formats": ["mp4"]})
+    assert r.status_code == 400
+    assert r.json()["code"] == "bad_format"
+
+
+@needs_ffmpeg
+def test_waveform_reports_source_format(env, audio):
+    """前端拿这个值当"默认输出格式"（和原文件一样）。"""
+    tid = upload_track(env, audio, media_type="audio")
+    data = env.client.get(f"/v2/trim/waveform?track_id={tid}", headers=hdr(env.token)).json()
+    assert data["format"] == "m4a"
+
+
 # ---------------------------------------------------------------- 覆盖
 
 @needs_ffmpeg
@@ -406,7 +491,8 @@ def test_waveform_without_file_is_available_false(env):
         "title": "没有文件", "duration_sec": 10.0})
     tid = r.json()["track"]["id"]
     data = env.client.get(f"/v2/trim/waveform?track_id={tid}", headers=hdr(env.token)).json()
-    assert data == {"available": False, "buckets": [], "duration_sec": 10.0, "cached": False}
+    assert data == {"available": False, "buckets": [], "duration_sec": 10.0,
+                    "cached": False, "format": None}
 
 
 # ---------------------------------------------------------------- 批量条目

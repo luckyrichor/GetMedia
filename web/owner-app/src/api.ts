@@ -256,20 +256,30 @@ export type TrimState = 'queued' | 'running' | 'done' | 'failed' | 'cancelled';
 export interface TrimJob {
   id: number;
   status: TrimState;
-  /** 正在做哪一步：fetch（取原件）/ trim（切）/ save（落盘）。只在 running 时有意义。 */
+  /** 正在做哪一步：fetch（取原件）/ trim（切）/ convert（转格式）/ save（落盘）。只在 running 时有意义。 */
   stage: string;
   mode: TrimMode;
   media_type: MediaType;
   title: string;
   bytes: number;
   duration_sec: number | null;
-  /** 另存时是新建的那条；覆盖时是源条目本身。 */
+  /** 主产物：另存时是新建的那条；覆盖时是源条目本身。 */
   result_track_id: number | null;
+  /** 这次产出的全部文件（一次可以勾多个格式）。覆盖批量条目时 track_id 为 null。 */
+  results: TrimResult[];
   error_code: string | null;
   error_detail: string | null;
   created_at: number;
   started_at: number | null;
   finished_at: number | null;
+}
+
+/** 裁剪产出的一个文件。`format` 是勾的格式名，`media_type` 决定它进媒体库哪个页签。 */
+export interface TrimResult {
+  track_id: number | null;
+  format: string;
+  media_type: MediaType;
+  bytes: number;
 }
 
 export interface TrimWaveform {
@@ -278,6 +288,8 @@ export interface TrimWaveform {
   buckets: number[];
   duration_sec: number | null;
   cached: boolean;
+  /** 源文件的实际容器（mp4 / m4a …），前端拿它当「默认输出格式」；仅元数据时是 null。 */
+  format: string | null;
 }
 
 // ---------------- 提取（5d） ----------------
@@ -867,7 +879,7 @@ export const ownerApi = {
   // ---------- 裁剪（v25） ----------
   /** 提交一次裁剪。段是**保留**的部分，单位毫秒；服务端立刻返回任务号，切完再查。 */
   trim: (b: { source: TrimSource; segments: [number, number][]; precise: boolean;
-              mode: TrimMode; title: string }) =>
+              mode: TrimMode; title: string; formats: string[] }) =>
     api.request<TrimJob>('POST', '/v2/trim', b),
   trimJob: (id: number) => api.request<TrimJob>('GET', `/v2/trim/${id}`),
   trims: (limit = 20) => api.request<{ items: TrimJob[] }>('GET', `/v2/trim?limit=${limit}`),

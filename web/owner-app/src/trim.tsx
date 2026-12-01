@@ -23,6 +23,7 @@ import {
   creatorItemUrl, mediaUrl, ownerApi, trimThumbsUrl, trimWaveformUrl,
   type MediaType, type TrimJob, type TrimSource, type TrimWaveform,
 } from './api';
+import { FORMAT } from './labels';
 import { Modal } from './ui';
 
 /** 弹窗要剪的一个文件。`key` 只在页面内唯一（批量时用来对齐标题输入框）。 */
@@ -44,6 +45,9 @@ interface Row { key: string; id: number | null; status: string; error: string }
 const ZOOMS = [1, 2, 4, 8, 16, 32, 64];
 /** 与服务端 `MIN_SEGMENT_MS` 一致：短于这个值切出来是爆音或空文件 */
 const MIN_MS = 200;
+/** 裁剪能产出的格式：音频只给音频；视频两种都给（"剪一段顺便抽条音轨"）。 */
+const VIDEO_OUT = ['mp4', 'mkv', 'webm'];
+const AUDIO_OUT = ['m4a', 'mp3', 'flac', 'wav'];
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /** 毫秒 → `mm:ss.mmm`（与手机端的时间输入格式一致）。 */
@@ -87,7 +91,7 @@ function defaultTitle(t: TrimTarget): string {
 }
 
 const STAGE_LABEL: Record<string, string> = {
-  fetch: '取原件', trim: '剪辑中', save: '保存中',
+  fetch: '取原件', trim: '剪辑中', convert: '转格式', save: '保存中',
 };
 
 /** 空目标数组等于「没打开」：在这里挡掉，弹窗内部就可以安心认定 `first` 一定存在。 */
@@ -138,13 +142,19 @@ function TrimBody({ targets, first, onClose, onDone }: {
   const [phase, setPhase] = useState<'edit' | 'running' | 'done'>('edit');
   const [rows, setRows] = useState<Row[]>([]);
   const [playMode, setPlayMode] = useState<'none' | 'all' | 'kept'>('none');
-  const [quickStart, setQuickStart] = useState('3');
-  const [quickEnd, setQuickEnd] = useState('3');
+  /** 快捷剪辑的两个参数：开头剪几秒、结尾剪几秒。文本态单独存，才能输入 "0." 这种中间状态。 */
+  const [headText, setHeadText] = useState('0');
+  const [tailText, setTailText] = useState('0');
+  /** 输出格式（可多选）。默认跟源文件一样，`wave.format` 回来之后才定得下来。 */
+  const [formats, setFormats] = useState<string[]>(() => [isVideo ? 'mp4' : 'm4a']);
+  const fmtTouched = useRef(false);
   const [err, setErr] = useState('');
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const mediaRef = useRef<HTMLMediaElement | null>(null);
   const imgRef = useRef<HTMLImageElement | null>(null);
+  /** 段的最新值：`onUp` 里要按它回填输入框，而那时闭包里的 `segments` 还差最后一下 */
+  const segsRef = useRef<Seg[]>([]);
   const dragRef = useRef<{
     kind: 'start' | 'end' | 'move';
     index: number;
@@ -182,11 +192,22 @@ function TrimBody({ targets, first, onClose, onDone }: {
     return () => { img.onload = null; img.onerror = null; };
   }, [first.key]);
 
+  // 波形回来才知道源文件是什么容器：默认输出格式跟它一样（用户改过就不再覆盖）
+  useEffect(() => {
+    if (fmtTouched.current) return;
+    const src = (wave?.format ?? '').toLowerCase();
+    const want = src && (isVideo ? [...VIDEO_OUT, ...AUDIO_OUT] : AUDIO_OUT).includes(src)
+      ? src : (isVideo ? 'mp4' : 'm4a');
+    setFormats([want]);
+  }, [wave?.format, isVideo]);
+
   // 第一次拿到总时长：默认"整段保留"，用户再往里改
   useEffect(() => {
     if (total <= 0 || segments.length > 0) return;
     setSegments([{ start: 0, end: total }]);
   }, [total]);
+
+  segsRef.current = segments;
 
   // 选中段变化时刷新时间输入框
   const activeSeg = segments[active];
@@ -382,6 +403,7 @@ function TrimBody({ targets, first, onClose, onDone }: {
 
   function onUp() {
     dragRef.current = null;
+    syncQuick(segsRef.current);
   }
 
   // ---- 试听 ------------------------------------------------------------
@@ -444,6 +466,36 @@ function TrimBody({ targets, first, onClose, onDone }: {
   }
 
   // ---- 段操作 ----------------------------------------------------------
+  /** 段变了就把两个快捷输入框回填成"现在剪了多少"（拖手柄、加段、改时间都走这里）。 */
+  function syncQuick(segs: Seg[]) {
+    const first = segs[0];
+    const last = segs[segs.length - 1];
+    if (!first || !last) return;
+    const sec = (ms: number) => String(Math.round(ms / 100) / 10);
+    setHeadText(sec(first.start));
+    setTailText(sec(total - last.end));
+  }
+
+  /** 快捷剪辑：改哪个参数就改哪一端，不点按钮、不累加。
+   *
+   *  x 秒从开头去掉 → 第一段起点 = x；y 秒从结尾去掉 → 最后一段终点 = 总长 − y。
+   *  两端各自独立（片头 2 秒、片尾 3 秒很常见），都可以是 0 或小数。
+   */
+  function applyQuick(which: 'head' | 'tail', raw: string) {
+    if (which === 'head') setHeadText(raw); else setTailText(raw);
+    const text = raw.trim();
+    if (text === '') return;                 // 清空时先不动，失焦再回填
+    const secs = Number(text);
+    if (!Number.isFinite(secs) || secs < 0) return;
+    const ms = Math.round(secs * 1000);
+    setSegments((prev) => {
+      if (prev.length === 0) return prev;
+      return which === 'head'
+        ? withBound(prev, 0, 'start', ms, total)
+        : withBound(prev, prev.length - 1, 'end', total - ms, total);
+    });
+  }
+
   function addSegment() {
     if (total <= 0) return;
     const at = Math.min(Math.max(position, 0), total);
@@ -461,7 +513,8 @@ function TrimBody({ targets, first, onClose, onDone }: {
     const last = segments[segments.length - 1];
     const start = last ? Math.min(last.end, total - MIN_MS) : 0;
     const end = Math.min(total, start + Math.max(MIN_MS, 3000));
-    setSegments([...segments, { start, end }]);
+    const out = [...segments, { start, end }];
+    setSegments(out);
     setActive(segments.length);
   }
 
@@ -470,6 +523,7 @@ function TrimBody({ targets, first, onClose, onDone }: {
     const out = segments.filter((_, i) => i !== index);
     setSegments(out);
     setActive(Math.max(0, Math.min(index, out.length - 1)));
+    syncQuick(out);
   }
 
   function commitBound(field: 'start' | 'end', text: string) {
@@ -481,7 +535,9 @@ function TrimBody({ targets, first, onClose, onDone }: {
       }
       return;
     }
-    setSegments((prev) => withBound(prev, active, field, value, total));
+    const out = withBound(segments, active, field, value, total);
+    setSegments(out);
+    syncQuick(out);
   }
 
   /** 「应用时间」：两个输入框一起提交，和手机端那颗同名按钮一致。 */
@@ -493,58 +549,36 @@ function TrimBody({ targets, first, onClose, onDone }: {
       return;
     }
     setErr('');
-    setSegments((prev) => withBound(withBound(prev, active, 'start', a, total), active, 'end', b, total));
+    const out = withBound(withBound(segments, active, 'start', a, total), active, 'end', b, total);
+    setSegments(out);
+    syncQuick(out);
   }
 
   function setBoundAtPosition(field: 'start' | 'end') {
-    setSegments((prev) => withBound(prev, active, field, Math.round(position), total));
-  }
-
-  /** 快捷剪辑：按秒掐头去尾，最常见的「去掉片头片尾」不用去拖两端手柄。
-   *
-   *  开头和结尾是**两个独立参数**（片头 2 秒、片尾 3 秒很常见，共用一个数做不到）。
-   *  作用在**保留段的首尾**（第一段起点 / 最后一段终点），不是把整条重置成一段——
-   *  这样已经排好的多段拼接不会被冲掉；连点两次就是各剪两倍。
-   */
-  function parseCut(text: string, label: string): number | null {
-    const secs = Number(text.trim());
-    if (!Number.isFinite(secs) || secs <= 0) {
-      setErr(`快捷剪辑的「${label}」要先填一个大于 0 的秒数`);
-      return null;
-    }
-    return Math.round(secs * 1000);
-  }
-
-  function quickTrim(where: 'start' | 'end' | 'both') {
-    const wantStart = where !== 'end';
-    const wantEnd = where !== 'start';
-    const cutStart = wantStart ? parseCut(quickStart, '剪掉开头') : 0;
-    if (cutStart === null) return;
-    const cutEnd = wantEnd ? parseCut(quickEnd, '剪掉结尾') : 0;
-    if (cutEnd === null) return;
-
-    const out = segments.map((s) => ({ ...s }));
-    const head = out[0];
-    const tail = out[out.length - 1];
-    if (!head || !tail) return;
-    const single = head === tail;
-    // 单段时头尾是同一个对象：两次剪都要算进去，否则会剪穿
-    if (wantStart && head.end - head.start - cutStart < MIN_MS) {
-      setErr(`开头只剩 ${((head.end - head.start) / 1000).toFixed(1)} 秒，剪不掉 ${cutStart / 1000} 秒`);
-      return;
-    }
-    if (wantEnd && tail.end - tail.start - cutEnd - (single ? cutStart : 0) < MIN_MS) {
-      setErr(`结尾只剩 ${((tail.end - tail.start) / 1000).toFixed(1)} 秒，剪不掉 ${cutEnd / 1000} 秒`);
-      return;
-    }
-    setErr('');
-    if (wantStart) head.start += cutStart;
-    if (wantEnd) tail.end -= cutEnd;
+    const out = withBound(segments, active, field, Math.round(position), total);
     setSegments(out);
-    // 播放头跟到刚剪出来的那一端，能立刻看到从哪开始 / 到哪结束
-    const at = wantStart ? head.start : tail.end;
-    setPosition(at);
-    seekMedia(at);
+    syncQuick(out);
+  }
+
+  // ---- 输出格式 --------------------------------------------------------
+  /** 视频能给视频容器也能给音频；音频只给音频。默认跟源文件一样。 */
+  const outFormats = isVideo ? [...VIDEO_OUT, ...AUDIO_OUT] : [...AUDIO_OUT];
+  const sameTypeFormats = isVideo ? VIDEO_OUT : AUDIO_OUT;
+  const defaultFormat = (): string => {
+    const src = (wave?.format ?? '').toLowerCase();
+    if (src && outFormats.includes(src)) return src;
+    return isVideo ? 'mp4' : 'm4a';
+  };
+
+  function toggleFormat(fmt: string) {
+    fmtTouched.current = true;
+    setFormats((prev) => {
+      if (prev.includes(fmt)) {
+        // 至少留一个：全取消等于没格式可选
+        return prev.length <= 1 ? prev : prev.filter((f) => f !== fmt);
+      }
+      return [...outFormats.filter((f) => prev.includes(f) || f === fmt)];
+    });
   }
 
   // ---- 提交 ------------------------------------------------------------
@@ -561,6 +595,16 @@ function TrimBody({ targets, first, onClose, onDone }: {
       setErr('名称不能为空');
       return;
     }
+    if (formats.length === 0) {
+      setErr('至少要选一个输出格式');
+      return;
+    }
+    // 曲库条目只能放一个文件：覆盖时必须有同类型的一份，否则"覆盖"落不到任何东西上
+    if (mode === 'overwrite' && first.source.kind === 'track'
+        && !formats.some((f) => sameTypeFormats.includes(f))) {
+      setErr('覆盖需要一个和原条目同类型的格式；只想要别的格式请用「另存为新文件」');
+      return;
+    }
     setPhase('running');
     cancelRef.current = false;
     const next: Row[] = targets.map((t) => ({ key: t.key, id: null, status: '排队中', error: '' }));
@@ -573,7 +617,8 @@ function TrimBody({ targets, first, onClose, onDone }: {
       if (cancelRef.current || !target || !row) break;
       try {
         const job = await ownerApi.trim({
-          source: target.source, segments: clean, precise, mode, title: (titles[i] ?? '').trim(),
+          source: target.source, segments: clean, precise, mode,
+          title: (titles[i] ?? '').trim(), formats,
         });
         row.id = job.id;
         ids.push(job.id);
@@ -642,6 +687,20 @@ function TrimBody({ targets, first, onClose, onDone }: {
   }
 
   const keepTotal = segments.reduce((sum, s) => sum + (s.end - s.start), 0);
+  /** 一个格式胶囊：点一下切换，至少留一个。 */
+  const fmtChip = (fmt: string) => {
+    const on = formats.includes(fmt);
+    return (
+      <button type="button" key={fmt} class={on ? 'trim-fmt on' : 'trim-fmt'}
+              aria-pressed={on} aria-label={`输出格式 ${fmt}`}
+              onClick={() => toggleFormat(fmt)}>
+        {fmt.toUpperCase()}
+      </button>
+    );
+  };
+  /** 覆盖时少了同类型格式就没法落盘，提交前就拦住（曲库条目只能放一个文件）。 */
+  const overwriteBlocked = mode === 'overwrite' && first.source.kind === 'track'
+    && !formats.some((f) => sameTypeFormats.includes(f));
   const heading = single ? `剪辑${noun}` : '批量剪辑';
   const subtitle = single ? (first.title || '未命名') : `${targets.length} 个文件`;
 
@@ -818,36 +877,21 @@ function TrimBody({ targets, first, onClose, onDone }: {
             </span>
           </div>
 
-          {/* 快捷剪辑：掐头去尾是最常见的需求，不必去拖两端手柄；开头和结尾各一个参数 */}
+          {/* 快捷剪辑：填两个数就行——开头剪掉几秒、结尾剪掉几秒，0 或小数都可以 */}
           <div class="trim-card trim-quick">
-            <span class="small muted">快捷剪辑 · 按秒掐头去尾（作用在保留段的首尾，连点就累加）</span>
+            <span class="small muted">快捷剪辑 · 按秒裁剪开头和结尾</span>
             <div class="trim-quick-row">
-              <label class="trim-quick-field">
-                <span class="small muted">开头</span>
-                <input type="number" min="0.1" step="0.5" value={quickStart}
-                       aria-label="剪掉开头秒数" disabled={total <= 0}
-                       onInput={(e) => setQuickStart((e.target as HTMLInputElement).value)} />
-                <span class="small muted">秒</span>
-              </label>
-              <label class="trim-quick-field">
-                <span class="small muted">结尾</span>
-                <input type="number" min="0.1" step="0.5" value={quickEnd}
-                       aria-label="剪掉结尾秒数" disabled={total <= 0}
-                       onInput={(e) => setQuickEnd((e.target as HTMLInputElement).value)} />
-                <span class="small muted">秒</span>
-              </label>
-              <button type="button" class="trim-pill" disabled={total <= 0}
-                      onClick={() => quickTrim('start')}>
-                剪掉开头
-              </button>
-              <button type="button" class="trim-pill" disabled={total <= 0}
-                      onClick={() => quickTrim('end')}>
-                剪掉结尾
-              </button>
-              <button type="button" class="trim-pill" disabled={total <= 0}
-                      onClick={() => quickTrim('both')}>
-                两头都剪
-              </button>
+              <span>裁剪开头</span>
+              <input type="number" min="0" step="0.5" value={headText}
+                     aria-label="裁剪开头秒数" disabled={total <= 0}
+                     onInput={(e) => applyQuick('head', (e.target as HTMLInputElement).value)}
+                     onBlur={() => syncQuick(segments)} />
+              <span>秒，结尾</span>
+              <input type="number" min="0" step="0.5" value={tailText}
+                     aria-label="裁剪结尾秒数" disabled={total <= 0}
+                     onInput={(e) => applyQuick('tail', (e.target as HTMLInputElement).value)}
+                     onBlur={() => syncQuick(segments)} />
+              <span>秒</span>
             </div>
           </div>
 
@@ -856,14 +900,30 @@ function TrimBody({ targets, first, onClose, onDone }: {
             <label class="trim-radio">
               <input type="radio" name="trim-mode" checked={mode === 'copy'}
                      onChange={() => setMode('copy')} />
-              另存为新{noun}
+              另存为新文件
             </label>
             <label class={canOverwrite ? 'trim-radio' : 'trim-radio off'}
                    title={canOverwrite ? '' : '这些条目在服务器上没有文件（仅元数据），只能另存'}>
               <input type="radio" name="trim-mode" checked={mode === 'overwrite'}
                      disabled={!canOverwrite} onChange={() => setMode('overwrite')} />
-              覆盖服务器文件
+              覆盖原文件
             </label>
+
+            {/* 输出格式：视频可以顺带抽一条音轨出来，所以两种都给 */}
+            <div class="trim-formats">
+              <span class="small muted">输出格式（可多选）</span>
+              <div class="trim-fmt-row">
+                {isVideo && <span class="trim-fmt-group">视频</span>}
+                {(isVideo ? VIDEO_OUT : []).map((f) => fmtChip(f))}
+                {isVideo && <span class="trim-fmt-group">音频</span>}
+                {AUDIO_OUT.map((f) => fmtChip(f))}
+              </div>
+              {mode === 'overwrite' && formats.some((f) => !sameTypeFormats.includes(f)) && (
+                <p class="small muted trim-note">
+                  覆盖只替换同类型的文件；其它格式（比如 mp3）会另存为新条目。
+                </p>
+              )}
+            </div>
             {isVideo && (
               <label class="trim-radio" title="不勾选时按关键帧切，秒级完成；切点会对齐到关键帧，会多留一点画面">
                 <input type="checkbox" checked={precise}
@@ -900,7 +960,9 @@ function TrimBody({ targets, first, onClose, onDone }: {
 
           {err && <p class="small bad-text">{err}</p>}
 
-          <button type="button" class="btn trim-submit" disabled={total <= 0} onClick={() => void start()}>
+          <button type="button" class="btn trim-submit"
+                  disabled={total <= 0 || formats.length === 0 || overwriteBlocked}
+                  onClick={() => void start()}>
             开始剪辑{single ? '' : `（${targets.length} 个）`}
           </button>
         </div>

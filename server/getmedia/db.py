@@ -597,6 +597,12 @@ MIGRATIONS: list[tuple[int, list[str]]] = [
         "CREATE INDEX IF NOT EXISTS idx_trim_jobs_user ON trim_jobs(user_id, id)",
         "CREATE INDEX IF NOT EXISTS idx_trim_jobs_status ON trim_jobs(status)",
     ]),
+    # v26 裁剪产出多份：一次可以勾多个格式（视频 + 音频），每份落成一条记录。
+    # `result_track_id` 保留为主产物（同类型那份），完整清单放 `results_json`：
+    # [{track_id, format, media_type, bytes}]，覆盖场景里 track_id 可能为空（批量条目）。
+    (26, [
+        "ALTER TABLE trim_jobs ADD COLUMN results_json TEXT",
+    ]),
 ]
 
 

@@ -32,6 +32,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import text
 
+from . import creator_formats as cf
 from . import trim as ff
 from .errors import ApiError
 from .extractor import ResolveError, iter_source
@@ -47,6 +48,13 @@ _SEM = threading.BoundedSemaphore(2)
 _DERIVED = "derived"
 # 波形桶数上限：再多浏览器画不动，再少看不清形状
 _BUCKETS_MAX = 4000
+
+# 裁剪能产出的格式。音频只给音频格式；视频同时给音频——"剪一段顺便抽条音轨"
+# 是最常见的用法，批量提取本来就是这么存的。`source` = 不转换，沿用切出来的容器。
+_AUDIO_OUT = ("m4a", "mp3", "flac", "wav")
+_VIDEO_OUT = ("mp4", "mkv", "webm")
+# 一次最多产出几份：再多就是拿 ffmpeg 当转码农场了，不是剪辑
+_MAX_FORMATS = 6
 
 
 # ---------------------------------------------------------------- 请求 / 响应
@@ -76,6 +84,15 @@ class TrimBody(BaseModel):
     precise: bool = False
     mode: Literal["copy", "overwrite"] = "copy"
     title: str = Field(default="", max_length=200)
+    # 产出格式，可多选（视频可以同时要 mp4 和 mp3）。空 = 不转换，沿用切出来的容器。
+    formats: list[str] = Field(default_factory=list, max_length=_MAX_FORMATS)
+
+
+class TrimResult(BaseModel):
+    track_id: int | None = None
+    format: str = ""
+    media_type: str = ""
+    bytes: int = 0
 
 
 class TrimOut(BaseModel):
@@ -88,6 +105,7 @@ class TrimOut(BaseModel):
     bytes: int = 0
     duration_sec: float | None = None
     result_track_id: int | None = None
+    results: list[TrimResult] = Field(default_factory=list)
     error_code: str | None = None
     error_detail: str | None = None
     created_at: int
@@ -96,8 +114,8 @@ class TrimOut(BaseModel):
 
 
 _COLS = ("id, user_id, source_kind, source_ref, media_type, segments_json, precise, mode, title,"
-         " status, stage, bytes, duration_sec, result_track_id, error_code, error_detail,"
-         " cancelled, created_at, started_at, finished_at")
+         " status, stage, bytes, duration_sec, result_track_id, results_json, error_code,"
+         " error_detail, cancelled, created_at, started_at, finished_at")
 
 
 def _row_to_dict(row) -> dict:
@@ -116,6 +134,7 @@ def _row_to_dict(row) -> dict:
         "bytes": int(m["bytes"] or 0),
         "duration_sec": m["duration_sec"],
         "result_track_id": m["result_track_id"],
+        "results": json.loads(m["results_json"]) if m["results_json"] else [],
         "error_code": m["error_code"],
         "error_detail": m["error_detail"],
         "cancelled": bool(m["cancelled"]),
@@ -307,76 +326,171 @@ def register(app, guard, engine, clock, *, store: MediaStore, items=None, resolv
             return detail or "取流失败，请稍后重试"
         return detail or "这条的地址可能已过期，请稍后重试"
 
+    # ------------------------------------------------------------ 格式与产出
+
+    def _out_media_type(fmt: str, source_type: str) -> str:
+        if fmt in _AUDIO_OUT:
+            return "audio"
+        if fmt in _VIDEO_OUT:
+            return "video"
+        return source_type                      # source：跟着源文件走
+
+    def _normalize_formats(raw: list[str], media_type: str) -> list[str]:
+        """校验勾选的格式；空就是"不转换"。音频不给视频容器，视频两种都给。"""
+        allowed = {"source", *_AUDIO_OUT}
+        if media_type == "video":
+            allowed |= set(_VIDEO_OUT)
+        picked: list[str] = []
+        for item in raw:
+            fmt = (item or "").strip().lower()
+            if not fmt:
+                continue
+            if fmt not in allowed:
+                label = "音频" if media_type == "audio" else "视频"
+                raise ApiError(400, "bad_format", f"{fmt.upper()} 不能作为{label}的输出格式")
+            if fmt not in picked:
+                picked.append(fmt)
+        return (picked or ["source"])[:_MAX_FORMATS]
+
+    def _produce_outputs(cut: Path, out_dir: Path, info: dict, formats: list[str]) -> list[dict]:
+        """把切好的那一份按勾选的格式产成一到多份；同类型的那份排最前。
+
+        ``ext`` 与切出来的容器一致时直接复用，不白跑一次 ffmpeg（``-c copy`` 也是要读写的）。
+        """
+        src_type = info["media_type"]
+        cut_ext = (cut.suffix.lstrip(".") or ("m4a" if src_type == "audio" else "mp4")).lower()
+        outs: list[dict] = []
+        reused = False
+        for fmt in formats:
+            ext = cut_ext if fmt == "source" else (cf.FORMATS.get(fmt) or cut_ext)
+            if ext == cut_ext:
+                if not reused:
+                    path, reused = cut, True
+                else:
+                    path = out_dir / f"{fmt}-{uuid.uuid4().hex[:8]}.{ext}"
+                    shutil.copy2(cut, path)
+            else:
+                path = out_dir / f"{fmt}-{uuid.uuid4().hex[:8]}.{ext}"
+                try:
+                    cf.convert(cut, path, fmt)
+                except cf.FormatError as exc:
+                    raise ApiError(500, "format_failed", str(exc)) from None
+            outs.append({"format": fmt, "path": path, "ext": ext,
+                         "media_type": _out_media_type(fmt, src_type)})
+        # 同类型排最前：覆盖时它就是"写回原条目"的那一份，另存时它拿不带后缀的名字
+        outs.sort(key=lambda o: 0 if o["media_type"] == src_type else 1)
+        return outs
+
     # ------------------------------------------------------------ 保存
 
-    def _save_copy(user_id: str, info: dict, out: Path, out_duration: float,
-                   title: str) -> tuple[int, int]:
-        size = out.stat().st_size
+    def _store_track(user_id: str, info: dict, out: dict, title: str,
+                     duration: float) -> dict:
+        """把一份产出落成一条新条目（archive）。"""
+        size = out["path"].stat().st_size
         store.ensure_room("archive", size)
-        final_title = (title or "").strip() or f"{info['title']}（剪辑）"
         video_id = f"local-{int(clock() * 1000)}-{uuid.uuid4().hex[:8]}"
         try:
             track, _created = store.create_metadata(
-                user_id, media_type=info["media_type"], platform="local", video_id=video_id,
-                page=1, title=final_title, duration_sec=out_duration)
+                user_id, media_type=out["media_type"], platform="local", video_id=video_id,
+                page=1, title=title[:200], duration_sec=duration)
         except MediaError as exc:
             raise ApiError(exc.status, exc.code, exc.detail) from None
-        ext = out.suffix.lstrip(".") or "mp4"
-        filename = f"{track['id']}-{uuid.uuid4().hex}.{ext}"
+        filename = f"{track['id']}-{uuid.uuid4().hex}.{out['ext']}"
         dest_dir = store.dir_for("archive")
         dest_dir.mkdir(parents=True, exist_ok=True)
-        shutil.move(str(out), str(dest_dir / filename))
+        shutil.move(str(out["path"]), str(dest_dir / filename))
         store.attach_file(user_id, track["id"], storage="archive", filename=filename,
                           nbytes=size, sha256=_sha256(dest_dir / filename))
-        return track["id"], size
+        return {"track_id": track["id"], "format": out["format"],
+                "media_type": out["media_type"], "bytes": size}
 
-    def _save_overwrite_track(user_id: str, info: dict, out: Path, title: str,
-                              duration: float) -> tuple[int, int]:
+    def _save_copy(user_id: str, info: dict, outputs: list[dict], duration: float,
+                   title: str, *, suffix_all: bool = False) -> list[dict]:
+        """另存：每份产出各一条条目。多份时用「名称（mp3）」区分，第一份用原名。"""
+        base = (title or "").strip() or f"{info['title']}（剪辑）"
+        saved = []
+        for index, out in enumerate(outputs):
+            name = base if (index == 0 and not suffix_all) else f"{base}（{out['ext']}）"
+            saved.append(_store_track(user_id, info, out, name, duration))
+        return saved
+
+    def _replace_track_file(user_id: str, info: dict, out: dict, title: str,
+                            duration: float) -> dict:
+        """覆盖：换掉条目背后那一份文件，条目本身（id、名称、来源）不动。"""
         track = info["track"]
-        if info["file"] is None:
-            raise ApiError(409, "overwrite_needs_file", "这条在服务器上没有文件，只能另存为新条目")
         old = info["file"]
-        size, old_size = out.stat().st_size, old.stat().st_size
+        assert old is not None
+        size, old_size = out["path"].stat().st_size, old.stat().st_size
         storage = info["storage"]
         # 覆盖是"换掉同一个位置"，净增量才是真正要腾的空间
         if size > old_size:
             store.ensure_room(storage, size - old_size)
-        ext = out.suffix.lstrip(".") or "mp4"
-        filename = f"{track['id']}-{uuid.uuid4().hex}.{ext}"
+        filename = f"{track['id']}-{uuid.uuid4().hex}.{out['ext']}"
         dest_dir = store.dir_for(storage)
         dest_dir.mkdir(parents=True, exist_ok=True)
-        shutil.move(str(out), str(dest_dir / filename))
+        shutil.move(str(out["path"]), str(dest_dir / filename))
         store.attach_file(user_id, track["id"], storage=storage, filename=filename,
                           nbytes=size, sha256=_sha256(dest_dir / filename), duration_sec=duration)
         old.unlink(missing_ok=True)
         # 改了名字才写标题：`patch` 会推进 `updated_seq`，同名的空写只会让所有设备白拉一遍
         if title and title.strip() and title.strip() != track["title"]:
             store.patch(user_id, track["id"], title=title.strip()[:200])
-        return track["id"], size
+        return {"track_id": track["id"], "format": out["format"],
+                "media_type": out["media_type"], "bytes": size}
 
-    def _save_overwrite_creator(user_id: str, info: dict, out: Path, title: str,
-                                duration: float) -> tuple[int | None, int]:
+    def _save_overwrite_track(user_id: str, info: dict, outputs: list[dict], title: str,
+                              duration: float) -> list[dict]:
+        """覆盖曲库条目：同类型那份写回，其它格式（比如顺带要的 mp3）另存为新条目。"""
+        if info["file"] is None:
+            raise ApiError(409, "overwrite_needs_file", "这条在服务器上没有文件，只能另存为新文件")
+        same_type = info["track"]["media_type"]
+        primary = next((o for o in outputs if o["media_type"] == same_type), None)
+        if primary is None:
+            raise ApiError(409, "no_matching_format",
+                           "覆盖需要一个和原条目同类型的格式；只想要别的格式请用「另存为新文件」")
+        saved = [_replace_track_file(user_id, info, primary, title, duration)]
+        rest = [o for o in outputs if o is not primary]
+        if rest:
+            # 原名已经被覆盖的那条占用，多出来的都带后缀
+            saved += _save_copy(user_id, info, rest, duration, title, suffix_all=True)
+        return saved
+
+    def _save_overwrite_creator(user_id: str, info: dict, outputs: list[dict], title: str,
+                                duration: float) -> list[dict]:
+        """覆盖批量条目：``files`` 本来就按格式存多份，勾了几个就写几个进去。"""
         item, job, fmt = info["item"], info["job"], info["format"]
         if info["file"] is None or not fmt:
-            raise ApiError(409, "overwrite_needs_file", "这条在服务器上没有文件，只能另存为新条目")
+            raise ApiError(409, "overwrite_needs_file", "这条在服务器上没有文件，只能另存为新文件")
         if items is None:
             raise ApiError(503, "trim_unavailable", "批量任务不可用")
         files = {k: dict(v) for k, v in (item.get("files") or {}).items()}
         old = info["file"]
-        size, old_size = out.stat().st_size, old.stat().st_size
         storage = job["storage"]
-        if size > old_size:
-            store.ensure_room(storage, size - old_size)
-        ext = out.suffix.lstrip(".") or "mp4"
-        filename = f"c{item['id']}-{item['video_id']}-{uuid.uuid4().hex[:8]}.{ext}"
+        old_size = old.stat().st_size
+        sizes = [o["path"].stat().st_size for o in outputs]
+        delta = sum(sizes) - old_size
+        if delta > 0:
+            store.ensure_room(storage, delta)
         dest_dir = store.dir_for(storage)
         dest_dir.mkdir(parents=True, exist_ok=True)
-        shutil.move(str(out), str(dest_dir / filename))
-        files[fmt] = {"path": filename, "bytes": size}
+        saved, primary_key = [], None
+        for out, size in zip(outputs, sizes):
+            filename = f"c{item['id']}-{item['video_id']}-{uuid.uuid4().hex[:8]}.{out['ext']}"
+            shutil.move(str(out["path"]), str(dest_dir / filename))
+            # source 没有自己的格式名，沿用原来那个键（就是"换掉这一份"）
+            key = fmt if out["format"] == "source" else out["format"]
+            files[key] = {"path": filename, "bytes": size}
+            if primary_key is None and out["media_type"] == info["media_type"]:
+                primary_key = key
+            saved.append({"track_id": None, "format": out["format"],
+                          "media_type": out["media_type"], "bytes": size})
         total = sum(int(v.get("bytes") or 0) for v in files.values())
-        items.attach_files(item["id"], job["id"], storage, files, total, fmt, duration)
-        old.unlink(missing_ok=True)
-        return None, size
+        items.attach_files(item["id"], job["id"], storage, files, total,
+                           primary_key or fmt, duration)
+        # 旧文件只有在没被任何格式引用之后才能删（换了格式名时它还挂在别的键上）
+        if not any(v.get("path") == old.name for v in files.values()):
+            old.unlink(missing_ok=True)
+        return saved
 
     # ------------------------------------------------------------ 后台执行
 
@@ -392,6 +506,7 @@ def register(app, guard, engine, clock, *, store: MediaStore, items=None, resolv
             duration_ms = int(round(duration * 1000)) if duration else None
             segments = ff.normalize_segments(body.segments, duration_ms)
             ts.update(job_id, stage="trim")
+            formats = _normalize_formats(body.formats, info["media_type"])
             with _SEM:
                 if ts.is_cancelled(job_id):
                     raise ff.TrimError("cancelled", "已取消", 409)
@@ -399,18 +514,23 @@ def register(app, guard, engine, clock, *, store: MediaStore, items=None, resolv
                     src, tmpdir, segments, info["media_type"], precise=body.precise,
                     cancelled=lambda: ts.is_cancelled(job_id),
                 )
+                # 转格式也是 ffmpeg 活，跟着同一个信号量走；只有勾了别的容器才会真跑
+                ts.update(job_id, stage="convert")
+                outputs = _produce_outputs(out, tmpdir, info, formats)
             ts.update(job_id, stage="save")
             if body.mode == "overwrite":
                 if isinstance(body.source, TrackSource):
-                    result_id, out_bytes = _save_overwrite_track(user_id, info, out, body.title,
-                                                                 out_duration)
+                    saved = _save_overwrite_track(user_id, info, outputs, body.title, out_duration)
                 else:
-                    result_id, out_bytes = _save_overwrite_creator(user_id, info, out, body.title,
-                                                                   out_duration)
+                    saved = _save_overwrite_creator(user_id, info, outputs, body.title, out_duration)
             else:
-                result_id, out_bytes = _save_copy(user_id, info, out, out_duration, body.title)
-            ts.update(job_id, status="done", stage="", bytes=out_bytes,
-                      duration_sec=out_duration, result_track_id=result_id,
+                saved = _save_copy(user_id, info, outputs, out_duration, body.title)
+            total_bytes = sum(int(s["bytes"]) for s in saved)
+            primary = next((s for s in saved if s.get("track_id")), None)
+            ts.update(job_id, status="done", stage="", bytes=total_bytes,
+                      duration_sec=out_duration,
+                      result_track_id=primary["track_id"] if primary else None,
+                      results_json=json.dumps(saved, ensure_ascii=False),
                       finished_at=int(clock()))
         except ff.TrimError as exc:
             status = "cancelled" if exc.code == "cancelled" else "failed"
@@ -436,11 +556,18 @@ def register(app, guard, engine, clock, *, store: MediaStore, items=None, resolv
         """提交一次裁剪。校验放在这里（而不是任务里），错的做法能立刻拿到 4xx。"""
         info = _resolve_source(ctx.user_id, body.source)
         if body.mode == "overwrite" and info["file"] is None:
-            raise ApiError(409, "overwrite_needs_file", "这条在服务器上没有文件，只能另存为新条目")
+            raise ApiError(409, "overwrite_needs_file", "这条在服务器上没有文件，只能另存为新文件")
         try:
             segments = ff.normalize_segments(body.segments)
         except ff.TrimError as exc:
             raise ApiError(exc.status, exc.code, exc.detail) from None
+        formats = _normalize_formats(body.formats, info["media_type"])
+        # 覆盖必须有一份和原条目同类型的产物，否则"覆盖"落不到任何东西上
+        if (body.mode == "overwrite" and isinstance(body.source, TrackSource)
+                and not any(_out_media_type(f, info["media_type"]) == info["media_type"]
+                            for f in formats)):
+            raise ApiError(409, "no_matching_format",
+                           "覆盖需要一个和原条目同类型的格式；只想要别的格式请用「另存为新文件」")
         source_ref = (f"track:{body.source.track_id}" if isinstance(body.source, TrackSource)
                       else f"creator:{body.source.job_id}:{body.source.video_id}:{info['format'] or ''}")
         job = ts.create(ctx.user_id, source_kind=body.source.kind, source_ref=source_ref,
@@ -479,13 +606,16 @@ def register(app, guard, engine, clock, *, store: MediaStore, items=None, resolv
                       buckets: int = Query(1200, ge=32, le=_BUCKETS_MAX),
                       ctx: AuthCtx = Depends(guard)):
         path, _media_type, duration, key = _existing(ctx.user_id, track_id, job_id, video_id, format)
+        # 源文件的实际容器：前端拿它当"默认输出格式"（和原文件一样）
+        src_format = (path.suffix.lstrip(".").lower() or None) if path else None
         if path is None:
-            return {"available": False, "buckets": [], "duration_sec": duration, "cached": False}
+            return {"available": False, "buckets": [], "duration_sec": duration,
+                    "cached": False, "format": None}
         cache = derived_root / "wave" / f"{key}-{buckets}.json"
         if cache.is_file():
             try:
                 data = json.loads(cache.read_text(encoding="utf-8"))
-                return {**data, "cached": True}
+                return {**data, "cached": True, "format": src_format}
             except (OSError, ValueError):
                 cache.unlink(missing_ok=True)
         try:
@@ -498,7 +628,7 @@ def register(app, guard, engine, clock, *, store: MediaStore, items=None, resolv
             cache.write_text(json.dumps(payload), encoding="utf-8")
         except OSError:
             pass                                  # 缓存写不进去不影响这次返回
-        return {**payload, "cached": False}
+        return {**payload, "cached": False, "format": src_format}
 
     @app.get("/v2/trim/thumbs")
     def trim_thumbs(track_id: int | None = Query(None, gt=0),

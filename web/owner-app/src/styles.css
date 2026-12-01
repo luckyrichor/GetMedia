@@ -2249,11 +2249,22 @@ td.zero .bytes-u { color: inherit; }
 
 .trim-addrow { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 
-/* 快捷剪辑：开头 / 结尾各一个秒数，后面三个胶囊，窄屏自动折行 */
+/* 快捷剪辑：「裁剪开头 [x] 秒，结尾 [y] 秒」一句话，窄屏自动折行 */
 .trim-quick { display: grid; gap: 8px; }
-.trim-quick-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.trim-quick-field { display: inline-flex; align-items: center; gap: 6px; }
-.trim-quick-field input { width: 72px; font-family: var(--mono); }
+.trim-quick-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 0.9rem; }
+.trim-quick-row input { width: 76px; font-family: var(--mono); }
+
+/* 输出格式胶囊：多选，选中的描蓝边 + 淡蓝底（跟片段卡片一致） */
+.trim-formats { display: grid; gap: 6px; margin-top: 2px; }
+.trim-fmt-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.trim-fmt-group { font-size: 0.78rem; color: var(--muted); }
+.trim-fmt {
+  border: 1px solid var(--line); background: var(--surface); color: var(--text);
+  border-radius: 999px; padding: 3px 10px; font: inherit; font-size: 0.78rem;
+  cursor: pointer; letter-spacing: 0.02em;
+}
+.trim-fmt:hover { border-color: var(--accent); }
+.trim-fmt.on { border-color: var(--accent); background: var(--info-bg); color: var(--accent); font-weight: 600; }
 
 .trim-save { display: grid; gap: 6px; }
 .trim-note { margin: 0; }

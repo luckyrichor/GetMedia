@@ -150,7 +150,7 @@ describe('剪辑弹窗', () => {
   test('默认整段保留：提交另存为新条目，跑完提示并刷新列表', async () => {
     server(ownerRoutes({
       [LIST]: { json: { items: [track(1)], count: 1 } },
-      'GET /v2/trim/waveform': { json: { available: true, buckets: [10, 800, 400], duration_sec: 204, cached: false } },
+      'GET /v2/trim/waveform': { json: { available: true, buckets: [10, 800, 400], duration_sec: 204, cached: false, format: 'm4a' } },
       'POST /v2/trim': { json: job() },
       'GET /v2/trim/7': { json: job({ status: 'done', duration_sec: 204, bytes: 900, result_track_id: 9 }) },
     }));
@@ -177,6 +177,8 @@ describe('剪辑弹窗', () => {
       precise: false,
       mode: 'copy',
       title: '曲目 1（剪辑）',
+      // 默认只勾源文件那个容器
+      formats: ['m4a'],
     }]);
 
     const before = calls.filter((c) => c.method === 'GET' && c.path === '/v2/tracks').length;
@@ -192,7 +194,7 @@ describe('剪辑弹窗', () => {
       [LIST]: {
         json: { items: [track(2, { media_type: 'video', duration_sec: 60 })], count: 1 },
       },
-      'GET /v2/trim/waveform': { json: { available: true, buckets: [], duration_sec: 60, cached: false } },
+      'GET /v2/trim/waveform': { json: { available: true, buckets: [], duration_sec: 60, cached: false, format: 'mp4' } },
       'POST /v2/trim': { json: job({ id: 8, media_type: 'video', mode: 'overwrite' }) },
       'GET /v2/trim/8': { json: job({ id: 8, status: 'done', media_type: 'video', mode: 'overwrite' }) },
     }));
@@ -207,7 +209,7 @@ describe('剪辑弹窗', () => {
 
     // 视频才有「精确到帧」；音频没有这一项
     await toggle('精确到帧');
-    await toggle('覆盖服务器文件');
+    await toggle('覆盖原文件');
     await click(dialogButton('开始剪辑'));
     await until(() => (document.querySelector('.trim-progress-row')?.textContent || '').includes('完成'), 5000);
 
@@ -227,7 +229,7 @@ describe('剪辑弹窗', () => {
           count: 1,
         },
       },
-      'GET /v2/trim/waveform': { json: { available: false, buckets: [], duration_sec: null, cached: false } },
+      'GET /v2/trim/waveform': { json: { available: false, buckets: [], duration_sec: null, cached: false, format: null } },
     }));
     mount('/library');
     await until(() => text().includes('曲目 3'));
@@ -236,7 +238,7 @@ describe('剪辑弹窗', () => {
     await until(() => dialog() !== null);
 
     const wrap = Array.from(document.querySelectorAll('.trim-radio'))
-      .find((l) => (l.textContent || '').includes('覆盖服务器文件'))!;
+      .find((l) => (l.textContent || '').includes('覆盖原文件'))!;
     expect(wrap.className).toContain('off');
     expect((wrap.querySelector('input') as HTMLInputElement).disabled).toBe(true);
     // 时长还是从条目元数据里拿的（204 秒），时间轴照样能用
@@ -247,7 +249,7 @@ describe('剪辑弹窗', () => {
   test('音频没有「精确到帧」这一项', async () => {
     server(ownerRoutes({
       [LIST]: { json: { items: [track(1)], count: 1 } },
-      'GET /v2/trim/waveform': { json: { available: true, buckets: [], duration_sec: 204, cached: false } },
+      'GET /v2/trim/waveform': { json: { available: true, buckets: [], duration_sec: 204, cached: false, format: 'm4a' } },
     }));
     mount('/library');
     await until(() => text().includes('曲目 1'));
@@ -259,7 +261,7 @@ describe('剪辑弹窗', () => {
   test('改终点就只留前半段；时长按输入框重新算', async () => {
     server(ownerRoutes({
       [LIST]: { json: { items: [track(1)], count: 1 } },
-      'GET /v2/trim/waveform': { json: { available: true, buckets: [], duration_sec: 204, cached: false } },
+      'GET /v2/trim/waveform': { json: { available: true, buckets: [], duration_sec: 204, cached: false, format: 'm4a' } },
       'POST /v2/trim': { json: job() },
       'GET /v2/trim/7': { json: job({ status: 'done' }) },
     }));
@@ -280,7 +282,7 @@ describe('剪辑弹窗', () => {
   test('时间轴上点一下再「添加一段」：从播放头断开成两段', async () => {
     server(ownerRoutes({
       [LIST]: { json: { items: [track(1)], count: 1 } },
-      'GET /v2/trim/waveform': { json: { available: true, buckets: [], duration_sec: 204, cached: false } },
+      'GET /v2/trim/waveform': { json: { available: true, buckets: [], duration_sec: 204, cached: false, format: 'm4a' } },
       'POST /v2/trim': { json: job() },
       'GET /v2/trim/7': { json: job({ status: 'done' }) },
     }));
@@ -308,7 +310,7 @@ describe('剪辑弹窗', () => {
     let nextId = 20;
     server(ownerRoutes({
       [LIST]: { json: { items: [track(1), track(2)], count: 2 } },
-      'GET /v2/trim/waveform': { json: { available: true, buckets: [], duration_sec: 204, cached: false } },
+      'GET /v2/trim/waveform': { json: { available: true, buckets: [], duration_sec: 204, cached: false, format: 'm4a' } },
       'POST /v2/trim': () => ({ json: job({ id: nextId++ }) }),
       'GET /v2/trim/20': { json: job({ id: 20, status: 'done' }) },
       'GET /v2/trim/21': { json: job({ id: 21, status: 'done' }) },
@@ -342,7 +344,7 @@ describe('剪辑弹窗', () => {
   test('名称为空就不让开始', async () => {
     server(ownerRoutes({
       [LIST]: { json: { items: [track(1)], count: 1 } },
-      'GET /v2/trim/waveform': { json: { available: true, buckets: [], duration_sec: 204, cached: false } },
+      'GET /v2/trim/waveform': { json: { available: true, buckets: [], duration_sec: 204, cached: false, format: 'm4a' } },
     }));
     mount('/library');
     await until(() => text().includes('曲目 1'));
@@ -358,7 +360,7 @@ describe('剪辑弹窗', () => {
   test('点遮罩不关，只有右上角的叉能关', async () => {
     server(ownerRoutes({
       [LIST]: { json: { items: [track(1)], count: 1 } },
-      'GET /v2/trim/waveform': { json: { available: true, buckets: [], duration_sec: 204, cached: false } },
+      'GET /v2/trim/waveform': { json: { available: true, buckets: [], duration_sec: 204, cached: false, format: 'm4a' } },
     }));
     mount('/library');
     await until(() => text().includes('曲目 1'));
@@ -381,7 +383,7 @@ describe('剪辑弹窗', () => {
       [LIST]: {
         json: { items: [track(4, { media_type: 'video', duration_sec: 204 })], count: 1 },
       },
-      'GET /v2/trim/waveform': { json: { available: true, buckets: [], duration_sec: 204, cached: false } },
+      'GET /v2/trim/waveform': { json: { available: true, buckets: [], duration_sec: 204, cached: false, format: 'm4a' } },
     }));
     mount('/library');
     await until(() => text().includes('视频1'));
@@ -400,10 +402,10 @@ describe('剪辑弹窗', () => {
     expect(dialogText()).toContain('00:51.000');
   });
 
-  test('快捷剪辑：开头和结尾是两个参数，各填各的', async () => {
+  test('快捷剪辑：填两个数就改两端的段，不用点按钮', async () => {
     server(ownerRoutes({
       [LIST]: { json: { items: [track(1)], count: 1 } },
-      'GET /v2/trim/waveform': { json: { available: true, buckets: [], duration_sec: 204, cached: false } },
+      'GET /v2/trim/waveform': { json: { available: true, buckets: [], duration_sec: 204, cached: false, format: 'm4a' } },
       'POST /v2/trim': { json: job() },
       'GET /v2/trim/7': { json: job({ status: 'done' }) },
     }));
@@ -412,32 +414,28 @@ describe('剪辑弹窗', () => {
     await rowAction('曲目 1', '剪辑');
     await until(() => dialogText().includes('片段 1'));
 
-    const head = document.querySelector('input[aria-label="剪掉开头秒数"]') as HTMLInputElement;
-    const tail = document.querySelector('input[aria-label="剪掉结尾秒数"]') as HTMLInputElement;
-    expect(head.value).toBe('3');
-    expect(tail.value).toBe('3');
+    const head = document.querySelector('input[aria-label="裁剪开头秒数"]') as HTMLInputElement;
+    const tail = document.querySelector('input[aria-label="裁剪结尾秒数"]') as HTMLInputElement;
+    expect(head.value).toBe('0');
+    expect(tail.value).toBe('0');
 
-    // 片头 2 秒、片尾 3 秒：两个数互不影响
+    // 片头 2 秒、片尾 3 秒：填完立刻生效，两个数互不影响
     await typeInto(head, '2');
-    await typeInto(tail, '3');
-    await click(dialogButton('两头都剪'));
     await until(() => (timeInput('第几段起点') as HTMLInputElement).value === '00:02.000');
-    expect(timeInput('第几段终点').value).toBe('03:21.000');
-
-    // 再单剪一次开头：只动开头，结尾还是 03:21
-    await click(dialogButton('剪掉开头'));
-    await until(() => (timeInput('第几段起点') as HTMLInputElement).value === '00:04.000');
-    expect(timeInput('第几段终点').value).toBe('03:21.000');
+    expect(timeInput('第几段终点').value).toBe('03:24.000');
+    await typeInto(tail, '3');
+    await until(() => (timeInput('第几段终点') as HTMLInputElement).value === '03:21.000');
+    expect(timeInput('第几段起点').value).toBe('00:02.000');
 
     await click(dialogButton('开始剪辑'));
     await until(() => posted().length === 1);
-    expect(posted()[0].segments).toEqual([[4_000, 201_000]]);
+    expect(posted()[0].segments).toEqual([[2_000, 201_000]]);
   });
 
-  test('快捷剪辑：剪掉结尾就是只留前半段', async () => {
+  test('快捷剪辑：0 和小数都行', async () => {
     server(ownerRoutes({
       [LIST]: { json: { items: [track(1)], count: 1 } },
-      'GET /v2/trim/waveform': { json: { available: true, buckets: [], duration_sec: 204, cached: false } },
+      'GET /v2/trim/waveform': { json: { available: true, buckets: [], duration_sec: 204, cached: false, format: 'm4a' } },
       'POST /v2/trim': { json: job() },
       'GET /v2/trim/7': { json: job({ status: 'done' }) },
     }));
@@ -446,31 +444,93 @@ describe('剪辑弹窗', () => {
     await rowAction('曲目 1', '剪辑');
     await until(() => dialogText().includes('片段 1'));
 
-    await typeInto(document.querySelector('input[aria-label="剪掉结尾秒数"]') as Element, '4');
-    await click(dialogButton('剪掉结尾'));
-    await until(() => (timeInput('第几段终点') as HTMLInputElement).value === '03:20.000');
-    expect(timeInput('第几段起点').value).toBe('00:00.000');
+    await typeInto(document.querySelector('input[aria-label="裁剪开头秒数"]') as Element, '0.5');
+    await until(() => (timeInput('第几段起点') as HTMLInputElement).value === '00:00.500');
+    // 结尾写 0：终点回到全长
+    await typeInto(document.querySelector('input[aria-label="裁剪结尾秒数"]') as Element, '0');
+    await until(() => (timeInput('第几段终点') as HTMLInputElement).value === '03:24.000');
+
+    await click(dialogButton('开始剪辑'));
+    await until(() => posted().length === 1);
+    expect(posted()[0].segments).toEqual([[500, 204_000]]);
   });
 
-  test('快捷剪辑：秒数填得不对就不动段，给个提示', async () => {
+  test('快捷剪辑：填超了就夹到还剩 0.2 秒，失焦后回填真实值', async () => {
     server(ownerRoutes({
       [LIST]: { json: { items: [track(1)], count: 1 } },
-      'GET /v2/trim/waveform': { json: { available: true, buckets: [], duration_sec: 204, cached: false } },
+      'GET /v2/trim/waveform': { json: { available: true, buckets: [], duration_sec: 204, cached: false, format: 'm4a' } },
     }));
     mount('/library');
     await until(() => text().includes('曲目 1'));
     await rowAction('曲目 1', '剪辑');
     await until(() => dialogText().includes('片段 1'));
 
-    await typeInto(document.querySelector('input[aria-label="剪掉开头秒数"]') as Element, '0');
-    await click(dialogButton('剪掉开头'));
-    await until(() => dialogText().includes('大于 0 的秒数'));
-    expect(timeInput('第几段起点').value).toBe('00:00.000');
+    const head = document.querySelector('input[aria-label="裁剪开头秒数"]') as HTMLInputElement;
+    await typeInto(head, '999');
+    await until(() => (timeInput('第几段起点') as HTMLInputElement).value === '03:23.800');
+    await blur(head);
+    await until(() => head.value === '203.8');
+    // 段没被剪穿
+    expect(timeInput('第几段终点').value).toBe('03:24.000');
+  });
 
-    // 比整条还长：也剪不动
-    await typeInto(document.querySelector('input[aria-label="剪掉开头秒数"]') as Element, '999');
-    await click(dialogButton('剪掉开头'));
-    await until(() => dialogText().includes('剪不掉 999 秒'));
+  test('输出格式：默认跟源文件一样，视频可以再勾一个 mp3', async () => {
+    server(ownerRoutes({
+      [LIST]: { json: { items: [track(2, { media_type: 'video', duration_sec: 60 })], count: 1 } },
+      'GET /v2/trim/waveform': { json: { available: true, buckets: [], duration_sec: 60, cached: false, format: 'mp4' } },
+      'POST /v2/trim': { json: job({ id: 8, media_type: 'video' }) },
+      'GET /v2/trim/8': { json: job({ id: 8, status: 'done', media_type: 'video' }) },
+    }));
+    mount('/library');
+    await until(() => text().includes('视频1'));
+    await click(button('视频1'));
+    await until(() => text().includes('曲目 2'));
+    await rowAction('曲目 2', '剪辑');
+    await until(() => dialogText().includes('片段 1'));
+
+    // 默认勾的就是源容器
+    await until(() => (document.querySelector('button[aria-label="输出格式 mp4"]') as HTMLElement)
+      .getAttribute('aria-pressed') === 'true');
+    expect((document.querySelector('button[aria-label="输出格式 mp3"]') as HTMLElement)
+      .getAttribute('aria-pressed')).toBe('false');
+
+    await click(document.querySelector('button[aria-label="输出格式 mp3"]') as HTMLElement);
+    await click(dialogButton('开始剪辑'));
+    await until(() => posted().length === 1);
+    expect(posted()[0].formats).toEqual(['mp4', 'mp3']);
+  });
+
+  test('音频剪辑不出现视频格式', async () => {
+    server(ownerRoutes({
+      [LIST]: { json: { items: [track(1)], count: 1 } },
+      'GET /v2/trim/waveform': { json: { available: true, buckets: [], duration_sec: 204, cached: false, format: 'm4a' } },
+    }));
+    mount('/library');
+    await until(() => text().includes('曲目 1'));
+    await rowAction('曲目 1', '剪辑');
+    await until(() => dialogText().includes('片段 1'));
+    expect(document.querySelector('button[aria-label="输出格式 mp4"]')).toBeNull();
+    expect(document.querySelector('button[aria-label="输出格式 m4a"]')).not.toBeNull();
+  });
+
+  test('覆盖时只勾音频格式：拦住并说明原因', async () => {
+    server(ownerRoutes({
+      [LIST]: { json: { items: [track(2, { media_type: 'video', duration_sec: 60 })], count: 1 } },
+      'GET /v2/trim/waveform': { json: { available: true, buckets: [], duration_sec: 60, cached: false, format: 'mp4' } },
+    }));
+    mount('/library');
+    await until(() => text().includes('视频1'));
+    await click(button('视频1'));
+    await until(() => text().includes('曲目 2'));
+    await rowAction('曲目 2', '剪辑');
+    await until(() => dialogText().includes('片段 1'));
+
+    await toggle('覆盖原文件');
+    // 先勾上 mp3（此时 mp4 + mp3 都在），再把 mp4 取消 → 只剩音频
+    await click(document.querySelector('button[aria-label="输出格式 mp3"]') as HTMLElement);
+    await click(document.querySelector('button[aria-label="输出格式 mp4"]') as HTMLElement);
+    expect((document.querySelector('.trim-submit') as HTMLButtonElement).disabled).toBe(true);
+    expect(dialogText()).toContain('覆盖只替换同类型的文件');
   });
 });
 
@@ -488,7 +548,7 @@ describe('剪辑入口：另外两个页面', () => {
           }],
         },
       },
-      'GET /v2/trim/waveform': { json: { available: true, buckets: [], duration_sec: 30, cached: false } },
+      'GET /v2/trim/waveform': { json: { available: true, buckets: [], duration_sec: 30, cached: false, format: 'mp4' } },
       'POST /v2/trim': { json: job({ id: 30, media_type: 'video' }) },
       'GET /v2/trim/30': { json: job({ id: 30, status: 'done', media_type: 'video' }) },
     }));
@@ -540,7 +600,7 @@ describe('剪辑入口：另外两个页面', () => {
           started_at: 1_700_000_001, finished_at: 1_700_000_200,
         },
       },
-      'GET /v2/trim/waveform': { json: { available: true, buckets: [], duration_sec: 204, cached: false } },
+      'GET /v2/trim/waveform': { json: { available: true, buckets: [], duration_sec: 204, cached: false, format: 'm4a' } },
       'POST /v2/trim': { json: job({ id: 31, media_type: 'video' }) },
       'GET /v2/trim/31': { json: job({ id: 31, status: 'done', media_type: 'video' }) },
     }));
