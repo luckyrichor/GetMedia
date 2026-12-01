@@ -1,19 +1,19 @@
 # 状态
 
-最后更新：2026-11-30
+最后更新：2026-12-01
 
 > **这份文件是流水账式的里程碑记录。** 想知道「现在是什么版本、下一步做什么」，
 > 看 [HANDOVER.md](HANDOVER.md)——那份跟着版本走。下面是本文件里最新的几段。
 
-## 当前状态（2026-11-30）
+## 当前状态（2026-12-01）
 
 | 项 | 现状 |
 |---|---|
 | Android | `free` / `full` **0.1.65 / versionCode 66**（构建已出；0.1.60 是最后一版上过手机的，0.1.61–0.1.65 待装） |
 | 服务端 | release `20261130-main-6`（网页端剪辑 + 关键帧吸附修正），schema **25**（新增 `trim_jobs`） |
-| 管理台 | 媒体库 / 单个提取 / 批量提取都能剪辑音频与视频（多段拼接、另存或覆盖、快速或精确），产物 `index-CiJAIUgg.js` / `style-BpSs94F8.css` |
+| 管理台 | 媒体库 / 单个提取 / 批量提取都能剪辑音频与视频（多段拼接、另存或覆盖、快速或精确），批量提取支持预览分页、多任务展开、复制标题和元数据进度，产物 `index-B-6JlKsF.js` / `style-BGarWjX0.css` |
 | 线上协议 | 隐私 **v5**、用户协议 **v2** |
-| 测试基线 | Android full **788** / free **485**（0 failed）、vitest **334**、pytest **746 passed / 56 skipped** |
+| 测试基线 | Android full **788** / free **485**（0 failed）、vitest **336**、pytest **746 passed / 56 skipped** |
 
 > 0.1.59–0.1.65 的逐版改动、两个包的 SHA-256 与 release / schema 变化记在
 > [PLAN.md](PLAN.md) §15-7；本机的取证与部署流水账在 `docs/STATUS.local.md`（不入库）。

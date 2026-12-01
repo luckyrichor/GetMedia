@@ -5,8 +5,8 @@
  * 抖音列表走浏览器桥接（页面自己算签名）；未配置桥接时会被 Argus 挡，页面对此给解释，不把它说成"网络问题"。
  * 条目支持直接下载到本机：服务端用扫描时存下的播放地址转发，不落盘、不经过手机。
  *
- * 页面自上而下：标题 + 一行提示 → 提取表单 → 「批量任务」标题（右侧共 N 条）→
- * 筛选栏（两行）→ 任务表格卡片 + 底部「共 N 条」。视觉规范与「权限管理」「邀请码」同一套，
+ * 页面自上而下：标题 + 一行提示 → 提取表单 → 「批量任务」标题（右侧共 N 项）→
+ * 筛选栏（两行）→ 任务表格卡片 + 底部「共 N 项」。视觉规范与「权限管理」「邀请码」同一套，
  * 见 styles.css 的「批量提取页」段。
  */
 import { Fragment } from 'preact';
@@ -23,7 +23,7 @@ import { MultiSelect, Select } from '../select';
 import { TrimDialog, type TrimTarget } from '../trim';
 import { KEYS, loadOnce, peek } from '../swr';
 import {
-  BytesCell, DateInput, DateRange, DateTimeCell, ErrorBox, Loading, Menu, PageHead, Segmented, Stepper,
+  BytesCell, DateInput, DateRange, DateTimeCell, ErrorBox, Loading, Menu, PageHead, Pager, Segmented, Stepper,
   dayEndSec, dayStartSec,
   fmtBytes, fmtDateTime, fmtDuration, fmtTime, relTime, useToast, type MenuItem,
 } from '../ui';
@@ -283,7 +283,12 @@ export function CreatorsPage() {
   const [jobs, setJobs] = useState<CreatorJob[]>(cachedJobs ?? []);
   const [jobsPhase, setJobsPhase] = useState<'loading' | 'ok' | 'error'>(cachedJobs ? 'ok' : 'loading');
   const [jobsErr, setJobsErr] = useState('');
-  const [openId, setOpenId] = useState<number | null>(null);
+  const [openIds, setOpenIds] = useState<number[]>([]);
+  const [copyMenu, setCopyMenu] = useState<{ x: number; y: number; title: string; trigger: HTMLElement } | null>(null);
+  const copyButton = useRef<HTMLButtonElement>(null);
+  const previewButton = useRef<HTMLButtonElement>(null);
+  const previewAttempt = useRef(0);
+  const [previewVersion, setPreviewVersion] = useState(0);
   const [hidden, setHidden] = useState<number[]>(() => readHidden());
   /** 刚建好的任务 id（那一行高亮 2 秒）；0 表示没有 */
   const [fresh, setFresh] = useState(0);
@@ -307,10 +312,33 @@ export function CreatorsPage() {
     if (freshTimer.current !== undefined) window.clearTimeout(freshTimer.current);
   }, []);
 
-  /** 表单一改动，上一条预览就作废：留着一条跟当前条件对不上的数字比没有更糟。 */
-  function clearPreview() {
-    setPreview(null);
-    setPreviewErr('');
+  useEffect(() => {
+    if (!copyMenu) return;
+    copyButton.current?.focus({ preventScroll: true });
+    const close = () => setCopyMenu(null);
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      close();
+      copyMenu.trigger.focus({ preventScroll: true });
+    };
+    document.addEventListener('pointerdown', close);
+    document.addEventListener('keydown', escape);
+    window.addEventListener('scroll', close, true);
+    window.addEventListener('resize', close);
+    return () => {
+      document.removeEventListener('pointerdown', close);
+      document.removeEventListener('keydown', escape);
+      window.removeEventListener('scroll', close, true);
+      window.removeEventListener('resize', close);
+    };
+  }, [copyMenu]);
+
+  function openTitleMenu(trigger: HTMLElement, title: string, x: number, y: number) {
+    setCopyMenu({
+      trigger, title,
+      x: Math.max(8, Math.min(x, window.innerWidth - 168)),
+      y: Math.max(8, Math.min(y, window.innerHeight - 56)),
+    });
   }
 
   function hideJob(j: CreatorJob) {
@@ -318,7 +346,6 @@ export function CreatorsPage() {
     const next = [...hidden, j.id];
     setHidden(next);
     writeHidden(next);
-    if (openId === j.id) setOpenId(null);
     // 只是"在这台设备上不显示"，任务照常在服务端跑 —— 所以不弹确认框，给一次撤销就够
     toast('已从列表隐藏，任务仍在跑', 'ok', {
       label: '撤销',
@@ -335,12 +362,12 @@ export function CreatorsPage() {
     writeHidden([]);
   }
 
-  async function copyText(text: string) {
+  async function copyText(text: string, label = '') {
     try {
       await navigator.clipboard.writeText(text);
-      toast('已复制');
+      toast(`已复制${label}`);
     } catch {
-      toast('这个浏览器不允许自动复制，请手动选中链接复制', 'err');
+      toast('这个浏览器不允许自动复制，请手动选中文字复制', 'err');
     }
   }
 
@@ -454,11 +481,15 @@ export function CreatorsPage() {
     const value = normalizeCreatorInput(url);
     if (value !== url) setUrl(value);
     setBusy('preview');
-    clearPreview();
+    setPreviewErr('');
+    const attempt = ++previewAttempt.current;
     try {
-      setPreview(await ownerApi.creatorPreview(previewBody()));
+      const result = await ownerApi.creatorPreview(previewBody());
+      if (attempt !== previewAttempt.current) return;
+      setPreview(result);
+      setPreviewVersion(attempt);
     } catch (e) {
-      setPreviewErr(messageFor(e));
+      if (attempt === previewAttempt.current) setPreviewErr(messageFor(e));
     } finally {
       setBusy('');
     }
@@ -469,7 +500,7 @@ export function CreatorsPage() {
     const value = normalizeCreatorInput(url);
     if (value !== url) setUrl(value);
     setBusy('create');
-    clearPreview();
+    setPreviewErr('');
     try {
       const job = await ownerApi.createCreatorJob(jobBody());
       await loadJobs(true);
@@ -569,15 +600,17 @@ export function CreatorsPage() {
     more.push({ text: '复制链接', onClick: () => void copyText(j.source_url) });
     more.push({ text: '不再显示', danger: true, divider: true, onClick: () => hideJob(j) });
 
+    const expanded = openIds.includes(j.id);
     return (
       <div class="row-ops">
         <button
           type="button"
           class="text-btn"
-          aria-expanded={openId === j.id}
-          onClick={() => setOpenId(openId === j.id ? null : j.id)}
+          aria-expanded={expanded}
+          onClick={() => setOpenIds((previous) =>
+            previous.includes(j.id) ? previous.filter((id) => id !== j.id) : [...previous, j.id])}
         >
-          {openId === j.id ? '收起条目 ▴' : '显示条目'}
+          {expanded ? '收起条目 ▴' : '显示条目'}
         </button>
         {/* 只有抖音需要「换地址」：直链是扫描时存下的签名地址，放久了会被 CDN 拒。
             B 站每次下载都会现解析，这个按钮对它没有意义，所以不显示。
@@ -602,6 +635,20 @@ export function CreatorsPage() {
   return (
     <>
       {toastNode}
+      {copyMenu && (
+        <div class="menu-pop ctx-menu" role="menu" aria-label="标题操作"
+             style={{ top: copyMenu.y, left: copyMenu.x }} onPointerDown={(e) => e.stopPropagation()}
+             onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setCopyMenu(null); }}>
+          <button ref={copyButton} type="button" role="menuitem" class="menu-item"
+                  onClick={() => {
+                    setCopyMenu(null);
+                    copyMenu.trigger.focus({ preventScroll: true });
+                    void copyText(copyMenu.title, '标题');
+                  }}>
+            复制标题
+          </button>
+        </div>
+      )}
 
       <PageHead title="批量提取" />
 
@@ -614,7 +661,7 @@ export function CreatorsPage() {
               ariaLabel="输入类型"
               value={kind}
               options={(Object.keys(KIND_LABEL) as CreatorKind[]).map((k) => ({ value: k, label: KIND_LABEL[k] }))}
-              onChange={(v) => { setKind(v as CreatorKind); setErrs({}); clearPreview(); }}
+              onChange={(v) => { setKind(v as CreatorKind); setErrs({}); setPreviewErr(''); }}
             />
           </div>
           <label class={errs.url ? 'field ext-url is-bad' : 'field ext-url'}>
@@ -629,7 +676,7 @@ export function CreatorsPage() {
                 const v = (e.target as HTMLInputElement).value;
                 setUrl(v);
                 setErrs({});
-                clearPreview();
+                setPreviewErr('');
                 // 贴进来的是链接时，平台由链接说了算：类型下拉跟着切过去，
                 // 免得「选了抖音却贴 B 站主页」还要人自己去改一遍。
                 const detected = platformOfLink(v);
@@ -656,7 +703,7 @@ export function CreatorsPage() {
               value={mode}
               options={(['latest_n', 'date_range', 'all', 'from_start'] as SelectionMode[])
                 .map((m) => ({ value: m, label: SELECTION[m] ?? m }))}
-              onChange={(v) => { setMode(v as SelectionMode); setErrs({}); clearPreview(); }}
+              onChange={(v) => { setMode(v as SelectionMode); setErrs({}); setPreviewErr(''); }}
             />
           </div>
 
@@ -666,7 +713,7 @@ export function CreatorsPage() {
               <span>条数</span>
               <Stepper
                 value={n}
-                onChange={(v) => { setN(v); setErrs({}); clearPreview(); }}
+                onChange={(v) => { setN(v); setErrs({}); setPreviewErr(''); }}
                 min={1}
                 max={MAX_N}
                 invalid={!!errs.n}
@@ -682,7 +729,7 @@ export function CreatorsPage() {
               <div class="field-inline">
                 <Stepper
                   value={startNo}
-                  onChange={(v) => { setStartNo(v); setErrs({}); clearPreview(); }}
+                  onChange={(v) => { setStartNo(v); setErrs({}); setPreviewErr(''); }}
                   min={1}
                   max={MAX_START}
                   invalid={!!errs.start}
@@ -696,7 +743,7 @@ export function CreatorsPage() {
                     { value: 'older', label: '往更久' },
                     { value: 'newer', label: '往最新' },
                   ]}
-                  onChange={(v) => { setDirection(v as 'newer' | 'older'); clearPreview(); }}
+                  onChange={(v) => { setDirection(v as 'newer' | 'older'); setPreviewErr(''); }}
                 />
               </div>
               {errs.start ? <em class="field-err" id="ext-start-err">{errs.start}</em> : null}
@@ -707,10 +754,10 @@ export function CreatorsPage() {
               <span>发布日期的范围</span>
               <div class="date-range">
                 <DateInput label="开始日期" placeholder="开始日期" value={since}
-                           onInput={(v) => { setSince(v); setErrs({}); clearPreview(); }} />
+                           onInput={(v) => { setSince(v); setErrs({}); setPreviewErr(''); }} />
                 <span class="muted">至</span>
                 <DateInput label="结束日期" placeholder="结束日期" value={until}
-                           onInput={(v) => { setUntil(v); setErrs({}); clearPreview(); }} />
+                           onInput={(v) => { setUntil(v); setErrs({}); setPreviewErr(''); }} />
               </div>
               {errs.date ? <em class="field-err">{errs.date}</em> : null}
             </div>
@@ -724,7 +771,7 @@ export function CreatorsPage() {
               options={STORAGE_OPTS.map((s) => ({
                 value: s, label: STORAGE[s]!, tip: STORAGE_DESC[s],
               }))}
-              onChange={(v) => { setStorage(v as JobStorage); clearPreview(); }}
+              onChange={(v) => { setStorage(v as JobStorage); setPreviewErr(''); }}
             />
           </div>
           <div class="field">
@@ -737,7 +784,7 @@ export function CreatorsPage() {
                 setMediaType(v as MediaType);
                 // 两类格式没有交集：换类别时把格式收成那一类最常用的一个，不会留下无效组合
                 setFormats([(FORMATS_OF[v] ?? ['source'])[0] as FormatKey]);
-                clearPreview();
+                setPreviewErr('');
               }}
             />
           </div>
@@ -749,33 +796,11 @@ export function CreatorsPage() {
               options={(FORMATS_OF[mediaType] ?? ['source']).map((f) => ({
                 value: f, label: FORMAT[f] ?? f, tip: FORMAT_TIP[f],
               }))}
-              onChange={(v) => { setFormats(v as FormatKey[]); clearPreview(); }}
+              onChange={(v) => { setFormats(v as FormatKey[]); setPreviewErr(''); }}
             />
           </div>
         </div>
 
-        {/* 预览结果：一条淡蓝信息条，失败换成淡红；任何字段改动都会把它清掉 */}
-        {preview ? (
-          <div class="info-bar" role="status">
-            <div class="info-main">
-              <strong>预计选取 {preview.items.length} 条</strong>
-              {preview.estimated_bytes > 0 ? <span>约 {fmtBytes(preview.estimated_bytes)}</span> : null}
-              {preview.has_more ? <span>还有更多</span> : null}
-              <span class="info-who">
-                {preview.profile.name} · {platformName(preview.profile.platform)}
-                {preview.profile.total_videos != null ? ` · 共 ${preview.profile.total_videos} 条` : ''}
-                {' · 列表来源：'}
-                {preview.cookie_source === 'configured' ? '已配置的授权' : preview.cookie_source === 'guest' ? '游客态' : '无'}
-              </span>
-            </div>
-            {preview.items.length > 0 ? (
-              <div class="info-list">
-                {preview.items.slice(0, 8).map((v) => <span title={v.title}>{v.title}</span>)}
-                {preview.items.length > 8 ? <span>……另有 {preview.items.length - 8} 条</span> : null}
-              </div>
-            ) : null}
-          </div>
-        ) : null}
         {previewErr ? <div class="info-bar bad" role="status">{previewErr}</div> : null}
 
         <div class="ext-foot">
@@ -784,7 +809,7 @@ export function CreatorsPage() {
             <span>包含置顶作品</span>
           </label>
           <div class="ext-acts">
-            <button type="button" class="btn btn-outline" disabled={busy !== ''} onClick={() => void doPreview()}>
+            <button ref={previewButton} type="button" class="btn btn-outline" disabled={busy !== ''} onClick={() => void doPreview()}>
               {busy === 'preview' ? '预览中…' : '预览'}
             </button>
             <button type="button" class="btn" disabled={busy !== ''} onClick={() => void doCreate()}>
@@ -794,10 +819,19 @@ export function CreatorsPage() {
         </div>
       </div>
 
+      {preview && (
+        <PreviewItems key={previewVersion} preview={preview} onClose={() => {
+          previewAttempt.current += 1;
+          setPreview(null);
+          setPreviewErr('');
+          previewButton.current?.focus();
+        }} />
+      )}
+
       {/* ---- 批量任务 ---- */}
       <div class="sec-head">
         <h2>批量任务</h2>
-        <span class="sec-n">共 {visible.length} 条</span>
+        <span class="sec-n">共 {visible.length} 项</span>
       </div>
 
       {/* 筛选栏：第一行状态分段 + 昵称 + 用户 ID，第二行四个下拉 + 发起时间 + 重置 */}
@@ -967,9 +1001,12 @@ export function CreatorsPage() {
                         </td>
                         <td class="c-ops">{rowOps(j)}</td>
                       </tr>
-                      {openId === j.id ? (
+                      {openIds.includes(j.id) ? (
                         <tr class="job-sub">
-                          <td colSpan={COLS.length}><JobItems jobId={j.id} /></td>
+                          <td colSpan={COLS.length}>
+                            <JobItems jobId={j.id} name={nickName(j)} itemCount={j.total}
+                                      jobStatus={j.status} onTitleMenu={openTitleMenu} />
+                          </td>
                         </tr>
                       ) : null}
                     </Fragment>
@@ -982,7 +1019,7 @@ export function CreatorsPage() {
 
         {shownJobs.length > 0 ? (
           <div class="box-foot">
-            <span class="small muted">共 {shownJobs.length} 条</span>
+            <span class="small muted">共 {shownJobs.length} 项</span>
             {hiddenCount > 0 ? (
               <span class="small muted">
                 已隐藏 {hiddenCount} 个任务（只在这台设备的这个浏览器里）
@@ -1004,10 +1041,20 @@ export function CreatorsPage() {
  */
 function ProgCell({ job }: { job: CreatorJob }) {
   const total = job.total || 0;
-  const done = job.done || 0;
+  // done 统计落盘成功数。只存元数据（含旧 phone）只扫描并登记条目，没有下载阶段。
+  const metadataOnly = job.storage === 'metadata' || job.storage === 'phone';
+  if (metadataOnly && job.status !== 'done') {
+    return (
+      <div class="prog" title={job.pause_reason ?? undefined}>
+        <span class="small muted">已记录 {total} 条</span>
+        {job.failed > 0 && <span class="prog-sub bad">{job.failed} 条失败</span>}
+      </div>
+    );
+  }
+  const done = metadataOnly ? total : job.done || 0;
   const pct = total ? Math.min(100, Math.round((done / total) * 100)) : 0;
   const barTone = job.status === 'cancelled' ? 'idle' : job.status === 'failed' ? 'bad' : 'info';
-  const tip = `已抓 ${done} / ${total || '?'}`
+  const tip = `${metadataOnly ? '已记录' : '已下载'} ${done} / ${metadataOnly ? total : total || '?'}`
     + (job.failed > 0 ? `，${job.failed} 条失败` : '')
     + (job.pause_reason ? `；暂停原因：${job.pause_reason}` : '');
   return (
@@ -1015,7 +1062,7 @@ function ProgCell({ job }: { job: CreatorJob }) {
       <span class="prog-n">
         <span class="prog-l">{done}</span>
         <span class="prog-s">/</span>
-        <span class="prog-r">{total || '?'}</span>
+        <span class="prog-r">{metadataOnly ? total : total || '?'}</span>
       </span>
       {total > 0 && done < total ? (
         <span class={`prog-bar tone-${barTone}`}><i style={{ width: `${pct}%` }} /></span>
@@ -1032,20 +1079,57 @@ function ProgCell({ job }: { job: CreatorJob }) {
 const PAGE_SIZES = [5, 10, 20];
 const DEFAULT_PAGE_SIZE = 5;
 
-/** 页码太多时只画「首、当前±1、尾」，中间用省略号，免得按钮铺满一行。 */
-function pageList(cur: number, pages: number): (number | '…')[] {
-  if (pages <= 7) return Array.from({ length: pages }, (_, i) => i + 1);
-  const out: (number | '…')[] = [1];
-  const from = Math.max(2, cur - 1);
-  const to = Math.min(pages - 1, cur + 1);
-  if (from > 2) out.push('…');
-  for (let p = from; p <= to; p++) out.push(p);
-  if (to < pages - 1) out.push('…');
-  out.push(pages);
-  return out;
+function PreviewItems({ preview, onClose }: { preview: CreatorPreview; onClose: () => void }) {
+  const [page, setPage] = useState(1);
+  const [size, setSize] = useState(DEFAULT_PAGE_SIZE);
+  const offset = (page - 1) * size;
+  return (
+    <section class="batch-panel batch-preview" aria-label="预览结果">
+      <div class="batch-panel-head">
+        <div>
+          <h3>最近一次预览</h3>
+          <div class="info-main small muted">
+            <strong>预计选取 {preview.items.length} 条</strong>
+            {preview.estimated_bytes > 0 && <span>约 {fmtBytes(preview.estimated_bytes)}</span>}
+            {preview.has_more && <span>还有更多</span>}
+            <span>{preview.profile.name} · {platformName(preview.profile.platform)}
+              {preview.profile.total_videos != null ? ` · 共 ${preview.profile.total_videos} 条` : ''}
+            </span>
+          </div>
+        </div>
+        <button type="button" class="btn btn-outline small" onClick={onClose}>关闭预览</button>
+      </div>
+      {preview.items.length > 0 ? (
+        <>
+          <table class="batch-preview-table">
+            <thead><tr><th scope="col">序号</th><th scope="col">标题</th></tr></thead>
+            <tbody>
+              {preview.items.slice(offset, offset + size).map((item, index) => (
+                <tr key={offset + index}>
+                  <td>{offset + index + 1}</td>
+                  <td><span class="batch-title-scroll" tabIndex={0}>{item.title}</span></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <Pager label="预览分页" page={page} pages={Math.ceil(preview.items.length / size)}
+                 onPage={setPage} total={preview.items.length} pageSize={size} sizeOptions={PAGE_SIZES}
+                 onPageSize={(next) => { setSize(next); setPage(1); }} />
+        </>
+      ) : <p class="small muted">没有可预览的条目</p>}
+    </section>
+  );
 }
 
-function JobItems({ jobId }: { jobId: number }) {
+type TitleMenu = (trigger: HTMLElement, title: string, x: number, y: number) => void;
+
+function JobItems({ jobId, name, itemCount, jobStatus, onTitleMenu }: {
+  jobId: number;
+  name: string;
+  itemCount: number;
+  jobStatus: CreatorJob['status'];
+  onTitleMenu: TitleMenu;
+}) {
   const [items, setItems] = useState<CreatorItem[]>([]);
   const [total, setTotal] = useState(0);
   const [phase, setPhase] = useState<'loading' | 'ok' | 'error'>('loading');
@@ -1057,6 +1141,7 @@ function JobItems({ jobId }: { jobId: number }) {
   const [size, setSize] = useState(DEFAULT_PAGE_SIZE);
   /** 正在翻页：旧表格半透明过渡（不抽掉、不插占位，避免高度跳变抖动）。 */
   const [switching, setSwitching] = useState(false);
+  const request = useRef(0);
   /** 批量下载的进度；null 表示没在跑。stop 是给循环看的「立即停」标志。 */
   const [run, setRun] = useState<{ done: number; total: number } | null>(null);
   const stopRef = useRef(false);
@@ -1067,11 +1152,13 @@ function JobItems({ jobId }: { jobId: number }) {
   const pages = Math.max(1, Math.ceil(total / size));
 
   async function load(p: number, s: number, opts?: { silent?: boolean }) {
+    const id = ++request.current;
     // 首次打开仍走整块 loading；翻页/换每页条数时 silent，保持旧表格原位，等新数据到了再换
     if (!opts?.silent) setPhase('loading');
     else setSwitching(true);
     try {
       const out = await ownerApi.creatorItems(jobId, (p - 1) * s, s);
+      if (request.current !== id) return;
       // 条目可能被别处改动（重试后变少），页码越界就退回最后一页
       const last = Math.max(1, Math.ceil(out.total / s));
       if (p > last) {
@@ -1082,19 +1169,18 @@ function JobItems({ jobId }: { jobId: number }) {
       setTotal(out.total);
       setPhase('ok');
     } catch (e) {
+      if (request.current !== id) return;
       setErr(messageFor(e));
       setPhase('error');
     } finally {
-      setSwitching(false);
+      if (request.current === id) setSwitching(false);
     }
   }
 
   useEffect(() => {
     void load(page, size, { silent: phase === 'ok' });
-  }, [jobId, page, size]);
-
-  if (phase === 'error') return <ErrorBox message={err} retry={() => void load(page, size)} />;
-  if (phase === 'loading') return <Loading what="任务条目" />;
+    return () => { request.current += 1; };
+  }, [jobId, page, size, itemCount, jobStatus]);
 
   const sleep = (ms: number) => new Promise<void>((ok) => setTimeout(ok, ms));
 
@@ -1251,156 +1337,135 @@ function JobItems({ jobId }: { jobId: number }) {
   }
 
   return (
-    <div class={switching ? 'items switching' : 'items'}>
-      {items.length > 0 && (
-        <div class="items-tools">
-          {run ? (
-            <div class="row-actions">
-              <button type="button" class="btn btn-ghost small" onClick={() => { stopRef.current = true; }}>
-                停止下载
-              </button>
-              <span class="small muted">正在下载 {run.done} / {run.total}（点「停止下载」立即收手，已开始的这条会下完）</span>
-            </div>
-          ) : (
-            <div class="row-actions">
-              <button type="button" class="btn btn-ghost small" disabled={busyId !== ''} onClick={() => void downloadAll()}>
-                下载全部（{total || items.length} 条）
-              </button>
-              {/* 批量剪辑按任务的媒体类型走：一个任务只产出一类，所以不用再分音频/视频 */}
-              <button type="button" class="btn btn-ghost small"
-                      disabled={trimBusy || run !== null || items.length === 0}
-                      title="对任务里的全部条目套用同一套裁剪，名字可以逐个改"
-                      onClick={() => void openTrim('all')}>
-                {trimBusy ? '准备中…' : `批量剪辑（${total || items.length} 条）`}
-              </button>
-            </div>
-          )}
-          <div class="page-size">
-            <span class="small muted">每页</span>
-            <Select
-              ariaLabel="每页条数"
-              value={String(size)}
-              options={PAGE_SIZES.map((n) => ({ value: String(n), label: `${n} 条` }))}
-              onChange={(v) => {
-                // 换每页条数后回到第一页，不然页码会指到别的内容上
-                setSize(Number(v));
-                setPage(1);
-              }}
-            />
-            <span class="small muted">共 {total} 条</span>
-          </div>
+    <section class={`batch-panel batch-items items${switching ? ' switching' : ''}`} aria-label={`${name}的任务条目`}>
+      <div class="batch-panel-head">
+        <div>
+          <h3>任务条目</h3>
+          {phase === 'ok' && <span class="small muted">共 {total} 条</span>}
         </div>
-      )}
-      {note && <p class="small muted">{note}</p>}
-      <div class="item-head small muted">
-        <span class="item-no">序号</span>
-        <span>标题</span>
-        <span>时长</span>
-        <span>发布</span>
-        <span>提取</span>
-        <span />
+        {phase === 'ok' && items.length > 0 && (
+          <div class="batch-item-actions">
+            {run ? (
+              <div class="row-actions">
+                <button type="button" class="btn btn-ghost small" onClick={() => { stopRef.current = true; }}>
+                  停止下载
+                </button>
+                <span class="small muted">正在下载 {run.done} / {run.total}（点「停止下载」立即收手，已开始的这条会下完）</span>
+              </div>
+            ) : (
+              <div class="row-actions">
+                <button type="button" class="btn small" disabled={busyId !== ''} onClick={() => void downloadAll()}>
+                  下载全部（{total || items.length} 条）
+                </button>
+                {/* 批量剪辑按任务的媒体类型走：一个任务只产出一类，所以不用再分音频/视频 */}
+                <button type="button" class="btn btn-outline small"
+                        disabled={trimBusy || run !== null || items.length === 0}
+                        title="对任务里的全部条目套用同一套裁剪，名字可以逐个改"
+                        onClick={() => void openTrim('all')}>
+                  {trimBusy ? '准备中…' : `批量剪辑（${total || items.length} 条）`}
+                </button>
+              </div>
+            )}
+          </div>
+        )}
       </div>
-      <ul class="plain tight">
-        {items.map((i) => (
-          <li class="item-row">
-            {/* 置顶作品不占序号：序号列显示「置顶」标签；普通作品显示全局序号（后端算好，跨页稳定） */}
-            <span class="item-no" aria-hidden="true">
-              {i.is_pinned ? <span class="tag pin-tag">置顶</span> : (i.seq ?? '—')}
-            </span>
-            <span class="item-title">
-              <span class="ellipsis" title={i.title}>{i.title}</span>
-              {/* 手机下载的任务里服务器只记账、不下载，pending 会一直是 pending——所以「待处理」不显示，
-                  只有真落了盘或失败才有标记。标记放在标题右边，标题的起点才不会因它左右跳。 */}
-              {i.stored && <span class="tag ok" title="服务器上已经有一份，点下载直接从服务器取">已在服务器</span>}
-              {!i.stored && i.download_state === 'failed' && <span class="tag bad">失败</span>}
-              {/* 被配额淘汰/缓存过期清掉的行：文件没了但条目还在，鼠标悬停能看到原因 */}
-              {!i.stored && i.store_error && <span class="tag warn" title={i.store_error}>已清理</span>}
-            </span>
-            <span class="small muted nowrap">{fmtDuration(i.duration_sec)}</span>
-            <span class="small muted nowrap">{i.published_at ? fmtTime(i.published_at) : '—'}</span>
-            <span class="small muted nowrap">{fmtTime(i.stored_at ?? i.added_at)}</span>
-            <span class="item-act">
-              {/* 被清掉的那条：给它一条回服务器的路（配额不够时服务端会说差多少） */}
-              {!i.stored && i.store_error && (
+      {phase === 'loading' && <Loading what="任务条目" />}
+      {phase === 'error' && <ErrorBox message={err} retry={() => void load(page, size)} />}
+      {phase === 'ok' && items.length === 0 && <p class="small muted">暂无条目</p>}
+      {phase === 'ok' && items.length > 0 && (
+        <>
+        {note && <p class="small muted" role="status">{note}</p>}
+        <div class="item-head small muted">
+          <span class="item-no">序号</span>
+          <span>标题</span>
+          <span>时长</span>
+          <span>发布</span>
+          <span>提取</span>
+          <span />
+        </div>
+        <ul class="plain tight">
+          {items.map((i) => (
+            <li class="item-row" key={i.id}>
+              {/* 置顶作品不占序号：序号列显示「置顶」标签；普通作品显示全局序号（后端算好，跨页稳定） */}
+              <span class="item-no" aria-hidden="true">
+                {i.is_pinned ? <span class="tag pin-tag">置顶</span> : (i.seq ?? '—')}
+              </span>
+              <span class="item-title">
+                <span class="batch-title-scroll" tabIndex={0} title={i.title}
+                      onContextMenu={(event) => {
+                        event.preventDefault();
+                        onTitleMenu(event.currentTarget, i.title, event.clientX, event.clientY);
+                      }}
+                      onKeyDown={(event) => {
+                        if (event.key !== 'ContextMenu' && !(event.shiftKey && event.key === 'F10')) return;
+                        event.preventDefault();
+                        const rect = event.currentTarget.getBoundingClientRect();
+                        onTitleMenu(event.currentTarget, i.title, rect.left, rect.bottom);
+                      }}>
+                  {i.title}
+                </span>
+                {/* 手机下载的任务里服务器只记账、不下载，pending 会一直是 pending——所以「待处理」不显示，
+                    只有真落了盘或失败才有标记。标记放在标题右边，标题的起点才不会因它左右跳。 */}
+                {i.stored && <span class="tag ok" title="服务器上已经有一份，点下载直接从服务器取">已在服务器</span>}
+                {!i.stored && i.download_state === 'failed' && <span class="tag bad">失败</span>}
+                {/* 被配额淘汰/缓存过期清掉的行：文件没了但条目还在，鼠标悬停能看到原因 */}
+                {!i.stored && i.store_error && <span class="tag warn" title={i.store_error}>已清理</span>}
+              </span>
+              <span class="small muted nowrap">{fmtDuration(i.duration_sec)}</span>
+              <span class="small muted nowrap">{i.published_at ? fmtTime(i.published_at) : '—'}</span>
+              <span class="small muted nowrap">{fmtTime(i.stored_at ?? i.added_at)}</span>
+              <span class="item-act">
+                {/* 被清掉的那条：给它一条回服务器的路（配额不够时服务端会说差多少） */}
+                {!i.stored && i.store_error && (
+                  <button
+                    type="button"
+                    class="btn btn-ghost small nowrap"
+                    title={i.store_error}
+                    disabled={busyId !== '' || run !== null}
+                    onClick={() => void restore(i)}
+                  >
+                    {busyId === i.video_id ? '提交中…' : '存回服务器'}
+                  </button>
+                )}
+                {Object.keys(i.files ?? {}).map((f) => (
+                  <button
+                    type="button"
+                    class="fmt-chip"
+                    title={`下载 ${FORMAT[f] ?? f} 这一版`}
+                    disabled={busyId !== '' || run !== null}
+                    onClick={() => void one(i, f)}
+                  >
+                    {FORMAT[f] ?? f}
+                  </button>
+                ))}
                 <button
                   type="button"
                   class="btn btn-ghost small nowrap"
-                  title={i.store_error}
-                  disabled={busyId !== '' || run !== null}
-                  onClick={() => void restore(i)}
+                  disabled={busyId === i.video_id || run !== null}
+                  onClick={() => void one(i)}
                 >
-                  {busyId === i.video_id ? '提交中…' : '存回服务器'}
+                  {busyId === i.video_id ? '检查中…' : '下载'}
                 </button>
-              )}
-              {Object.keys(i.files ?? {}).map((f) => (
                 <button
                   type="button"
-                  class="fmt-chip"
-                  title={`下载 ${FORMAT[f] ?? f} 这一版`}
-                  disabled={busyId !== '' || run !== null}
-                  onClick={() => void one(i, f)}
+                  class="btn btn-ghost small nowrap"
+                  disabled={trimBusy || run !== null}
+                  title="剪辑这一条（服务器上没有文件时会先取回原件）"
+                  onClick={() => void openTrim([i])}
                 >
-                  {FORMAT[f] ?? f}
+                  剪辑
                 </button>
-              ))}
-              <button
-                type="button"
-                class="btn btn-ghost small nowrap"
-                disabled={busyId === i.video_id || run !== null}
-                onClick={() => void one(i)}
-              >
-                {busyId === i.video_id ? '检查中…' : '下载'}
-              </button>
-              <button
-                type="button"
-                class="btn btn-ghost small nowrap"
-                disabled={trimBusy || run !== null}
-                title="剪辑这一条（服务器上没有文件时会先取回原件）"
-                onClick={() => void openTrim([i])}
-              >
-                剪辑
-              </button>
-            </span>
-          </li>
-        ))}
-      </ul>
-      {items.some((i) => i.error) && (
-        <p class="small bad-text">失败原因示例：{items.find((i) => i.error)?.error}</p>
-      )}
-      {pages > 1 && (
-        <nav class="pager" aria-label="条目分页">
-          <button
-            type="button"
-            class="btn btn-ghost small"
-            disabled={page <= 1}
-            onClick={() => setPage(page - 1)}
-          >
-            上一页
-          </button>
-          {pageList(page, pages).map((p) => (
-            p === '…'
-              ? <span class="pager-gap" aria-hidden="true">…</span>
-              : (
-                <button
-                  type="button"
-                  class={p === page ? 'btn small pager-on' : 'btn btn-ghost small'}
-                  aria-current={p === page ? 'page' : undefined}
-                  onClick={() => setPage(p)}
-                >
-                  {p}
-                </button>
-              )
+              </span>
+            </li>
           ))}
-          <span class="small muted pager-total">第 {page} / {pages} 页</span>
-          <button
-            type="button"
-            class="btn btn-ghost small"
-            disabled={page >= pages}
-            onClick={() => setPage(page + 1)}
-          >
-            下一页
-          </button>
-        </nav>
+        </ul>
+        {items.some((i) => i.error) && (
+          <p class="small bad-text">失败原因示例：{items.find((i) => i.error)?.error}</p>
+        )}
+        <Pager label="条目分页" page={page} pages={pages} onPage={setPage}
+               pageSize={size} sizeOptions={PAGE_SIZES}
+               onPageSize={(next) => { setSize(next); setPage(1); }} />
+        </>
       )}
 
       {trimTargets && (
@@ -1414,6 +1479,6 @@ function JobItems({ jobId }: { jobId: number }) {
           }}
         />
       )}
-    </div>
+    </section>
   );
 }

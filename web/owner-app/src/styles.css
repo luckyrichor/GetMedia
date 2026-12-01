@@ -678,13 +678,6 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
 }
 .plain.tight li { padding: 4px 0; }
 
-/* 条目工具条：左边下载全部，右边每页条数与总数 */
-.items-tools { display: flex; gap: 10px; align-items: center; justify-content: space-between; flex-wrap: wrap; margin-bottom: 6px; }
-.items-tools .row-actions { margin: 0; }
-.page-size { display: flex; gap: 6px; align-items: center; }
-.page-size .select { width: 6.5rem; }
-.page-size .select-trigger { min-height: 30px; padding: 3px 8px; font-size: 0.82rem; }
-
 /* 翻页：页码一排，当前页实心 */
 .pager { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin-top: 10px; }
 .pager .btn, .pager .pager-gap { padding: 3px 9px; font-size: 0.82rem; }
@@ -2175,3 +2168,57 @@ td.zero .bytes-u { color: inherit; }
   text-overflow: ellipsis; white-space: nowrap;
 }
 .trim-progress-err { flex: 0 1 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* 批量提取的预览与任务条目 */
+.batch-panel {
+  min-width: 0;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+.batch-preview { margin-block: 12px 20px; }
+.batch-panel-head {
+  display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center;
+  gap: 8px 16px; padding-bottom: 10px;
+}
+.batch-panel-head h3 { margin: 0; font-size: .94rem; }
+.batch-panel-head > div:first-child { min-width: 0; flex: 1 1 10rem; overflow-wrap: anywhere; }
+.batch-preview-table { width: 100%; table-layout: fixed; border-collapse: collapse; font-size: .85rem; }
+.batch-preview-table :is(th, td) { padding: 6px 8px; text-align: left; }
+.batch-preview-table :is(th, td):first-child { width: 3.4rem; color: var(--muted); }
+.batch-preview-table th { border-bottom: 1px solid var(--line); background: var(--bg); }
+.batch-preview-table tbody tr + tr { border-top: 1px solid var(--line); }
+.batch-title-scroll {
+  display: block; min-width: 0; white-space: nowrap; overflow-x: auto; scrollbar-width: thin;
+}
+.batch-title-scroll:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.batch-items .item-title .batch-title-scroll { flex: 1; }
+.cr-table tr.job-sub > td { padding-block: 8px 14px; }
+.cr-table tr.job-sub .batch-items {
+  border: 4px solid var(--accent);
+  padding: 12px 14px;
+}
+.batch-items .item-head { background: var(--bg); padding-block: 6px; }
+.batch-items :is(.item-head, .item-row) {
+  grid-template-columns: 2.8rem minmax(0, 1fr) 4.4rem 9rem 9rem 12rem;
+}
+.batch-item-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.batch-item-actions .row-actions { margin: 0; }
+.batch-item-actions .btn { white-space: nowrap; }
+.batch-panel .pager { border-top: 1px solid var(--line); padding-top: 8px; }
+@media (max-width: 1100px) {
+  .cr-table tr.job-sub .batch-items {
+    position: sticky; left: 12px; width: min(100%, calc(100vw - 76px));
+  }
+  .batch-items :is(.item-head, .item-row) { grid-template-columns: 1.7rem minmax(0, 1fr) 2.6rem 7rem; }
+  .batch-items :is(.item-head, .item-row) > :is(:nth-child(4), :nth-child(5)) { display: none; }
+  .batch-items .item-title { flex-wrap: wrap; }
+  .batch-items .item-title .batch-title-scroll { flex: 1 0 100%; }
+}
+@media (max-width: 450px) {
+  .cr-table tr.job-sub .batch-items { padding-inline: 8px; width: min(100%, calc(100vw - 66px)); }
+  .batch-items :is(.item-head, .item-row) { grid-template-columns: 1.7rem minmax(0, 1fr) 2.6rem; }
+  .batch-items .item-act { grid-column: 2 / -1; justify-content: flex-start; }
+  .batch-items .item-head > :last-child { display: none; }
+}

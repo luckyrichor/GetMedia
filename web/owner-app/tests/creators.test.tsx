@@ -89,7 +89,7 @@ afterEach(() => {
 });
 
 describe('批量提取', () => {
-  test('预览：显示会选中多少条、预计占用、列表来源', async () => {
+  test('预览：显示预计条数、占用和标题，省略列表来源', async () => {
     server(ownerRoutes({
       [JOBS]: { json: { jobs: [] } },
       'POST /v2/creators/preview': { json: PREVIEW },
@@ -104,7 +104,8 @@ describe('批量提取', () => {
     expect(text()).toContain('某个 UP 主');
     expect(text()).toContain('共 88 条');
     expect(text()).toContain('200 MB');
-    expect(text()).toContain('游客态');
+    expect(text()).not.toContain('列表来源');
+    expect(text()).not.toContain('游客态');
     expect(text()).toContain('第一条作品');
     const body = calls.find((c) => c.method === 'POST')!.body as Record<string, unknown>;
     expect(body.mode).toBe('latest_n');
@@ -168,19 +169,33 @@ describe('批量提取', () => {
     expect(text()).not.toContain('网络不稳定');
   });
 
-  test('预览结果在任意字段改动后清空，不会留一条对不上的数字', async () => {
+  test('预览可分页，表单变化后保留，直到点击关闭', async () => {
+    const items = Array.from({ length: 21 }, (_, i) => ({ ...PREVIEW.items[0], title: `预览作品 ${i + 1}` }));
     server(ownerRoutes({
       [JOBS]: { json: { jobs: [] } },
-      'POST /v2/creators/preview': { json: PREVIEW },
+      'POST /v2/creators/preview': { json: { ...PREVIEW, items } },
     }));
     mount('/creators');
     await until(() => text().includes('还没有批量任务'));
     await fillUrl('12345');
     await click(button('预览'));
-    await until(() => text().includes('预计选取 2 条'));
+    await until(() => text().includes('预计选取 21 条'));
 
+    const table = () => document.querySelector('.batch-preview-table')!;
+    const previewRows = () => table().querySelectorAll('tbody tr');
+    expect(previewRows()).toHaveLength(5);
+    expect(Array.from(table().querySelectorAll('th')).map(node => node.textContent)).toEqual(['序号', '标题']);
+    await click(button('下一页'));
+    expect(previewRows()[0]?.firstElementChild?.textContent).toBe('6');
+    await choose('每页显示条数', '10 条');
+    expect(previewRows()).toHaveLength(10);
+    expect(previewRows()[0]?.firstElementChild?.textContent).toBe('1');
+    await choose('每页显示条数', '20 条');
+    expect(previewRows()).toHaveLength(20);
     await choose('格式', '音频');
-    expect(text()).not.toContain('预计选取');
+    expect(previewRows()).toHaveLength(20);
+    await click(button('关闭预览'));
+    expect(document.querySelector('.batch-preview')).toBeNull();
   });
 
   test('建任务：把存放方式与选取条件一起提交，随后列表刷新并高亮新行', async () => {
@@ -511,7 +526,7 @@ describe('批量提取：任务表格与行内操作', () => {
     server(ownerRoutes({
       [JOBS]: {
         json: {
-          jobs: [job({ platform: 'douyin', creator_name: '', source_input: '67194609689', source_url: url })],
+          jobs: [job({ storage: 'archive', platform: 'douyin', creator_name: '', source_input: '67194609689', source_url: url })],
         },
       },
     }));
@@ -545,7 +560,7 @@ describe('批量提取：任务表格与行内操作', () => {
         json: {
           jobs: [
             job({ id: 1, creator_name: '跑完的', status: 'done', done: 20, failed: 0, estimated_bytes: 0 }),
-            job({ id: 2, creator_name: '在跑的', status: 'running', done: 6 }),
+            job({ id: 2, storage: 'cache', creator_name: '在跑的', status: 'running', done: 6 }),
           ],
         },
       },
@@ -557,6 +572,23 @@ describe('批量提取：任务表格与行内操作', () => {
     expect(jobRows()[0]!.querySelector('.c-bytes')!.textContent).toBe('—');
     expect(jobRows()[1]!.querySelector('.prog-bar')).not.toBeNull();
     expect(jobRows()[1]!.querySelector('.c-bytes')!.textContent).toContain('300');
+  });
+
+  test('只存元数据的完成进度取已记录条目；文件任务仍显示真实下载进度', async () => {
+    server(ownerRoutes({
+      [JOBS]: { json: { jobs: [
+        job({ id: 1, storage: 'metadata', status: 'done', total: 10, done: 0, failed: 0 }),
+        job({ id: 2, storage: 'phone', status: 'running', total: 4, done: 0, failed: 0 }),
+        job({ id: 3, storage: 'archive', status: 'failed', total: 8, done: 0, failed: 8 }),
+      ] } },
+    }));
+    mount('/creators');
+    await until(() => jobRows().length === 3);
+    expect(jobRows()[0]?.querySelector('.prog-n')?.textContent?.replace(/\s/g, '')).toBe('10/10');
+    expect(jobRows()[0]?.querySelector('.prog')?.getAttribute('title')).toBe('已记录 10 / 10');
+    expect(jobRows()[1]?.querySelector('.c-prog')?.textContent).toBe('已记录 4 条');
+    expect(jobRows()[2]?.querySelector('.prog-n')?.textContent?.replace(/\s/g, '')).toBe('0/8');
+    expect(document.querySelector('.sec-n')?.textContent).toBe('共 3 项');
   });
 
   test('服务器存档：进度不再重复「已存服务器 N / M」，占用 tooltip 带上实际占用', async () => {
@@ -596,6 +628,32 @@ describe('批量提取：任务表格与行内操作', () => {
     expect(tags).toContain('已在服务器');
     // 「只存元数据」的任务条目没有这份标记
     expect(tags.filter((t) => t === '已在服务器')).toHaveLength(1);
+  });
+
+  test('多任务条目保持展开，右键复制完整标题', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+    const title = '很长的标题'.repeat(12);
+    server(ownerRoutes({
+      [JOBS]: { json: { jobs: [job({ id: 3 }), job({ id: 4 })] } },
+      'GET /v2/creators/jobs/3/items?limit=5&offset=0': { json: { items: [row({ title })], total: 1 } },
+      'GET /v2/creators/jobs/4/items?limit=5&offset=0': { json: { items: [row({ title: '第二个任务的作品' })], total: 1 } },
+    }));
+    mount('/creators');
+    await until(() => jobRows().length === 2);
+    await click(jobRows()[0]!.querySelector('[aria-expanded="false"]')!);
+    await click(jobRows()[1]!.querySelector('[aria-expanded="false"]')!);
+    await until(() => text().includes(title) && text().includes('第二个任务的作品'));
+    expect(document.querySelectorAll('.job-sub')).toHaveLength(2);
+    await act(async () => {
+      document.querySelector('.job-sub .batch-title-scroll')!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true }));
+    });
+    await click(button('复制标题'));
+    expect(writeText).toHaveBeenCalledWith(title);
+    await click(jobRows()[0]!.querySelector('[aria-expanded="true"]')!);
+    expect(document.querySelectorAll('.job-sub')).toHaveLength(1);
+    expect(text()).toContain('第二个任务的作品');
+    Reflect.deleteProperty(navigator, 'clipboard');
   });
 
   test('「显示条目」是行内展开：条目落在该行下方的整行子区域里', async () => {
@@ -1212,15 +1270,15 @@ describe('条目翻页', () => {
     await click(button('2'));
     await until(() => firstNo() === '6');
 
-    await choose('每页条数', '20 条');
+    await choose('每页显示条数', '20 条');
     await until(() => shown() === 20);
     expect(firstNo()).toBe('1');
     expect(text()).toContain('第 1 / 2 页');
 
-    await choose('每页条数', '10 条');
+    await choose('每页显示条数', '10 条');
     await until(() => shown() === 10);
     expect(text()).toContain('第 1 / 3 页');
-    await click(document.querySelector('button[aria-label="每页条数"]')!);
+    await click(document.querySelector('button[aria-label="每页显示条数"]')!);
     expect(Array.from(document.querySelectorAll('[role="option"]')).map((o) => o.textContent))
       .toEqual(['5 条', '10 条', '20 条']);
   });
