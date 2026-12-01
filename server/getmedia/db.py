@@ -603,6 +603,12 @@ MIGRATIONS: list[tuple[int, list[str]]] = [
     (26, [
         "ALTER TABLE trim_jobs ADD COLUMN results_json TEXT",
     ]),
+    # v27 失败上报可以带一段诊断全文：手机端把整段过程一起传上来，服务端落到
+    # <数据目录>/diagnostics/<日期>/ 下的独立文件（文件名带时间、上报号与随机后缀，
+    # 不会互相覆盖）。行里只存相对路径，`detail` 仍是给人看的一行摘要。
+    (27, [
+        "ALTER TABLE extraction_failures ADD COLUMN log_file TEXT NOT NULL DEFAULT ''",
+    ]),
 ]
 
 

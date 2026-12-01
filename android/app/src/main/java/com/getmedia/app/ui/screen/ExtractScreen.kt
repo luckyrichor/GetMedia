@@ -41,6 +41,7 @@ import com.getmedia.app.data.local.MediaKind
 import com.getmedia.app.ui.components.NoticeHost
 import com.getmedia.app.data.local.TrackEntity
 import com.getmedia.app.data.repo.ErrorText
+import com.getmedia.app.data.repo.FailureReport
 import com.getmedia.app.data.repo.TrackRepository
 import com.getmedia.app.data.repo.DiagnosticsStore
 import com.getmedia.app.data.repo.PendingNotice
@@ -49,6 +50,7 @@ import com.getmedia.app.ui.LoginRequest
 import com.getmedia.app.ui.ownerGate
 import com.getmedia.app.ui.components.uiAccentContainer
 import com.getmedia.app.data.localextract.LinkScanner
+import com.getmedia.app.account.AccountService
 import com.getmedia.app.ui.components.uiCardColor
 import com.getmedia.app.ui.components.uiHairline
 import com.getmedia.app.ui.components.uiMuted
@@ -98,6 +100,26 @@ class ExtractViewModel(private val repo: TrackRepository, private val version: S
         DiagnosticsStore.record(startedAt, message)
     }
 
+    /**
+     * 提取失败自动上报（登录态下）。
+     *
+     * 快照要在**起协程之前**取：下一轮提取一开始就会把 `lines` 换掉，而这条上报是异步发的。
+     * 上报本身失败一律静默，不打断用户、也不改动界面上的提示。
+     */
+    private fun reportFailure(link: LinkScanner.Found?, error: Throwable?, message: String) {
+        val log = DiagnosticsStore.snapshot()
+        viewModelScope.launch {
+            AccountService.reportFailure(
+                platform = link?.platform ?: "unknown",
+                videoId = link?.key ?: "-",
+                stage = "extract",
+                errorCode = FailureReport.codeOf(error),
+                detail = FailureReport.detailOf(error, message),
+                log = log,
+            )
+        }
+    }
+
     fun submit() {
         val text = input.trim()
         if (text.isEmpty() || busy) return
@@ -129,6 +151,7 @@ class ExtractViewModel(private val repo: TrackRepository, private val version: S
                     error = ErrorText.humanMessage(it)
                     notification.post(error!!)
                     record("提取失败：${it.javaClass.simpleName} · $error")
+                    reportFailure(found.firstOrNull(), it, error!!)
                     DiagnosticsStore.finish(false)
                 }
             busy = false
@@ -172,6 +195,7 @@ class ExtractViewModel(private val repo: TrackRepository, private val version: S
                     val message = ErrorText.humanMessage(reason ?: IllegalStateException("未知错误"))
                     failures.add(link.url to message)
                     record("提取失败：$message")
+                    reportFailure(link, reason, message)
                 }
             }
             batchDone = failures

@@ -90,5 +90,14 @@ object DiagnosticsStore {
         // Queue behind pending records so a just-finished failure is present in the export.
         writer.submit<String> { archive?.exportFailures().orEmpty() }.get()
     }
+
+    /**
+     * 当前这次过程的全部行（还没写盘的那几行也在里面）。
+     *
+     * 失败上报时随日志一起回传：`exportFailures()` 是**历史归档**，会把以前成功/失败的
+     * 记录全带上；这里只要眼下这一次，服务端一条上报对应一份日志才对得上。
+     * 必须在 `begin*()` 之后、下一次开始之前取——`finish()` 不清空它，但它会被下一轮覆盖。
+     */
+    fun snapshot(): String = lines.joinToString("\n")
     private fun refresh() { failureCount = runCatching { archive?.failureCount() ?: 0 }.getOrDefault(0) }
 }

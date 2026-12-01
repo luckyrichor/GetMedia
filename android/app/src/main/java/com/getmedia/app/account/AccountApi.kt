@@ -70,6 +70,28 @@ class AccountApi(
         AccountJson.redeem(post("/account/redeem-invite", JSONObject().put("code", code.trim()), auth = true))
     suspend fun heartbeat(info: ClientInfo) { send("POST", "/v2/heartbeat", JSONObject().put("client", clientJson(info)).toString().toRequestBody(json), auth = true) }
 
+    /**
+     * 提取失败上报（`/v2/diagnostics/extractions`）。
+     *
+     * 只带定位问题需要的东西：平台、作品号、阶段、错误码、一行摘要，以及这次提取的
+     * 诊断全文。**不含 Cookie、直链签名与设备标识**——诊断档案本来就按这个口径记。
+     * 服务端把全文落成独立文件（名字带日期与上报号），所以这里可以放心多传几行。
+     */
+    suspend fun reportExtractionFailure(
+        platform: String, videoId: String, stage: String, errorCode: String,
+        detail: String, log: String, appVersion: String,
+    ) {
+        post("/v2/diagnostics/extractions", JSONObject()
+            .put("platform", platform.take(32))
+            .put("video_id", videoId.take(64))
+            .put("stage", stage.take(32))
+            .put("error_code", errorCode.take(64))
+            .put("detail", detail.take(2000))
+            // 越界时留最后那段：出问题的是过程末尾，开头那行标题丢了不影响定位
+            .put("log", if (log.length > 20000) log.takeLast(20000) else log)
+            .put("client_version", appVersion.take(32)), auth = true)
+    }
+
     /** 联系作者。`idempotencyKey` 同一条反馈重试时保持不变，服务端据此去重。 */
     suspend fun feedback(
         text: String, category: String, contact: String?, diagnosticsJson: String?,

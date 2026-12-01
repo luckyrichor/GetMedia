@@ -595,6 +595,8 @@ export interface DiagReport {
   error_code: string;
   detail: string;
   client_version: string;
+  /** 手机端附了诊断全文时才有：服务端落盘的相对路径（<日期>/<时间>-…-r<上报号>-<随机>.log） */
+  log_file: string;
   created_at: number;
 }
 
@@ -997,6 +999,7 @@ export const ownerApi = {
   purgeOrphans: () => api.request<{ removed: number }>('POST', '/v2/maintenance/orphans'),
   diagnostics: async (limit = 50): Promise<DiagReport[]> =>
     (await api.request<{ reports: DiagReport[] }>('GET', `/v2/diagnostics/extractions?limit=${limit}`)).reports,
+  diagLog: (id: number) => api.request<{ id: number; log: string }>('GET', `/v2/diagnostics/extractions/${id}/log`),
 
   // ---------- AI 视频重建（5f） ----------
   aiCapabilities: () => api.request<AiCapabilities>('GET', '/v2/recreations/capabilities'),

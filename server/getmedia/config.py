@@ -96,6 +96,9 @@ class Settings:
     ledger_path: Path
     feedback_image_dir: Path
     creator_cookie_dir: Path
+    #: 手机端提取失败上报时附带的诊断全文，按「日期/时间-平台-作品-上报号-随机」落成独立文件。
+    #: 库里只存相对路径（extraction_failures.log_file），详情页/运维要看去这里拿。
+    diagnostics_dir: Path
     media_dir: Path
     cache_dir: Path
     tts_dir: Path
@@ -141,6 +144,8 @@ class Settings:
     feedback_image_total_cap: int = 2 * 1024**3
     feedback_image_days: int = 90
     feedback_text_days: int = 180
+    # 失败上报：每账号每天最多回传多少条（免费账号也能回传，所以必须有个上限）
+    diagnostics_report_limit: tuple = (40, 86400)
     # 博主批量：服务端只取列表，媒体仍在手机上提取
     http_timeout: float = 15.0
     max_redirects: int = 5
@@ -271,6 +276,7 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
         ledger_path=Path(env.get("GETMEDIA_LEDGER_PATH", str(data_dir.parent / "getmedia-ledger" / "deletion-ledger.log"))),
         feedback_image_dir=Path(env.get("GETMEDIA_FEEDBACK_IMAGE_DIR", str(data_dir / "feedback-images"))),
         creator_cookie_dir=Path(env.get("GETMEDIA_CREATOR_COOKIE_DIR", str(data_dir / "creator-cookies"))),
+        diagnostics_dir=Path(env.get("GETMEDIA_DIAGNOSTICS_DIR", str(data_dir / "diagnostics"))),
         media_dir=Path(env.get("GETMEDIA_MEDIA_DIR", str(data_dir / "media"))),
         cache_dir=Path(env.get("GETMEDIA_CACHE_DIR", str(data_dir / "cache"))),
         tts_dir=Path(env.get("GETMEDIA_TTS_DIR", str(data_dir / "tts"))),
@@ -331,6 +337,7 @@ def testing_settings(root: Path, legal_dir: Path | None = None) -> Settings:
         ledger_path=root / "ledger" / "deletion-ledger.log",
         feedback_image_dir=root / "feedback-images",
         creator_cookie_dir=root / "creator-cookies",
+        diagnostics_dir=root / "diagnostics",
         media_dir=root / "media",
         cache_dir=root / "cache",
         tts_dir=root / "tts",

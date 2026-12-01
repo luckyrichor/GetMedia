@@ -652,6 +652,20 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
 .ellipsis { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .nowrap { white-space: nowrap; }
 
+/* 失败上报里的「查看日志」：无框小按钮，跟上面那行灰色说明连成一句 */
+.linkish {
+  margin-left: 8px; padding: 0; border: 0; background: none; cursor: pointer;
+  font: inherit; font-size: 0.78rem; color: var(--accent); text-decoration: underline;
+}
+.linkish:hover { color: var(--text); }
+/* 诊断全文：等宽、限高、自己滚；长行折行，不把卡片撑宽 */
+.diag-log {
+  margin: 6px 0 0; padding: 8px 10px; max-height: 280px; overflow: auto;
+  border: 1px solid var(--line); border-radius: 10px; background: var(--side);
+  font-family: var(--mono); font-size: 0.76rem; line-height: 1.45;
+  white-space: pre-wrap; word-break: break-word;
+}
+
 .items { border-top: 1px dashed var(--line); margin-top: 10px; padding-top: 10px; }
 /* 翻页时旧表格原位保留、只加淡淡的「加载中」半透明，高度不跳，避免抖动 */
 .items.switching .item-head, .items.switching .item-row { opacity: 0.5; transition: opacity 0.12s ease; }
@@ -2148,6 +2162,9 @@ td.zero .bytes-u { color: inherit; }
 .modal-x:hover { background: var(--hover); color: var(--text); }
 
 .trim-body { display: grid; gap: 10px; }
+/* 弹窗里每行说明别带浏览器默认的段间距：两行字之间会变成 15 + 10(gap) + 15 = 40px，
+   看着像空了一行。这里归零，间距只由 grid 的 10px 决定。 */
+.trim-body > p { margin: 0; }
 /* 视频预览：黑底容器 + contain，竖屏作品不会把弹窗撑高到看不见下面的控件 */
 .trim-preview {
   border: 1px solid var(--line); border-radius: 14px; overflow: hidden; background: #000;

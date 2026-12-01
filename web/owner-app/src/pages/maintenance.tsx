@@ -18,6 +18,8 @@ export function MaintenancePage() {
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState('');
+  /** 展开的那份诊断全文（一次只开一条：50 条全展开反而找不着北） */
+  const [logView, setLogView] = useState<{ id: number; text: string } | null>(null);
 
   async function load() {
     setPhase('loading');
@@ -85,8 +87,20 @@ export function MaintenancePage() {
     }
   }
 
-  if (phase === 'loading') return <Loading what="库状态" />;
+  /** 展开/收起某条上报的诊断全文。取不到就在原位说明原因，不弹窗。 */
+  async function toggleLog(id: number) {
+    if (logView?.id === id) {
+      setLogView(null);
+      return;
+    }
+    try {
+      setLogView({ id, text: (await ownerApi.diagLog(id)).log });
+    } catch (e) {
+      setLogView({ id, text: `日志取不到：${messageFor(e)}` });
+    }
+  }
 
+  if (phase === 'loading') return <Loading what="库状态" />;
   // 旧服务端可能还没有 ai 字段：少一个字段不该让整页空白。
   const ai = st?.ai ?? { files: 0, bytes: 0 };
 
@@ -196,7 +210,14 @@ export function MaintenancePage() {
                 {r.track_id ? ` · 媒体库 #${r.track_id}` : ''}
                 {r.client_version ? ` · v${r.client_version}` : ''}
                 {' · 阶段：'}{r.stage}
+                {r.log_file && (
+                  <button type="button" class="linkish"
+                          onClick={() => void toggleLog(r.id)}>
+                    {logView?.id === r.id ? '收起日志' : '查看日志'}
+                  </button>
+                )}
               </div>
+              {logView?.id === r.id && <pre class="diag-log">{logView.text}</pre>}
             </li>
           ))}
         </ul>

@@ -126,6 +126,26 @@ object AccountService {
         runCatching { api.heartbeat(clientInfo()) }
     }
 
+    /**
+     * 提取失败自动上报：登录态下把这次的过程回传给服务端，方便在库维护页看真实问题。
+     *
+     * 三条底线：
+     * - **没登录就不发**（服务端要按账号归属，也避免匿名写库）；
+     * - **失败一律静默**——上报本身是帮忙，不能因为网络不好反过来打扰用户；
+     * - 内容只来自诊断档案（平台/作品号/错误码/过程行），不带 Cookie 与令牌。
+     */
+    suspend fun reportFailure(
+        platform: String, videoId: String, stage: String, errorCode: String, detail: String, log: String,
+    ) {
+        if (SessionStore.token() == null) return
+        runCatching {
+            api.reportExtractionFailure(
+                platform = platform, videoId = videoId, stage = stage, errorCode = errorCode,
+                detail = detail, log = log, appVersion = BuildConfig.VERSION_NAME,
+            )
+        }
+    }
+
     /** 退出：先尽力通知服务器吊销，不管成败都清掉本机会话。本地媒体库不受影响。 */
     suspend fun logout() {
         runCatching { api.logout() }

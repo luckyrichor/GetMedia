@@ -378,9 +378,10 @@ def create_app(settings: Settings, *, clock=time.time, alerts: AlertSink | None 
     from .platform_auth_api import register as register_platform_auth
     register_platform_auth(app, require_tier(*FULL_TIERS), engine, clock, vault=vault, qr=qr_login)
 
-    # 失败上报（P2f）：上报给完整版，查询只给管理员（库维护页看板）
+    # 失败上报（P2f）：上报给所有登录账号（免费版也会提取失败），查询只给管理员（库维护页看板）
     from .diagnostics_api import register as register_diagnostics
-    register_diagnostics(app, require_tier(*FULL_TIERS), engine, clock, admin_guard=require_tier("admin"))
+    register_diagnostics(app, require_tier(*FULL_TIERS), engine, clock,
+                         admin_guard=require_tier("admin"), report_guard=auth)
 
     # AI 重建（P2g）：只入队，执行在 getmedia-ai-worker
     from .recreations_api import register as register_recreations

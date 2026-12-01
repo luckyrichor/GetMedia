@@ -16,6 +16,7 @@ from sqlalchemy.engine import Engine
 from . import ratelimit
 from .config import Settings
 from .db import snapshot_file
+from .diagnostics import prune_logs as prune_diagnostic_logs
 
 log = logging.getLogger("getmedia.ops")
 _SNAP = re.compile(r"^(daily|pre-migrate)-.*\.db$")
@@ -99,6 +100,8 @@ class Ops:
             out["tables"] = self._cleanup_tables(c, now)
         out.update({f"feedback_{k}": v for k, v in self.fb.cleanup().items()})
         out["snapshots"] = self.prune_snapshots()
+        # 失败上报的日志全文是按天目录存的独立文件，跟库里那份记录同一个保留期
+        out["diagnostic_logs"] = prune_diagnostic_logs(self.s, cut)
         return out
 
     def _cleanup_tables(self, c, now: int) -> dict:

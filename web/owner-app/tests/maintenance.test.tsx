@@ -1,6 +1,6 @@
 /** 5e：库维护。 */
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
-import { ADMIN_ME, button, calls, cleanup, click, mount, ownerRoutes, server, text, until } from './harness';
+import { ADMIN_ME, button, callKeys, calls, cleanup, click, mount, ownerRoutes, server, text, until } from './harness';
 
 /** 库维护自 0.1.55 起只有管理员可见，所以这一页的用例都以管理员身份跑。 */
 const adminRoutes = (extra: Parameters<typeof ownerRoutes>[0] = {}) =>
@@ -117,6 +117,44 @@ describe('库维护', () => {
     }));
     mount('/maintenance');
     await until(() => text().includes('没有失败上报'));
+  });
+
+  test('失败上报：带日志的那条可以就地展开全文', async () => {
+    const withLog = {
+      json: {
+        reports: [
+          { id: 9, platform: 'bilibili', video_id: 'BV1xx411c7mD', track_id: 12, stage: 'download',
+            error_code: 'upstream_403', detail: '平台拒绝了这次请求', client_version: '0.1.0',
+            log_file: '2026-12-01/080102-bilibili-BV1xx411c7mD-r9-1a2b3c4d.log',
+            created_at: 1_800_000_000 },
+        ],
+      },
+    };
+    server(adminRoutes({
+      'GET /v2/maintenance/storage': STORAGE,
+      'GET /v2/diagnostics/extractions?limit=50': withLog,
+      'GET /v2/diagnostics/extractions/9/log': { json: { id: 9, log: '# GetMedia 提取失败上报 #9\n[+1s] 实际请求 1/3' } },
+    }));
+    mount('/maintenance');
+    await until(() => text().includes('平台拒绝了这次请求'));
+
+    await click(button('查看日志'));
+    await until(() => text().includes('实际请求 1/3'));
+    expect(document.querySelector('.diag-log')?.textContent).toContain('# GetMedia 提取失败上报 #9');
+    expect(callKeys()).toContain('GET /v2/diagnostics/extractions/9/log');
+
+    await click(button('收起日志'));
+    expect(document.querySelector('.diag-log')).toBeNull();
+  });
+
+  test('失败上报：没有日志文件的那条不出现按钮', async () => {
+    server(adminRoutes({
+      'GET /v2/maintenance/storage': STORAGE,
+      'GET /v2/diagnostics/extractions?limit=50': REPORTS,
+    }));
+    mount('/maintenance');
+    await until(() => text().includes('平台拒绝了这次请求'));
+    expect(text()).not.toContain('查看日志');
   });
 
   test('读取失败：给原因与重试', async () => {

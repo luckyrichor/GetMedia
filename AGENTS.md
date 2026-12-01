@@ -204,6 +204,14 @@ python3 tools/scan_forbidden.py heavy android/app/src/main android/app/src/free 
 
 ## 更新日志
 
+- 2026-12-01：**手机端提取失败自动上报 + 服务端按日期落盘**。手机端单条与批量失败都 POST
+  `/v2/diagnostics/extractions`（平台、作品号、阶段、归一后的错误码、一行摘要、这次的过程全文），
+  没登录不发、失败静默；服务端全文落 `<数据目录>/diagnostics/<日期>/<时间>-<平台>-<作品>-r<上报号>-<随机>.log`
+  （同一秒同一作品也不会重名），行里只存相对路径 `log_file`（schema **v27**），写入侧每账号每天 40 条。
+  上报从「完整版」放宽到**任何登录账号**（免费版也会提取失败），同步登记 `FREE_ROUTES` 与 nginx 白名单，
+  读侧仍是管理员。管理台库维护页每条带日志的上报可展开「查看日志」。剪辑弹窗加
+  `.trim-body > p { margin: 0 }` 去掉假空行（原来 15+10+15=40px）。vitest **356**、pytest **769**；APK 未打。
+
 - 2026-12-01：**库维护页瘦身**（只换管理台静态产物）。去掉标题下那句页面说明；存放方式表不再列
   「元数据」那一行（无文件、占 0 B）；「清理」下的说明按用户给的文案精简（去掉「只有完整版与管理员
   会用到」和 `getmedia-ai-gc.timer` 的解释）。产物 `index-B2BF4YII.js` / `style-CekijmqC.css`

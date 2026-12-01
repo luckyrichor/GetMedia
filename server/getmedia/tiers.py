@@ -48,6 +48,9 @@ FREE_ROUTES: frozenset[tuple[str, str]] = frozenset({
     ("GET", "/account/metadata-backups/{backup_id}"),
     ("DELETE", "/account/metadata-backups/{backup_id}"),
     ("DELETE", "/account/metadata-backups"),
+    # 失败上报：免费账号也会提取失败，收不到就看不见真实问题。
+    # 只写不读（读侧仍是管理员），另有每账号每天条数上限。
+    ("POST", "/v2/diagnostics/extractions"),
     # 抖音开放平台 OAuth 回调：浏览器跳转过来没有会话；未配置时返回 501
     ("GET", "/account/platform-auth/douyin/callback"),
 })

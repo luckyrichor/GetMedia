@@ -126,4 +126,48 @@ class AccountApiTest {
         AccountApi.ALLOW_TEST_HTTP = false
         assertThrows(IllegalArgumentException::class.java) { AccountApi("http://example.invalid/getmedia/api") }
     }
+
+    @Test fun failureReportCarriesDiagnosticsButNoTokenInBody() = runBlocking {
+        token = "tok-9"
+        server.enqueue(json("""{"id":1,"platform":"bilibili"}""", 201))
+        api.reportExtractionFailure(
+            platform = "bilibili", videoId = "BV1xx411c7mD", stage = "extract",
+            errorCode = "http_403", detail = "提取失败：HTTP 403",
+            log = "GetMedia 0.1.56 · 手机直提取\n[+1s] 实际请求 1/3", appVersion = "0.1.56",
+        )
+        val req = server.takeRequest()
+        assertEquals("/getmedia/api/v2/diagnostics/extractions", req.path)
+        assertEquals("POST", req.method)
+        assertEquals("tok-9", req.getHeader("X-GetMedia-Session"))
+        val raw = req.body.readUtf8()
+        val body = org.json.JSONObject(raw)
+        assertEquals("bilibili", body.getString("platform"))
+        assertEquals("BV1xx411c7mD", body.getString("video_id"))
+        assertEquals("http_403", body.getString("error_code"))
+        assertEquals("0.1.56", body.getString("client_version"))
+        assertTrue(body.getString("log").contains("实际请求 1/3"))
+        // 令牌只走请求头，正文里不能出现
+        assertFalse(raw.contains("tok-9"))
+    }
+
+    @Test fun failureReportTruncatesToServerLimits() = runBlocking {
+        token = "t"
+        server.enqueue(json("""{"id":1}""", 201))
+        api.reportExtractionFailure(
+            platform = "p".repeat(40), videoId = "v".repeat(80), stage = "s".repeat(40),
+            errorCode = "e".repeat(80), detail = "d".repeat(2500),
+            log = "开头这段会被丢掉\n" + "x".repeat(30000), appVersion = "a".repeat(40),
+        )
+        val body = org.json.JSONObject(server.takeRequest().body.readUtf8())
+        assertEquals(32, body.getString("platform").length)
+        assertEquals(64, body.getString("video_id").length)
+        assertEquals(32, body.getString("stage").length)
+        assertEquals(64, body.getString("error_code").length)
+        assertEquals(2000, body.getString("detail").length)
+        assertEquals(32, body.getString("client_version").length)
+        // 越界留最后那段：出问题的是过程末尾
+        val log = body.getString("log")
+        assertEquals(20000, log.length)
+        assertFalse(log.startsWith("开头这段会被丢掉"))
+    }
 }
