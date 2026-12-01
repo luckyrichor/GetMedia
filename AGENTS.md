@@ -212,7 +212,7 @@ python3 tools/scan_forbidden.py heavy android/app/src/main android/app/src/free 
   `POST /v2/trim` 收 `formats`，schema 26 加 `trim_jobs.results_json`：另存时每份一条条目（多份时第 2 份起
   叫「名称（mp3）」），覆盖时**同类型那份写回原条目、其余另存**（曲库条目勾了却没有同类型格式 → 409
   `no_matching_format`，前端禁用提交并说明）。容器没变的那份复用同一文件，不白跑 ffmpeg。
-  产物 `index-DiSOPCb_.js` / `style-D_cVqyu3.css`（gzip 89.2 KB，上限 90，余量 0.8 KB，再涨就按路由拆包）；
+  格式胶囊上写扩展名的样子（`.mp4` / `.wav`，小写带点，不用大写字母）。产物 `index-CSIV_vuL.js` / `style-D_cVqyu3.css`（gzip 89.2 KB，上限 90，余量 0.8 KB，再涨就按路由拆包）；
   `test_trim.py` 30 例、pytest 762 passed / 56 skipped，vitest **352**。
   部署前用新 release 的 venv 把线上库拷到 `/tmp` 干跑迁移（25 → 26，老数据不受影响），再用 ffmpeg
   生成 6 秒视频冒烟多格式链路。

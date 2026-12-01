@@ -694,7 +694,7 @@ function TrimBody({ targets, first, onClose, onDone }: {
       <button type="button" key={fmt} class={on ? 'trim-fmt on' : 'trim-fmt'}
               aria-pressed={on} aria-label={`输出格式 ${fmt}`}
               onClick={() => toggleFormat(fmt)}>
-        {fmt.toUpperCase()}
+        {`.${fmt}`}
       </button>
     );
   };

@@ -493,6 +493,11 @@ describe('剪辑弹窗', () => {
       .getAttribute('aria-pressed') === 'true');
     expect((document.querySelector('button[aria-label="输出格式 mp3"]') as HTMLElement)
       .getAttribute('aria-pressed')).toBe('false');
+    // 胶囊上是扩展名的写法（小写 + 点），不是大写字母
+    expect((document.querySelector('button[aria-label="输出格式 mp4"]') as HTMLElement).textContent)
+      .toBe('.mp4');
+    expect((document.querySelector('button[aria-label="输出格式 mp3"]') as HTMLElement).textContent)
+      .toBe('.mp3');
 
     await click(document.querySelector('button[aria-label="输出格式 mp3"]') as HTMLElement);
     await click(dialogButton('开始剪辑'));
