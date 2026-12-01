@@ -78,7 +78,7 @@ python3 tools/scan_forbidden.py heavy android/app/src/main android/app/src/free 
 | 服务端 | release `20261201-main-2`（确切 SHA 见发布记录 `DEPLOY-SOURCE`），SQLite schema 线上 **25** / 代码 **25**（v24 = 备份去重的 `metadata_backups.content_hash` + 索引；v25 = 网页端剪辑的 `trim_jobs`），运行中 |
 | 线上协议 | 隐私说明 **v5**、用户协议 **v2**；`LibrarySyncGate.MIN_PRIVACY_FOR_SYNC = 5` |
 | 账号等级 | `free` / `full`（可有时效，默认 6 个月）/ `admin`（唯一 `luckyrichor`，永久） |
-| 测试基线 | Android **full 788 / free 485**（全 0 failed）、网页 vitest **341**、pytest **746 passed / 56 skipped** |
+| 测试基线 | Android **full 788 / free 485**（全 0 failed）、网页 vitest **342**、pytest **746 passed / 56 skipped** |
 
 ### 语音合成（TTS）主干部署（2026-11-30）
 
@@ -210,7 +210,7 @@ python3 tools/scan_forbidden.py heavy android/app/src/main android/app/src/free 
   直接去起拖拽了；改成按下先定位，播放中会从新位置接着放。视频预览一直黑是因为 `preload="metadata"`
   不解帧，改 `auto`。名称输入框的焦点环被 `.trim-titles` 的 `overflow-y: auto` 裁掉（环画在盒子外面），
   留 5px 内边距再负回去。新增「快捷剪辑」：填秒数后剪掉开头 / 结尾 / 两头，作用在保留段首尾、连点累加。
-  产物 `index-DYkf8Z6w.js` / `style-Dm-Ul3CS.css`（gzip 87.7 KB，上限 90）；vitest **341**。
+  产物 `index-C0UcZ8vX.js` / `style-Dm-Ul3CS.css`（gzip 87.7 KB，上限 90）；vitest **342**。
 
 - 2026-12-01：**剪辑弹窗照手机端重排 + 单个提取的操作列不再被裁**（只换管理台静态产物，release 与服务端未动）。
   弹窗改成手机端 `AudioEditScreen` 那种一块一块的版式：视频画面（同一条 `<video>` 兼作试听）→ 时间轴卡片
