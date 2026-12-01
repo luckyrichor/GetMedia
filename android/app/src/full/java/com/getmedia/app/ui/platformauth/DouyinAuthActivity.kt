@@ -95,8 +95,6 @@ class DouyinAuthActivity : Activity() {
         window.statusBarColor = Color.WHITE
         runCatching { WindowCompat.getInsetsController(window, window.decorView).isAppearanceLightStatusBars = true }
 
-        clearDouyinCookies()
-
         web = WebView(this).apply {
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
@@ -132,6 +130,9 @@ class DouyinAuthActivity : Activity() {
             setBackgroundColor(Color.WHITE)
             addView(web, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         })
+        // 先有 WebView 再动 Cookie：CookieManager 的存储是 WebView 提供者初始化的，
+        // 提前调 getCookie 可能读到空、清了个寂寞，旧 sessionid 就留在那儿了。
+        clearDouyinCookies()
         web.loadUrl(HOME)
         startWatching()
     }
