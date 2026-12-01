@@ -378,6 +378,56 @@ def test_overwrite_writes_same_type_back_and_copies_the_rest(env, video):
 
 
 @needs_ffmpeg
+def test_overwrite_video_with_other_containers_writes_back_the_first(env, video):
+    """视频条目覆盖，勾 mkv + mp3 + wav（都没勾原容器 mp4）：mkv 写回原条目，
+    两条音频另存成新条目。原条目 id 不变、背后文件换成 .mkv，旧的 mp4 被删。"""
+    tid = upload_track(env, video, media_type="video")
+    before = sorted(p.name for p in (Path(env.settings.media_dir)).glob(f"{tid}-*"))
+    assert len(before) == 1 and before[0].endswith(".mp4")
+
+    r = submit(env, {"source": {"kind": "track", "track_id": tid},
+                     "segments": [[0, 2000]], "mode": "overwrite", "title": "改过的",
+                     "formats": ["mkv", "mp3", "wav"]})
+    job = wait(env, r.json()["id"])
+    assert job["status"] == "done", job
+    assert job["result_track_id"] == tid
+
+    # 原条目：id / 类型 / 名称不变，文件换成 mkv，旧的 mp4 没了
+    origin = env.client.get(f"/v2/tracks/{tid}", headers=hdr(env.token)).json()
+    assert origin["media_type"] == "video" and origin["title"] == "改过的"
+    after = sorted(p.name for p in (Path(env.settings.media_dir)).glob(f"{tid}-*"))
+    assert len(after) == 1 and after[0].endswith(".mkv"), after
+
+    # 两条音频另存成独立条目，名字带后缀
+    assert [x["format"] for x in job["results"]] == ["mkv", "mp3", "wav"]
+    assert job["results"][0]["track_id"] == tid
+    for item, suffix, mtype in ((job["results"][1], "mp3", "audio"),
+                                (job["results"][2], "wav", "audio")):
+        assert item["track_id"] not in (None, tid)
+        copy = env.client.get(f"/v2/tracks/{item['track_id']}", headers=hdr(env.token)).json()
+        assert copy["media_type"] == mtype and copy["title"] == f"改过的（{suffix}）"
+
+
+@needs_ffmpeg
+def test_overwrite_with_two_video_containers_only_the_first_is_written_back(env, video):
+    """视频条目覆盖，勾两个视频容器（mkv + webm）：**只有排最前那份**写回原条目，
+    另一个视频格式也另存成新条目——一条曲库条目背后只有一个文件。"""
+    tid = upload_track(env, video, media_type="video")
+    r = submit(env, {"source": {"kind": "track", "track_id": tid},
+                     "segments": [[0, 1000]], "mode": "overwrite", "title": "改过的",
+                     "formats": ["mkv", "webm"]})
+    job = wait(env, r.json()["id"])
+    assert job["status"] == "done", job
+    assert [x["format"] for x in job["results"]] == ["mkv", "webm"]
+    assert job["results"][0]["track_id"] == tid
+
+    extra = job["results"][1]
+    assert extra["track_id"] not in (None, tid) and extra["media_type"] == "video"
+    copy = env.client.get(f"/v2/tracks/{extra['track_id']}", headers=hdr(env.token)).json()
+    assert copy["media_type"] == "video" and copy["title"] == "改过的（webm）"
+
+
+@needs_ffmpeg
 def test_overwrite_without_matching_format_is_rejected(env, video):
     """视频条目只勾 mp3：没有能写回原条目的产物，提交时就 409。"""
     tid = upload_track(env, video, media_type="video")
