@@ -75,7 +75,7 @@ python3 tools/scan_forbidden.py heavy android/app/src/main android/app/src/free 
 | 项 | 现状 |
 |---|---|
 | Android | `free` / `full` 两个包，**0.1.65 / versionCode 66**（构建已出；0.1.60 已装两台手机，0.1.61–0.1.65 待装） |
-| 服务端 | release `20261201-main-4`（确切 SHA 见发布记录 `DEPLOY-SOURCE`），SQLite schema 线上 **26** / 代码 **26**（v24 = 备份去重的 `metadata_backups.content_hash` + 索引；v25 = 网页端剪辑的 `trim_jobs`；v26 = 剪辑产多份的 `trim_jobs.results_json`），运行中 |
+| 服务端 | release `20261201-main-5`（确切 SHA 见发布记录 `DEPLOY-SOURCE`），SQLite schema 线上 **26** / 代码 **26**（v24 = 备份去重的 `metadata_backups.content_hash` + 索引；v25 = 网页端剪辑的 `trim_jobs`；v26 = 剪辑产多份的 `trim_jobs.results_json`），运行中 |
 | 线上协议 | 隐私说明 **v5**、用户协议 **v2**；`LibrarySyncGate.MIN_PRIVACY_FOR_SYNC = 5` |
 | 账号等级 | `free` / `full`（可有时效，默认 6 个月）/ `admin`（唯一 `luckyrichor`，永久） |
 | 测试基线 | Android **full 788 / free 485**（全 0 failed）、网页 vitest **342**、pytest **746 passed / 56 skipped** |
@@ -203,6 +203,13 @@ python3 tools/scan_forbidden.py heavy android/app/src/main android/app/src/free 
   流水账写 `docs/STATUS.local.md`（本机，不入库）。CLAUDE.md 只有一行 `@AGENTS.md`，不重复维护正文。
 
 ## 更新日志
+
+- 2026-12-01：**覆盖优先写回源容器 + 播不了的格式加悬停提示**（API + 管理台一起发布，schema 仍 26）。
+  覆盖时先找「扩展名 == 源文件容器」的那份写回原条目，没勾源容器才退回第一个同类型——以前源是 mkv、
+  勾了 mp4 + mkv 会把条目换成 mp4，现在保持 mkv、mp4 另存成新条目。管理台的格式胶囊在「只勾了浏览器
+  播不了的容器（目前只有 `.mkv`）且一个能播的格式都没勾」时，鼠标移上去出现提示，移开消失（纯 CSS 气泡）；
+  勾了任意能播的格式就不再提示。产物 `index-B1cbtp1f.js` / `style-YJxjkHxj.css`（gzip 89.4 KB，上限 90）；
+  `test_trim.py` 33 条、pytest 764 passed / 56 skipped，vitest **353**。
 
 - 2026-12-01：**剪辑可以一次出多种格式，快捷剪辑改成两个秒数参数**（API + 管理台一起发布，schema 26）。
   用户否掉了第一版快捷剪辑的三个按钮和连点累加，改成两个数值参数：开头剪 x 秒、结尾剪 y 秒，可以为 0
