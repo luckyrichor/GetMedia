@@ -138,7 +138,8 @@ function TrimBody({ targets, first, onClose, onDone }: {
   const [phase, setPhase] = useState<'edit' | 'running' | 'done'>('edit');
   const [rows, setRows] = useState<Row[]>([]);
   const [playMode, setPlayMode] = useState<'none' | 'all' | 'kept'>('none');
-  const [quickSecs, setQuickSecs] = useState('3');
+  const [quickStart, setQuickStart] = useState('3');
+  const [quickEnd, setQuickEnd] = useState('3');
   const [err, setErr] = useState('');
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -501,36 +502,44 @@ function TrimBody({ targets, first, onClose, onDone }: {
 
   /** 快捷剪辑：按秒掐头去尾，最常见的「去掉片头片尾」不用去拖两端手柄。
    *
+   *  开头和结尾是**两个独立参数**（片头 2 秒、片尾 3 秒很常见，共用一个数做不到）。
    *  作用在**保留段的首尾**（第一段起点 / 最后一段终点），不是把整条重置成一段——
    *  这样已经排好的多段拼接不会被冲掉；连点两次就是各剪两倍。
    */
-  function quickTrim(where: 'start' | 'end' | 'both') {
-    const secs = Number(quickSecs.trim());
+  function parseCut(text: string, label: string): number | null {
+    const secs = Number(text.trim());
     if (!Number.isFinite(secs) || secs <= 0) {
-      setErr('快捷剪辑要先填一个大于 0 的秒数');
-      return;
+      setErr(`快捷剪辑的「${label}」要先填一个大于 0 的秒数`);
+      return null;
     }
-    const cut = Math.round(secs * 1000);
+    return Math.round(secs * 1000);
+  }
+
+  function quickTrim(where: 'start' | 'end' | 'both') {
+    const wantStart = where !== 'end';
+    const wantEnd = where !== 'start';
+    const cutStart = wantStart ? parseCut(quickStart, '剪掉开头') : 0;
+    if (cutStart === null) return;
+    const cutEnd = wantEnd ? parseCut(quickEnd, '剪掉结尾') : 0;
+    if (cutEnd === null) return;
+
     const out = segments.map((s) => ({ ...s }));
     const head = out[0];
     const tail = out[out.length - 1];
     if (!head || !tail) return;
-    const wantStart = where !== 'end';
-    const wantEnd = where !== 'start';
-    // 单段时 head 和 tail 是同一个对象：先判断、再一起改，两个上限不会互相踩
-    const headLeft = head.end - head.start - cut;
-    if (wantStart && headLeft < MIN_MS) {
-      setErr(`开头只剩 ${((head.end - head.start) / 1000).toFixed(1)} 秒，剪不掉 ${secs} 秒`);
+    const single = head === tail;
+    // 单段时头尾是同一个对象：两次剪都要算进去，否则会剪穿
+    if (wantStart && head.end - head.start - cutStart < MIN_MS) {
+      setErr(`开头只剩 ${((head.end - head.start) / 1000).toFixed(1)} 秒，剪不掉 ${cutStart / 1000} 秒`);
       return;
     }
-    const tailLeft = tail.end - tail.start - cut - (wantStart && head === tail ? cut : 0);
-    if (wantEnd && tailLeft < MIN_MS) {
-      setErr(`结尾只剩 ${((tail.end - tail.start) / 1000).toFixed(1)} 秒，剪不掉 ${secs} 秒`);
+    if (wantEnd && tail.end - tail.start - cutEnd - (single ? cutStart : 0) < MIN_MS) {
+      setErr(`结尾只剩 ${((tail.end - tail.start) / 1000).toFixed(1)} 秒，剪不掉 ${cutEnd / 1000} 秒`);
       return;
     }
     setErr('');
-    if (wantStart) head.start += cut;
-    if (wantEnd) tail.end -= cut;
+    if (wantStart) head.start += cutStart;
+    if (wantEnd) tail.end -= cutEnd;
     setSegments(out);
     // 播放头跟到刚剪出来的那一端，能立刻看到从哪开始 / 到哪结束
     const at = wantStart ? head.start : tail.end;
@@ -809,14 +818,22 @@ function TrimBody({ targets, first, onClose, onDone }: {
             </span>
           </div>
 
-          {/* 快捷剪辑：掐头去尾是最常见的需求，不必去拖两端手柄 */}
+          {/* 快捷剪辑：掐头去尾是最常见的需求，不必去拖两端手柄；开头和结尾各一个参数 */}
           <div class="trim-card trim-quick">
             <span class="small muted">快捷剪辑 · 按秒掐头去尾（作用在保留段的首尾，连点就累加）</span>
             <div class="trim-quick-row">
               <label class="trim-quick-field">
-                <input type="number" min="0.1" step="0.5" value={quickSecs}
-                       aria-label="快捷剪辑秒数" disabled={total <= 0}
-                       onInput={(e) => setQuickSecs((e.target as HTMLInputElement).value)} />
+                <span class="small muted">开头</span>
+                <input type="number" min="0.1" step="0.5" value={quickStart}
+                       aria-label="剪掉开头秒数" disabled={total <= 0}
+                       onInput={(e) => setQuickStart((e.target as HTMLInputElement).value)} />
+                <span class="small muted">秒</span>
+              </label>
+              <label class="trim-quick-field">
+                <span class="small muted">结尾</span>
+                <input type="number" min="0.1" step="0.5" value={quickEnd}
+                       aria-label="剪掉结尾秒数" disabled={total <= 0}
+                       onInput={(e) => setQuickEnd((e.target as HTMLInputElement).value)} />
                 <span class="small muted">秒</span>
               </label>
               <button type="button" class="trim-pill" disabled={total <= 0}

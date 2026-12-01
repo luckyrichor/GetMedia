@@ -400,7 +400,7 @@ describe('剪辑弹窗', () => {
     expect(dialogText()).toContain('00:51.000');
   });
 
-  test('快捷剪辑：剪掉开头 / 结尾 / 两头，按输入的秒数算', async () => {
+  test('快捷剪辑：开头和结尾是两个参数，各填各的', async () => {
     server(ownerRoutes({
       [LIST]: { json: { items: [track(1)], count: 1 } },
       'GET /v2/trim/waveform': { json: { available: true, buckets: [], duration_sec: 204, cached: false } },
@@ -412,22 +412,26 @@ describe('剪辑弹窗', () => {
     await rowAction('曲目 1', '剪辑');
     await until(() => dialogText().includes('片段 1'));
 
-    const secs = document.querySelector('input[aria-label="快捷剪辑秒数"]') as HTMLInputElement;
-    expect(secs.value).toBe('3');
-    await typeInto(secs, '10');
+    const head = document.querySelector('input[aria-label="剪掉开头秒数"]') as HTMLInputElement;
+    const tail = document.querySelector('input[aria-label="剪掉结尾秒数"]') as HTMLInputElement;
+    expect(head.value).toBe('3');
+    expect(tail.value).toBe('3');
 
-    await click(dialogButton('剪掉开头'));
-    await until(() => (timeInput('第几段起点') as HTMLInputElement).value === '00:10.000');
-    expect(timeInput('第几段终点').value).toBe('03:24.000');
-
+    // 片头 2 秒、片尾 3 秒：两个数互不影响
+    await typeInto(head, '2');
+    await typeInto(tail, '3');
     await click(dialogButton('两头都剪'));
-    await until(() => (timeInput('第几段终点') as HTMLInputElement).value === '03:14.000');
-    expect(timeInput('第几段起点').value).toBe('00:20.000');
+    await until(() => (timeInput('第几段起点') as HTMLInputElement).value === '00:02.000');
+    expect(timeInput('第几段终点').value).toBe('03:21.000');
+
+    // 再单剪一次开头：只动开头，结尾还是 03:21
+    await click(dialogButton('剪掉开头'));
+    await until(() => (timeInput('第几段起点') as HTMLInputElement).value === '00:04.000');
+    expect(timeInput('第几段终点').value).toBe('03:21.000');
 
     await click(dialogButton('开始剪辑'));
     await until(() => posted().length === 1);
-    // 20 秒起、剩 174 秒
-    expect(posted()[0].segments).toEqual([[20_000, 194_000]]);
+    expect(posted()[0].segments).toEqual([[4_000, 201_000]]);
   });
 
   test('快捷剪辑：剪掉结尾就是只留前半段', async () => {
@@ -442,7 +446,7 @@ describe('剪辑弹窗', () => {
     await rowAction('曲目 1', '剪辑');
     await until(() => dialogText().includes('片段 1'));
 
-    await typeInto(document.querySelector('input[aria-label="快捷剪辑秒数"]') as Element, '4');
+    await typeInto(document.querySelector('input[aria-label="剪掉结尾秒数"]') as Element, '4');
     await click(dialogButton('剪掉结尾'));
     await until(() => (timeInput('第几段终点') as HTMLInputElement).value === '03:20.000');
     expect(timeInput('第几段起点').value).toBe('00:00.000');
@@ -458,13 +462,13 @@ describe('剪辑弹窗', () => {
     await rowAction('曲目 1', '剪辑');
     await until(() => dialogText().includes('片段 1'));
 
-    await typeInto(document.querySelector('input[aria-label="快捷剪辑秒数"]') as Element, '0');
+    await typeInto(document.querySelector('input[aria-label="剪掉开头秒数"]') as Element, '0');
     await click(dialogButton('剪掉开头'));
     await until(() => dialogText().includes('大于 0 的秒数'));
     expect(timeInput('第几段起点').value).toBe('00:00.000');
 
     // 比整条还长：也剪不动
-    await typeInto(document.querySelector('input[aria-label="快捷剪辑秒数"]') as Element, '999');
+    await typeInto(document.querySelector('input[aria-label="剪掉开头秒数"]') as Element, '999');
     await click(dialogButton('剪掉开头'));
     await until(() => dialogText().includes('剪不掉 999 秒'));
   });

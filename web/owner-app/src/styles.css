@@ -2241,11 +2241,11 @@ td.zero .bytes-u { color: inherit; }
 
 .trim-addrow { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 
-/* 快捷剪辑：一个秒数输入 + 三个胶囊，窄屏自动折行 */
+/* 快捷剪辑：开头 / 结尾各一个秒数，后面三个胶囊，窄屏自动折行 */
 .trim-quick { display: grid; gap: 8px; }
 .trim-quick-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .trim-quick-field { display: inline-flex; align-items: center; gap: 6px; }
-.trim-quick-field input { width: 84px; font-family: var(--mono); }
+.trim-quick-field input { width: 72px; font-family: var(--mono); }
 
 .trim-save { display: grid; gap: 6px; }
 .trim-note { margin: 0; }
