@@ -341,6 +341,44 @@ describe('剪辑弹窗', () => {
     expect(posted().every((b) => JSON.stringify(b.segments) === JSON.stringify([[0, 40_000]]))).toBe(true);
   });
 
+  test('覆盖时才有「原文件名覆盖」：点一下名称回到原文件名', async () => {
+    let nextId = 20;
+    server(ownerRoutes({
+      [LIST]: { json: { items: [track(1), track(2)], count: 2 } },
+      'GET /v2/trim/waveform': { json: { available: true, buckets: [], duration_sec: 204, cached: false, format: 'm4a' } },
+      'POST /v2/trim': () => ({ json: job({ id: nextId++ }) }),
+      'GET /v2/trim/20': { json: job({ id: 20, status: 'done' }) },
+      'GET /v2/trim/21': { json: job({ id: 21, status: 'done' }) },
+    }));
+    mount('/library');
+    await until(() => text().includes('曲目 1'));
+    await act(async () => {
+      const all = document.querySelector('input[aria-label="全选当前列表"]') as HTMLInputElement;
+      all.checked = true;
+      all.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    await until(() => text().includes('已选 2 项'));
+    await click(batchButton('剪辑 2 个音频'));
+    await until(() => dialogText().includes('批量剪辑'));
+
+    // 默认是「原名（剪辑）」，另存模式下没有这个按钮
+    expect(timeInput('曲目 1 的名称').value).toBe('曲目 1（剪辑）');
+    expect(document.querySelector('.trim-orig-name')).toBeNull();
+
+    // 选了覆盖才出现
+    await toggle('覆盖原文件');
+    await until(() => document.querySelector('.trim-orig-name') !== null);
+    await click(document.querySelector('.trim-orig-name') as Element);
+    await until(() => timeInput('曲目 1 的名称').value === '曲目 1');
+    expect(timeInput('曲目 2 的名称').value).toBe('曲目 2');
+
+    await click(dialogButton('开始剪辑（2 个）'));
+    await until(() => posted().length === 2, 5000);
+    // 列表是「时间最新在前」，曲目 2 先提交；名称都是原名，没有「（剪辑）」
+    expect(posted().map((b) => b.title)).toEqual(['曲目 2', '曲目 1']);
+    expect(posted().every((b) => b.mode === 'overwrite')).toBe(true);
+  });
+
   test('名称为空就不让开始', async () => {
     server(ownerRoutes({
       [LIST]: { json: { items: [track(1)], count: 1 } },

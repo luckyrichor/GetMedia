@@ -586,6 +586,11 @@ function TrimBody({ targets, first, onClose, onDone }: {
   }
 
   // ---- 提交 ------------------------------------------------------------
+  /** 覆盖时用回原文件名：默认是「原名（剪辑）」，这个按钮把它改回原名。 */
+  function useOriginalTitles() {
+    setTitles(targets.map((t) => (t.title || '').trim().slice(0, 200) || '未命名'));
+  }
+
   async function start() {
     setErr('');
     const clean = segments
@@ -955,7 +960,17 @@ function TrimBody({ targets, first, onClose, onDone }: {
             )}
 
             <div class="trim-titles">
-              <span class="small muted">{single ? `${noun}名称` : '逐个改名（可以不一样）'}</span>
+              <div class="trim-titles-head">
+                <span class="small muted">{single ? `${noun}名称` : '逐个改名（可以不一样）'}</span>
+                {/* 覆盖才会改到原条目：给一个"用回原文件名"的出口（默认是「原名（剪辑）」） */}
+                {mode === 'overwrite' && (
+                  <button type="button" class="trim-pill trim-orig-name"
+                          title="把名称改回原文件名，不带「（剪辑）」"
+                          onClick={useOriginalTitles}>
+                    原文件名覆盖
+                  </button>
+                )}
+              </div>
               {targets.map((t, i) => (
                 <label class="trim-title-row" key={t.key}>
                   {!single && <span class="trim-title-old" title={t.title}>{t.title || '未命名'}</span>}
