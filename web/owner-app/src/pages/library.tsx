@@ -447,6 +447,7 @@ export function LibraryPage() {
       mediaType: t.media_type,
       durationSec: t.duration_sec,
       hasFile: t.has_file,
+      pinned: t.pinned,
     })));
   }
 

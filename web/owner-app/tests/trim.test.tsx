@@ -166,6 +166,8 @@ describe('剪辑弹窗', () => {
     await until(() => dialog() !== null);
     expect(dialogText()).toContain('剪辑音频');
     expect(dialogText()).toContain('曲目 1');
+    // 单个文件没有「逐个改名」那套序号与总数
+    expect(document.querySelector('.trim-title-no')).toBeNull();
 
     // 拿到时长后默认「整段保留」，两个时间框就是全长
     await until(() => dialogText().includes('片段 1'));
@@ -344,6 +346,34 @@ describe('剪辑弹窗', () => {
     expect(posted().map((b) => b.title)).toEqual(['第二条', '曲目 1（剪辑）']);
     expect(posted().map((b) => b.source.track_id)).toEqual([2, 1]);
     expect(posted().every((b) => JSON.stringify(b.segments) === JSON.stringify([[0, 40_000]]))).toBe(true);
+  });
+
+  test('逐个改名：标序号，置顶不占号，表头写总文件数', async () => {
+    server(ownerRoutes({
+      [LIST]: { json: { items: [track(1), track(2, { pinned: true }), track(3)], count: 3 } },
+      'GET /v2/trim/waveform': { json: { available: true, buckets: [], duration_sec: 204, cached: false, format: 'm4a' } },
+    }));
+    mount('/library');
+    await until(() => text().includes('曲目 1'));
+
+    await act(async () => {
+      const all = document.querySelector('input[aria-label="全选当前列表"]') as HTMLInputElement;
+      all.checked = true;
+      all.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    await until(() => text().includes('已选 3 项'));
+    await click(batchButton('剪辑 3 个音频'));
+    await until(() => dialogText().includes('批量剪辑'));
+
+    // 表头右边写着总数（列表本身有滚动条，不写的话翻到底才知道有几个）
+    expect(dialogText()).toContain('共 3 个文件');
+
+    // 列表是「时间最新在前」：曲目 3、曲目 2（置顶）、曲目 1。
+    // 置顶那行占着序号位但**不占号**，所以后面是 2 而不是 3——跟创作者页的 seq 一个口径。
+    const nos = Array.from(document.querySelectorAll('.trim-title-no'));
+    expect(nos.map((e) => (e.textContent || '').trim())).toEqual(['1', '置顶', '2']);
+    expect((nos[1] as HTMLElement).className).toContain('pin');
+    expect((nos[0] as HTMLElement).className).not.toContain('pin');
   });
 
   test('覆盖时才有「原文件名覆盖」：点完再切回另存，名字补回「（剪辑）」', async () => {

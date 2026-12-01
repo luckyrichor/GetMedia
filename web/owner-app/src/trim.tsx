@@ -35,6 +35,9 @@ export interface TrimTarget {
   durationSec: number | null;
   /** 服务器上有没有文件。没有 = 只能另存，而且时间轴画不出波形。 */
   hasFile: boolean;
+  /** 置顶条目。逐个改名时置顶不占序号，那个位置改成「置顶」两个字
+   *  （跟创作者页作品序号的算法一致：序号只数普通条目，所以不会跳号）。 */
+  pinned?: boolean;
 }
 
 interface Seg { start: number; end: number }
@@ -739,6 +742,13 @@ function TrimBody({ targets, first, onClose, onDone }: {
   const heading = single ? `剪辑${noun}` : '批量剪辑';
   const subtitle = single ? (first.title || '未命名') : `${targets.length} 个文件`;
 
+  /** 逐个改名的序号：只数普通条目，置顶那几行是 `null`（渲染成「置顶」）。
+   *  跟创作者页的 `seq` 一个口径——置顶不占号，所以普通条目的序号是连续的、不跳号。 */
+  const ordinals: (number | null)[] = (() => {
+    let n = 0;
+    return targets.map((t) => (t.pinned ? null : ++n));
+  })();
+
   /** 缩放：以播放头为中心换视窗，不然放大后画面跳到开头。 */
   function applyZoom(next: number) {
     setZoom(next);
@@ -981,17 +991,26 @@ function TrimBody({ targets, first, onClose, onDone }: {
             <div class="trim-titles">
               <div class="trim-titles-head">
                 <span class="small muted">{single ? `${noun}名称` : '逐个改名'}</span>
-                {/* 覆盖才会改到原条目：给一个"用回原文件名"的出口（默认是「原名（剪辑）」） */}
-                {mode === 'overwrite' && (
-                  <button type="button" class="trim-pill trim-orig-name"
-                          title="把名称改回原文件名，不带「（剪辑）」"
-                          onClick={() => applyNamePreset('orig')}>
-                    原文件名覆盖
-                  </button>
-                )}
+                <span class="trim-titles-right">
+                  {/* 批量时先说清一共几个：列表有滚动条，光看「开始剪辑（20 个）」得往下翻才知道 */}
+                  {!single && <span class="small muted">共 {targets.length} 个文件</span>}
+                  {/* 覆盖才会改到原条目：给一个"用回原文件名"的出口（默认是「原名（剪辑）」） */}
+                  {mode === 'overwrite' && (
+                    <button type="button" class="trim-pill trim-orig-name"
+                            title="把名称改回原文件名，不带「（剪辑）」"
+                            onClick={() => applyNamePreset('orig')}>
+                      原文件名覆盖
+                    </button>
+                  )}
+                </span>
               </div>
               {targets.map((t, i) => (
                 <label class="trim-title-row" key={t.key}>
+                  {!single && (
+                    <span class={t.pinned ? 'trim-title-no pin' : 'trim-title-no'}>
+                      {t.pinned ? '置顶' : ordinals[i]}
+                    </span>
+                  )}
                   {!single && <span class="trim-title-old" title={t.title}>{t.title || '未命名'}</span>}
                   <input type="text" value={titles[i]} maxLength={200} aria-label={`${t.title || '文件'} 的名称`}
                          onInput={(e) => {

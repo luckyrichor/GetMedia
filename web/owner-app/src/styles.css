@@ -2313,6 +2313,14 @@ td.zero .bytes-u { color: inherit; }
 /* 名称区跟上面的单选/勾选拉开一点：贴太近会被当成「精确到帧」的附属说明 */
 .trim-save .trim-titles { margin-top: 4px; }
 .trim-titles-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+/* 表头右边那一撮：文件总数 + （覆盖时）原文件名覆盖按钮 */
+.trim-titles-right { display: flex; align-items: center; gap: 8px; flex: 0 0 auto; }
+/* 逐个改名的序号位：置顶占这个位置但不占号（跟创作者页作品序号一个口径） */
+.trim-title-no {
+  flex: 0 0 auto; min-width: 2.4em; text-align: right;
+  font-size: 0.78rem; color: var(--muted); font-variant-numeric: tabular-nums;
+}
+.trim-title-no.pin { color: var(--accent); }
 /* 覆盖时才有：把名称改回原文件名（默认带「（剪辑）」） */
 .trim-orig-name { flex: 0 0 auto; font-size: 0.78rem; padding: 2px 10px; }
 .trim-title-row { display: flex; align-items: center; gap: 8px; }

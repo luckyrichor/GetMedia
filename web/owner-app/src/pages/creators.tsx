@@ -1244,6 +1244,7 @@ function JobItems({ jobId, name, itemCount, jobStatus, onTitleMenu }: {
           mediaType: (job.media_type ?? 'video') as MediaType,
           durationSec: i.duration_sec,
           hasFile: i.stored,
+          pinned: i.is_pinned,
         };
       }));
     } catch (e) {
