@@ -209,8 +209,8 @@ python3 tools/scan_forbidden.py heavy android/app/src/main android/app/src/free 
   点时间轴原来只挪红线、画面不动——`onDown` 只在「点在空档里」那条分支 seek 过播放器，点在保留段里
   直接去起拖拽了；改成按下先定位，播放中会从新位置接着放。视频预览一直黑是因为 `preload="metadata"`
   不解帧，改 `auto`。名称输入框的焦点环被 `.trim-titles` 的 `overflow-y: auto` 裁掉（环画在盒子外面），
-  留 5px 内边距再负回去。新增「快捷剪辑」：填秒数后剪掉开头 / 结尾 / 两头，作用在保留段首尾、连点累加。
-  产物 `index-C0UcZ8vX.js` / `style-Dm-Ul3CS.css`（gzip 87.7 KB，上限 90）；vitest **342**。
+  留 5px 内边距再负回去。新增「快捷剪辑」：开头、结尾各一个秒数（片头 2 秒、片尾 3 秒可以不一样），剪掉开头 / 结尾 / 两头，作用在保留段首尾、连点累加。
+  产物 `index-C9upAM9y.js` / `style-C7OreNXv.css`（gzip 87.8 KB，上限 90）；vitest **342**。
 
 - 2026-12-01：**剪辑弹窗照手机端重排 + 单个提取的操作列不再被裁**（只换管理台静态产物，release 与服务端未动）。
   弹窗改成手机端 `AudioEditScreen` 那种一块一块的版式：视频画面（同一条 `<video>` 兼作试听）→ 时间轴卡片
