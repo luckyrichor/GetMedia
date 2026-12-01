@@ -50,9 +50,15 @@ describe('库维护', () => {
     expect(text()).toContain('1.0 GB');
     expect(text()).toContain('存储');
     expect(text()).toContain('缓存');
-    expect(text()).toContain('元数据');
+    // 元数据条目没有文件、占 0 B，不列这一行（页面别处还会提到"元数据"，所以只看表格）
+    const rows = Array.from(document.querySelectorAll('.tbl tbody tr'))
+      .map((r) => r.textContent || '');
+    expect(rows).toHaveLength(2);
+    expect(rows.some((r) => r.includes('元数据'))).toBe(false);
     // 百分比是本地算的
     expect(text()).toContain('% 已用');
+    // 页头那句说明已经去掉
+    expect(text()).not.toContain('看服务端媒体占用了多少');
   });
 
   test('清理缓存：确认后提交并显示释放量，然后刷新占用', async () => {

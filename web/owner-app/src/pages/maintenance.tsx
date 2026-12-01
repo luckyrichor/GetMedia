@@ -93,9 +93,6 @@ export function MaintenancePage() {
   return (
     <>
       <h1>库维护</h1>
-      <p class="lead">
-        看服务端媒体占用了多少、有没有该清的缓存与孤儿文件，以及最近的提取失败上报。
-      </p>
 
       {phase === 'error' && <ErrorBox message={err} retry={() => void load()} />}
 
@@ -126,7 +123,8 @@ export function MaintenancePage() {
               <tr><th>存放方式</th><th>条目</th><th>占用</th></tr>
             </thead>
             <tbody>
-              {Object.entries(st.by_storage).map(([k, v]) => (
+              {/* 只列真正占盘的两类：元数据条目没有文件，占 0 B，列出来只是噪音 */}
+              {Object.entries(st.by_storage).filter(([k]) => k !== 'metadata').map(([k, v]) => (
                 <tr>
                   <td>{STORAGE_LABEL[k] ?? k}</td>
                   <td>{v.tracks}</td>
@@ -165,10 +163,9 @@ export function MaintenancePage() {
             </button>
           </div>
           <p class="small muted">
-            这三个操作是<strong>全库</strong>的，不按账号过滤——服务器上只有完整版与管理员会用到服务端媒体库。
-            前两个删除文件不会删除记录（记录退回"元数据"），播放时会重新解析；
-            AI 清理只删超过保留期（默认 14 天，由 <code>getmedia-ai-gc.timer</code> 每天自动跑）
-            且没有排队/执行中任务的项目文件，记录保留并把状态置"文件已过期"。
+            这三个操作是<strong>全库</strong>的，不按账号过滤。前两个删除文件不会删除记录（记录退回"元数据"），
+            播放时会重新解析；AI 清理只删超过保留期（默认 14 天），且没有排队/执行中任务的项目文件，
+            记录保留并把状态置"文件已过期"。
           </p>
         </>
       )}
