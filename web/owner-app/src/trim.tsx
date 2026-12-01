@@ -523,6 +523,8 @@ function TrimBody({ targets, first, onClose, onDone }: {
   /** 负号在按键阶段就吃掉：`type="number"` 的 `min="0"` 拦不住打字，只拦表单校验。
    *  `+` 和 `e`/`E` 一起挡——指数写法（`1e3`）在秒数框里没有意义。 */
   function blockNegative(e: KeyboardEvent) {
+    // 带修饰键的一律放过：否则 Ctrl+E / Cmd+E 这类浏览器快捷键会被这里吃掉
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
     if (NEGATIVE_KEYS.has(e.key)) e.preventDefault();
   }
 
@@ -966,14 +968,14 @@ function TrimBody({ targets, first, onClose, onDone }: {
               <span>裁剪开头</span>
               <input type="number" min="0" step="0.5" inputMode="decimal" value={headText}
                      aria-label="裁剪开头秒数" disabled={total <= 0}
-                     title="非负的秒数，可以带小数；按上下箭头每次 0.5 秒"
+                     title="非负的秒数，可以带小数（小数点用半角 .）；按上下箭头每次 0.5 秒"
                      onKeyDown={blockNegative}
                      onInput={(e) => onQuickInput('head', e.currentTarget)}
                      onBlur={() => syncQuick(segments)} />
               <span>秒，结尾</span>
               <input type="number" min="0" step="0.5" inputMode="decimal" value={tailText}
                      aria-label="裁剪结尾秒数" disabled={total <= 0}
-                     title="非负的秒数，可以带小数；按上下箭头每次 0.5 秒"
+                     title="非负的秒数，可以带小数（小数点用半角 .）；按上下箭头每次 0.5 秒"
                      onKeyDown={blockNegative}
                      onInput={(e) => onQuickInput('tail', e.currentTarget)}
                      onBlur={() => syncQuick(segments)} />
