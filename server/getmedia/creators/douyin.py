@@ -702,6 +702,7 @@ class DouyinCreatorProvider:
         return CreatorWindow(
             profile=profile,
             items=videos[start - 1 : start - 1 + count],
+            pinned_items=[video for video in videos if video.is_pinned],
             total=total if total is not None else len(videos),
             has_more=has_more,
         )

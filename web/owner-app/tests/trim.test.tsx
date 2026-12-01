@@ -397,7 +397,7 @@ describe('剪辑入口：另外两个页面', () => {
           }],
         },
       },
-      'GET /v2/creators/jobs/3/items?limit=5&offset=0': {
+      'GET /v2/creators/jobs/3/items?limit=5&offset=0&grouped=true': {
         json: {
           items: [{
             id: 1, video_id: 'BV1', platform: 'bilibili', page: 1, title: '第一条作品',

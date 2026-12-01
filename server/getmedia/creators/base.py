@@ -97,6 +97,7 @@ class CreatorWindow:
     items: list[CreatorVideo]
     total: int | None
     has_more: bool
+    pinned_items: list[CreatorVideo] = field(default_factory=list)
 
 
 class CreatorProvider(Protocol):

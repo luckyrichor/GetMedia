@@ -13,7 +13,7 @@
 三种选取方式共用一条「按发布时间倒序翻页」的循环：
 - ``all``：翻到底；每 ``creator_max_pages_per_run`` 页停一次，游标已落库，可续；
 - ``date_range``：当前页最旧一条早于 ``since`` 就停（列表本身按发布时间倒序）；
-- ``latest_n``：入库条数达到 n 就停。
+- ``latest_n``：普通作品入库数达到 n 就停，置顶另计。
 
 断点：``cursor_json={"start": N}`` 每页落库；暂停/重启/换设备都从这里续，
 ``UNIQUE(job_id, platform, video_id, page)`` 保证重复扫描不会产生重复条目。
@@ -180,10 +180,10 @@ def _http_open(url: str, platform: str):
             yield resp.iter_bytes()
 
 
-def _default_pinned(ref: CreatorRef, cookie_file) -> set[str]:
+def _default_pinned(ref: CreatorRef, cookie_file, *, details: bool) -> dict[str, CreatorVideo | None]:
     """B 站置顶作品：``x/space/top/arc`` 公开接口，不需要登录；失败就当作没有置顶。"""
     if ref.platform is not Platform.BILIBILI:
-        return set()
+        return {}
     try:
         with httpx.Client(timeout=15.0, headers={
             "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -193,17 +193,32 @@ def _default_pinned(ref: CreatorRef, cookie_file) -> set[str]:
             body = c.get("https://api.bilibili.com/x/space/top/arc", params={"vmid": ref.creator_id}).json()
     except Exception as exc:  # noqa: BLE001 - 置顶只是附加信息
         log.warning("取置顶失败：%s", type(exc).__name__)
-        return set()
+        return {}
     data = body.get("data") or {}
     bvid = data.get("bvid") if isinstance(data, dict) else None
-    return {bvid} if bvid else set()
+    if not isinstance(bvid, str) or not bvid:
+        return {}
+    if not details:
+        return {bvid: None}
+    # 置顶作品可能在列表很深处。用已有详情读取补全，失败时仍保留 ID 供列表识别。
+    video = CreatorVideo(
+        platform=ref.platform, video_id=bvid, title=str(data.get("title") or ""),
+        source_url=f"https://www.bilibili.com/video/{bvid}", position=1,
+        creator_id=ref.creator_id, is_pinned=True, pinned_order=0,
+    )
+    try:
+        video = get_provider(ref.platform).enrich(
+            video, include_stats=True, include_comments=False, comment_limit=0, cookie_file=cookie_file)
+    except CreatorError:
+        pass
+    return {bvid: video if video.title else None}
 
 
 class CreatorJobService:
     def __init__(self, engine: Engine, settings: Settings, clock, *,
                  resolve_fn: Callable[..., CreatorRef] | None = None,
                  window_fn: Callable[..., object] | None = None,
-                 pinned_fn: Callable[..., set[str]] | None = None,
+                 pinned_fn: Callable[..., dict[str, CreatorVideo | None] | set[str]] | None = None,
                  cookie_fn: Callable[..., tuple] | None = None,
                  store: MediaStore | None = None,
                  media_resolver=None,
@@ -211,7 +226,7 @@ class CreatorJobService:
         self.engine, self.s, self.clock = engine, settings, clock
         self.resolve_fn = resolve_fn or _default_resolve
         self.window_fn = window_fn or _default_window
-        self.pinned_fn = pinned_fn or _default_pinned
+        self.pinned_fn = pinned_fn
         self.cookie_fn = cookie_fn or creator_service.cookie_file_for
         # 落盘用：配额账本与目录（与曲库共用），以及 B 站「现解析」用的媒体解析器
         self.store = store or MediaStore(engine, settings, clock)
@@ -488,20 +503,24 @@ class CreatorJobService:
 
     # ---------- 条目 ----------
     def items(self, user_id: str, job_id: int, *, state: str | None = None, limit: int = 100,
-              offset: int = 0) -> dict:
+              offset: int = 0, grouped: bool = False) -> dict:
         self._owned(user_id, job_id)
         # ``seq`` 是普通作品（非置顶）在发布时间倒序里的全局序号，从 1 开始，跨页稳定；
         # 置顶作品 seq 为 NULL。用相关子查询数「排在它前面的普通作品数 + 1」，
         # 不依赖分页窗口，翻页、换每页条数序号都不变。带 state 过滤时不编号（手机端逐条领取不需要序号）。
         seq_sql = "NULL AS seq"
-        order_extra = "is_pinned DESC, pinned_order ASC, published_at DESC, id ASC"
+        date_order = "published_at DESC, id ASC"
+        pinned_order = "pinned_order IS NULL, pinned_order ASC, id ASC"
+        order_extra = ("is_pinned DESC, CASE WHEN is_pinned THEN pinned_order IS NULL END,"
+                       " pinned_order ASC, CASE WHEN NOT is_pinned THEN published_at END DESC, id ASC")
         if not state:
             seq_sql = (
                 "CASE WHEN is_pinned THEN NULL ELSE"
                 " (SELECT COUNT(*) FROM creator_items c2 WHERE c2.job_id=creator_items.job_id"
                 "   AND c2.is_pinned=0 AND"
                 "   (c2.published_at > creator_items.published_at OR"
-                "    (c2.published_at = creator_items.published_at AND c2.id < creator_items.id))) + 1"
+                "    (creator_items.published_at IS NULL AND c2.published_at IS NOT NULL) OR"
+                "    (c2.published_at IS creator_items.published_at AND c2.id < creator_items.id))) + 1"
                 " END AS seq")
         sql = ("SELECT id, video_id, platform, page, title, duration_sec, published_at, is_pinned,"
                " pinned_order, cover_url, source_url, download_state, track_id, error, bytes,"
@@ -516,9 +535,17 @@ class CreatorJobService:
             params["st"] = state
         # 置顶作品独立成组：先按 is_pinned 把置顶放最前，置顶之间按平台顺序（pinned_order），
         # 普通作品按发布时间倒序；同时间再按 id 兜底保证稳定。
-        sql += (f" ORDER BY {order_extra} LIMIT :l OFFSET :o")
         with self.engine.begin() as c:
-            rows = c.execute(text(sql), params).all()
+            if grouped:
+                pins = c.execute(text(f"{sql} AND is_pinned=1 ORDER BY {pinned_order}"), params).all()
+                rows = c.execute(text(f"{sql} AND is_pinned=0 ORDER BY {date_order} LIMIT :l OFFSET :o"), params).all()
+                count_sql = "SELECT COUNT(*) FROM creator_items WHERE job_id=:j AND is_pinned=0"
+                if state:
+                    count_sql += " AND download_state=:st"
+                total = int(c.execute(text(count_sql), params).scalar_one())
+                return {"items": [_item_row(r) for r in rows], "pinned": [_item_row(r) for r in pins],
+                        "total": total, "limit": limit, "offset": offset}
+            rows = c.execute(text(f"{sql} ORDER BY {order_extra} LIMIT :l OFFSET :o"), params).all()
             total = int(c.execute(text("SELECT COUNT(*) FROM creator_items WHERE job_id=:j"),
                                   {"j": job_id}).scalar_one())
         return {"items": [_item_row(r) for r in rows],
@@ -599,98 +626,96 @@ class CreatorJobService:
         真正翻到底交给建任务后的 ``run()`` 循环（它每页落库游标，可续扫）。
         """
         cookie_file, _src = self.cookie_fn(ref.platform, user_id)
-        pinned = self.pinned_fn(ref, cookie_file)
-        picked: list[dict] = []
-        total = None
-        profile = None
+        known_pins, extra_pins = self._pinned(ref, cookie_file, selection.include_pinned)
+        picked: dict[str, dict] = {}
+        total = profile = None
         has_more = False
-        if selection.mode == "all":
-            window = self.window_fn(ref, 1, min(self.s.creator_max_items, max_items), cookie_file)
+        normal_seen = normal_count = 0
+        normal_limit = min(max_items, selection.n or max_items) if selection.mode == "latest_n" else max_items
+        all_mode = selection.mode == "all"
+        page_size = min(self.s.creator_max_items, max_items) if all_mode else min(self.s.creator_page_size, 20)
+        start = 1
+        seen: set[str] = set()
+        for _ in range(1 if all_mode else 10):
+            try:
+                window = self.window_fn(ref, start, page_size, cookie_file)
+            except CreatorError as exc:
+                if not picked:
+                    raise
+                log.info("预览在起点 %s 处停止：%s", start, type(exc).__name__)
+                has_more = True
+                break
             total = getattr(window, "total", total)
-            profile = getattr(window, "profile", None)
-            for v in window.items:
-                item = self._select_one(v, selection, pinned)
+            profile = profile or getattr(window, "profile", None)
+            stop = False
+            for v in [*window.items, *getattr(window, "pinned_items", ()), *extra_pins]:
+                if v.video_id in seen:
+                    continue
+                seen.add(v.video_id)
+                item = self._select_one(v, selection, known_pins)
                 if item is None:
                     continue
-                picked.append(item)
-                if len(picked) >= max_items:
-                    break
-            has_more = bool(getattr(window, "has_more", False)) or len(picked) >= max_items
-        else:
-            start, pages = 1, 0
-            normal_seen = 0
-            while pages < 10 and len(picked) < max_items:
-                try:
-                    window = self.window_fn(ref, start, min(self.s.creator_page_size, 20), cookie_file)
-                except CreatorError as exc:
-                    # 已经拿到一部分时不要把整次预览判死：抓不到更深就如实说「还有更多」。
-                    if picked:
-                        log.info("预览在起点 %s 处停止：%s", start, type(exc).__name__)
-                        has_more = True
-                        break
-                    raise
-                total = getattr(window, "total", total)
-                profile = profile or getattr(window, "profile", None)
-                if not window.items:
-                    break
-                stop = False
-                for v in window.items:
-                    item = self._select_one(v, selection, pinned)
-                    if item is None:
-                        if selection.mode == "date_range":
+                if not item["is_pinned"]:
+                    normal_seen += 1
+                    if selection.mode == "from_start":
+                        if selection.direction == "newer" and normal_seen > selection.start:
                             stop = True
+                            continue
+                        if selection.direction == "older" and normal_seen < selection.start:
+                            continue
+                    if normal_count >= normal_limit:
                         continue
-                    # 「指定起点」：序号只对普通作品计数，置顶独立不占序号、不受起点限制。
-                    if selection.mode == "from_start" and not item["is_pinned"]:
-                        normal_seen += 1
-                        if selection.direction == "newer":
-                            if normal_seen > selection.start:
-                                stop = True
-                                break
-                        else:  # older
-                            if normal_seen < selection.start:
-                                continue
-                    picked.append(item)
-                    if selection.mode == "latest_n" and selection.n and len(picked) >= selection.n:
-                        stop = True
-                        break
-                    if len(picked) >= max_items:
-                        stop = True
-                        break
-                start += len(window.items)
-                pages += 1
-                if stop or not window.has_more:
+                    normal_count += 1
+                picked[v.video_id] = item
+            extra_pins = []
+            start += len(window.items)
+            if not window.items or not window.has_more:
+                break
+            stop = stop or self._past_since(window.items, selection, known_pins)
+            if normal_count >= normal_limit or stop:
+                if not selection.include_pinned or known_pins <= picked.keys():
+                    has_more = normal_count >= max_items and selection.mode != "latest_n"
                     break
-        for p in picked:
-            p["estimated_bytes"] = estimate_bytes(p["duration_sec"], media_type, self.s)
-        # 置顶作品独立成组：置顶在前（按平台顺序），普通作品按发布时间倒序。
-        picked.sort(key=lambda p: (
-            0 if p.get("is_pinned") else 1,          # 置顶在前
-            p.get("pinned_order") if p.get("pinned_order") is not None else 1 << 30,
-            -(p.get("published_at") or 0),           # 发布时间倒序
+        else:
+            has_more = True
+
+        ordered = sorted(picked.values(), key=lambda item: (
+            (0, item["pinned_order"] if item["pinned_order"] is not None else float("inf"))
+            if item["is_pinned"] else (1, -(item["published_at"] or 0)),
         ))
-        return {"items": picked[:max_items], "total": total, "profile": profile,
-                "has_more": has_more,
-                "estimated_bytes": sum(p["estimated_bytes"] for p in picked[:max_items])}
+        for item in ordered:
+            item["estimated_bytes"] = estimate_bytes(item["duration_sec"], media_type, self.s)
+        return {"items": ordered, "total": total, "profile": profile, "has_more": has_more,
+                "estimated_bytes": sum(item["estimated_bytes"] for item in ordered)}
+
+    def _pinned(self, ref: CreatorRef, cookie_file, include: bool) -> tuple[set[str], list[CreatorVideo]]:
+        known = (self.pinned_fn(ref, cookie_file) if self.pinned_fn
+                 else _default_pinned(ref, cookie_file, details=include))
+        extras = [video for video in known.values() if video is not None] if include and isinstance(known, dict) else []
+        return set(known), extras
+
+    @staticmethod
+    def _is_pinned(video: CreatorVideo, known: set[str]) -> bool:
+        if video.is_pinned or video.video_id in known:
+            return True
+        try:
+            return bool(int((video.prefetched or {}).get("is_top") or 0))
+        except (TypeError, ValueError):
+            return False
+
+    def _past_since(self, videos: list[CreatorVideo], selection: Selection, known: set[str]) -> bool:
+        if selection.mode != "date_range" or selection.since is None:
+            return False
+        ordinary_dates = (_epoch(video.published_at) for video in videos if not self._is_pinned(video, known))
+        return any(published is not None and published < selection.since for published in ordinary_dates)
 
     def _select_one(self, v: CreatorVideo, sel: Selection, pinned: set[str]) -> dict | None:
         pub = _epoch(v.published_at)
-        # 置顶识别：抖音在新数据模型里直接带 is_pinned/pinned_order；B 站靠 pinned set。
-        is_pinned = bool(v.is_pinned) or v.video_id in pinned
+        is_pinned = self._is_pinned(v, pinned)
         pinned_order = v.pinned_order
-        if not is_pinned:
-            raw = v.prefetched or {}
-            try:
-                if int(raw.get("is_top") or 0):
-                    is_pinned = True
-            except (TypeError, ValueError):
-                pass
-            # prefetched 兜底识别出的置顶没有平台顺序，排在已有序号的置顶之后。
-            if is_pinned and pinned_order is None:
-                pinned_order = 1 << 30
         if is_pinned and not sel.include_pinned:
             return None
-        if sel.mode == "date_range":
+        if sel.mode == "date_range" and not is_pinned:
             if pub is None:
                 return None
             if sel.since is not None and pub < sel.since:
@@ -748,13 +773,15 @@ class CreatorJobService:
         paused_reason = None
         pages = 0
         # 「指定起点」按普通作品序号（剔除置顶）定位，需要跨页累计已扫描的普通作品数。
-        normal_seen = 0
+        normal_seen = int((job["cursor"] or {}).get("normal_seen") or 0)
         try:
             if refresh and not left:
                 # 没有待换地址的条目，什么也不用做；状态放回去，别顺手标成完成
                 self._restore_status(job_id, prev_status)
                 return self.get(user_id, job_id)
-            pinned = set() if (refresh or drained) else self.pinned_fn(ref, cookie_file)
+            known_pins, extra_pins = set(), []
+            if not refresh and not drained:
+                known_pins, extra_pins = self._pinned(ref, cookie_file, sel.include_pinned)
             while not drained and pages < limit_pages:
                 window = self.window_fn(ref, start, page_size, cookie_file)
                 if not window.items:
@@ -766,11 +793,15 @@ class CreatorJobService:
                     stop = not left
                 else:
                     stop, normal_seen = self._absorb(
-                        job_id, window.items, sel, pinned, job["media_type"], normal_seen=normal_seen)
+                        job_id, [*window.items, *getattr(window, "pinned_items", ()), *extra_pins], sel, known_pins,
+                        job["media_type"], normal_seen=normal_seen)
+                    extra_pins = []
+                    if stop and sel.include_pinned and known_pins:
+                        stop = known_pins <= self._item_ids(job_id)
                 start += len(window.items)
                 pages += 1
                 if not refresh:
-                    self._save_cursor(job_id, start, window.items)
+                    self._save_cursor(job_id, start, window.items, normal_seen=normal_seen)
                 if stop:
                     break
                 if not window.has_more:
@@ -861,15 +892,19 @@ class CreatorJobService:
         added_secs = 0.0
         stop = False
         with self.engine.begin() as c:
-            have = int(c.execute(text("SELECT COUNT(*) FROM creator_items WHERE job_id=:j"),
-                                 {"j": job_id}).scalar_one() or 0)
-            added = 0
+            normal_count = int(c.execute(text(
+                "SELECT COUNT(*) FROM creator_items WHERE job_id=:j AND is_pinned=0"),
+                {"j": job_id}).scalar_one())
+            seen_in_page = set()
             for v in videos:
-                if sel.mode == "latest_n" and sel.n and have + added >= sel.n:
-                    stop = True
-                    break
+                if v.video_id in seen_in_page:
+                    continue
+                seen_in_page.add(v.video_id)
                 item = self._select_one(v, sel, pinned)
                 if item is None:
+                    continue
+                ordinary = not item["is_pinned"]
+                if ordinary and sel.mode == "latest_n" and sel.n and normal_count >= sel.n:
                     continue
                 # 「指定起点」：序号只对普通作品计数；置顶作品独立、不占序号、不受起点限制。
                 if sel.mode == "from_start" and not item["is_pinned"]:
@@ -878,7 +913,7 @@ class CreatorJobService:
                         # 往最新：取 [1, start]，扫过起点就停
                         if normal_seen > sel.start:
                             stop = True
-                            break
+                            continue
                     else:  # older
                         # 往最久：取 [start, 末尾]，起点之前的普通作品跳过
                         if normal_seen < sel.start:
@@ -893,7 +928,7 @@ class CreatorJobService:
                      "pord": item.get("pinned_order"), "cv": item["cover_url"], "su": item["source_url"],
                      "n": now})
                 if r.rowcount:
-                    added += 1
+                    normal_count += int(ordinary)
                     added_secs += float(item["duration_sec"] or 0)
                 # 播放地址单独补：不能并进上面的 INSERT，否则 upsert 的 rowcount 也会计 1，
                 # added 会虚高、latest_n 提前停止。重扫时总是换成最新地址（越新过期越晚）。
@@ -909,23 +944,19 @@ class CreatorJobService:
             if added_secs:
                 c.execute(text("UPDATE creator_jobs SET estimated_bytes=estimated_bytes+:b WHERE id=:j"),
                           {"b": estimate_bytes(added_secs, media_type, self.s), "j": job_id})
-            total = int(c.execute(text("SELECT COUNT(*) FROM creator_items WHERE job_id=:j"),
-                                  {"j": job_id}).scalar_one() or 0)
 
         if sel.mode == "latest_n" and sel.n:
-            return total >= sel.n, normal_seen
+            return normal_count >= sel.n, normal_seen
         if sel.mode == "date_range" and sel.since is not None:
-            pubs = [p for p in (_epoch(v.published_at) for v in videos) if p is not None]
-            # 列表按发布时间倒序：本页最旧一条已经早于 since，后面只会更早
-            return bool(pubs) and min(pubs) < sel.since, normal_seen
+            return self._past_since(videos, sel, pinned), normal_seen
         if sel.mode == "from_start":
             return stop, normal_seen
         return False, normal_seen
 
-    def _save_cursor(self, job_id: int, start: int, videos: list[CreatorVideo]) -> None:
+    def _save_cursor(self, job_id: int, start: int, videos: list[CreatorVideo], *, normal_seen: int = 0) -> None:
         pubs = [_epoch(v.published_at) for v in videos]
         pubs = [p for p in pubs if p is not None]
-        cur = {"start": start, "last_published_at": min(pubs) if pubs else None}
+        cur = {"start": start, "last_published_at": min(pubs) if pubs else None, "normal_seen": normal_seen}
         with self.engine.begin() as c:
             c.execute(text("UPDATE creator_jobs SET cursor_json=:c, updated_at=:n WHERE id=:i"),
                       {"c": json.dumps(cur), "n": self.now(), "i": job_id})

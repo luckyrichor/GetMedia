@@ -75,7 +75,7 @@ python3 tools/scan_forbidden.py heavy android/app/src/main android/app/src/free 
 | 项 | 现状 |
 |---|---|
 | Android | `free` / `full` 两个包，**0.1.65 / versionCode 66**（构建已出；0.1.60 已装两台手机，0.1.61–0.1.65 待装） |
-| 服务端 | release `20261130-main-6`（确切 SHA 见发布记录 `DEPLOY-SOURCE`），SQLite schema 线上 **25** / 代码 **25**（v24 = 备份去重的 `metadata_backups.content_hash` + 索引；v25 = 网页端剪辑的 `trim_jobs`），运行中 |
+| 服务端 | release `20261201-main-1`（确切 SHA 见发布记录 `DEPLOY-SOURCE`），SQLite schema 线上 **25** / 代码 **25**（v24 = 备份去重的 `metadata_backups.content_hash` + 索引；v25 = 网页端剪辑的 `trim_jobs`），运行中 |
 | 线上协议 | 隐私说明 **v5**、用户协议 **v2**；`LibrarySyncGate.MIN_PRIVACY_FOR_SYNC = 5` |
 | 账号等级 | `free` / `full`（可有时效，默认 6 个月）/ `admin`（唯一 `luckyrichor`，永久） |
 | 测试基线 | Android **full 788 / free 485**（全 0 failed）、网页 vitest **334**、pytest **746 passed / 56 skipped** |
@@ -204,6 +204,8 @@ python3 tools/scan_forbidden.py heavy android/app/src/main android/app/src/free 
   流水账写 `docs/STATUS.local.md`（本机，不入库）。CLAUDE.md 只有一行 `@AGENTS.md`，不重复维护正文。
 
 ## 更新日志
+
+- 2026-12-01：批量提取和定时任务将置顶作品额外选取。预览与任务条目单列置顶分组，普通条目分页和序号不受影响。右键复制菜单锚定点击行，定时任务移除过时文案。API 与管理台一并发布，SQLite schema 25。
 
 - 2026-12-01：批量提取的预览改用标题表格，5/10/20 条分页并保留至手动关闭。支持独立展开多项任务、滚动长标题、右键复制和明显的条目边框。仅元数据任务按已登记条目显示进度，缓存与长期存储仍按实际下载数。
 

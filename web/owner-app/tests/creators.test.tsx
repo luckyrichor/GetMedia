@@ -170,7 +170,7 @@ describe('批量提取', () => {
   });
 
   test('预览可分页，表单变化后保留，直到点击关闭', async () => {
-    const items = Array.from({ length: 21 }, (_, i) => ({ ...PREVIEW.items[0], title: `预览作品 ${i + 1}` }));
+    const items = Array.from({ length: 21 }, (_, i) => ({ ...PREVIEW.items[0], is_pinned: false, title: `预览作品 ${i + 1}` }));
     server(ownerRoutes({
       [JOBS]: { json: { jobs: [] } },
       'POST /v2/creators/preview': { json: { ...PREVIEW, items } },
@@ -601,7 +601,7 @@ describe('批量提取：任务表格与行内操作', () => {
           })],
         },
       },
-      'GET /v2/creators/jobs/9/items?limit=5&offset=0': {
+      'GET /v2/creators/jobs/9/items?limit=5&offset=0&grouped=true': {
         json: {
           items: [
             row({ id: 11, video_id: 'BV9', title: '存好的作品', stored: true, bytes: 1024 * 1024,
@@ -636,8 +636,8 @@ describe('批量提取：任务表格与行内操作', () => {
     const title = '很长的标题'.repeat(12);
     server(ownerRoutes({
       [JOBS]: { json: { jobs: [job({ id: 3 }), job({ id: 4 })] } },
-      'GET /v2/creators/jobs/3/items?limit=5&offset=0': { json: { items: [row({ title })], total: 1 } },
-      'GET /v2/creators/jobs/4/items?limit=5&offset=0': { json: { items: [row({ title: '第二个任务的作品' })], total: 1 } },
+      'GET /v2/creators/jobs/3/items?limit=5&offset=0&grouped=true': { json: { items: [row({ title })], total: 1 } },
+      'GET /v2/creators/jobs/4/items?limit=5&offset=0&grouped=true': { json: { items: [row({ title: '第二个任务的作品' })], total: 1 } },
     }));
     mount('/creators');
     await until(() => jobRows().length === 2);
@@ -659,7 +659,7 @@ describe('批量提取：任务表格与行内操作', () => {
   test('「显示条目」是行内展开：条目落在该行下方的整行子区域里', async () => {
     server(ownerRoutes({
       [JOBS]: { json: { jobs: [job()] } },
-      'GET /v2/creators/jobs/3/items?limit=5&offset=0': {
+      'GET /v2/creators/jobs/3/items?limit=5&offset=0&grouped=true': {
         json: {
           items: [
             { id: 1, video_id: 'BV1', platform: 'bilibili', page: 1, title: '第一条作品', duration_sec: 204,
@@ -705,7 +705,7 @@ describe('批量提取：任务表格与行内操作', () => {
   test('手机下载的任务条目一直 pending，不显示「待处理」三个字', async () => {
     server(ownerRoutes({
       [JOBS]: { json: { jobs: [job({ storage: 'phone' })] } },
-      'GET /v2/creators/jobs/3/items?limit=5&offset=0': {
+      'GET /v2/creators/jobs/3/items?limit=5&offset=0&grouped=true': {
         json: {
           items: [
             { id: 1, video_id: 'BV1', platform: 'bilibili', page: 1, title: '第一条作品', duration_sec: 204,
@@ -867,7 +867,7 @@ describe('批量提取：条目下载', () => {
     const saved = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined);
     server(ownerRoutes({
       [JOBS]: { json: { jobs: [job()] } },
-      'GET /v2/creators/jobs/3/items?limit=5&offset=0': {
+      'GET /v2/creators/jobs/3/items?limit=5&offset=0&grouped=true': {
         json: { items: [row()], total: 1, limit: 100, offset: 0 },
       },
       'GET /v2/creators/jobs/3/items/BV1/file': { json: {} },
@@ -886,7 +886,7 @@ describe('批量提取：条目下载', () => {
     const saved = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined);
     server(ownerRoutes({
       [JOBS]: { json: { jobs: [job()] } },
-      'GET /v2/creators/jobs/3/items?limit=5&offset=0': {
+      'GET /v2/creators/jobs/3/items?limit=5&offset=0&grouped=true': {
         json: { items: [row()], total: 1, limit: 100, offset: 0 },
       },
       'GET /v2/creators/jobs/3/items/BV1/file': {
@@ -913,7 +913,7 @@ describe('批量提取：条目下载', () => {
     });
     server(ownerRoutes({
       [JOBS]: { json: { jobs: [job({ storage: 'cache' })] } },
-      'GET /v2/creators/jobs/3/items?limit=5&offset=0': {
+      'GET /v2/creators/jobs/3/items?limit=5&offset=0&grouped=true': {
         json: { items: [victim], total: 1, limit: 100, offset: 0 },
       },
       'POST /v2/creators/jobs/3/items/BV1/restore': { json: { ...victim, store_error: null } },
@@ -931,7 +931,7 @@ describe('批量提取：条目下载', () => {
   test('没被清理过的条目不显示「存回服务器」', async () => {
     server(ownerRoutes({
       [JOBS]: { json: { jobs: [job()] } },
-      'GET /v2/creators/jobs/3/items?limit=5&offset=0': {
+      'GET /v2/creators/jobs/3/items?limit=5&offset=0&grouped=true': {
         json: { items: [row()], total: 1, limit: 100, offset: 0 },
       },
     }));
@@ -947,7 +947,7 @@ describe('批量提取：条目下载', () => {
     vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined);
     server(ownerRoutes({
       [JOBS]: { json: { jobs: [job()] } },
-      'GET /v2/creators/jobs/3/items?limit=5&offset=0': {
+      'GET /v2/creators/jobs/3/items?limit=5&offset=0&grouped=true': {
         json: { items: [row(), row({ id: 2, video_id: 'BV2', title: '第二条作品' })], total: 3, limit: 10, offset: 0 },
       },
       'GET /v2/creators/jobs/3/items?limit=100&offset=0': {
@@ -1040,7 +1040,7 @@ describe('批量提取：多格式与任务行信息', () => {
     const saved = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined);
     server(ownerRoutes({
       [JOBS]: { json: { jobs: [job({ storage: 'archive' })] } },
-      'GET /v2/creators/jobs/3/items?limit=5&offset=0': {
+      'GET /v2/creators/jobs/3/items?limit=5&offset=0&grouped=true': {
         json: {
           items: [row({
             stored: true, bytes: 100, stored_at: 1_800_000_500, added_at: 1_799_999_000,
@@ -1229,10 +1229,10 @@ describe('条目翻页', () => {
   function routes() {
     return ownerRoutes({
       [JOBS]: { json: { jobs: [job({ total: 25 })] } },
-      'GET /v2/creators/jobs/3/items?limit=5&offset=0': { json: { items: rows(1, 5), total: 25, limit: 5, offset: 0 } },
-      'GET /v2/creators/jobs/3/items?limit=5&offset=5': { json: { items: rows(6, 5), total: 25, limit: 5, offset: 5 } },
-      'GET /v2/creators/jobs/3/items?limit=20&offset=0': { json: { items: rows(1, 20), total: 25, limit: 20, offset: 0 } },
-      'GET /v2/creators/jobs/3/items?limit=10&offset=0': { json: { items: rows(1, 10), total: 25, limit: 10, offset: 0 } },
+      'GET /v2/creators/jobs/3/items?limit=5&offset=0&grouped=true': { json: { items: rows(1, 5), total: 25, limit: 5, offset: 0 } },
+      'GET /v2/creators/jobs/3/items?limit=5&offset=5&grouped=true': { json: { items: rows(6, 5), total: 25, limit: 5, offset: 5 } },
+      'GET /v2/creators/jobs/3/items?limit=20&offset=0&grouped=true': { json: { items: rows(1, 20), total: 25, limit: 20, offset: 0 } },
+      'GET /v2/creators/jobs/3/items?limit=10&offset=0&grouped=true': { json: { items: rows(1, 10), total: 25, limit: 10, offset: 0 } },
     });
   }
 

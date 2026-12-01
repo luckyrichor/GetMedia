@@ -129,21 +129,64 @@ def test_create_rejects_link_of_other_platform(jenv):
     assert "但类型选的是" in r.json()["detail"]
 
 
-def test_latest_n_stops_at_n(jenv):
+def test_latest_n_selects_n_ordinary_and_adds_pinned(jenv):
     r = create(jenv, mode="latest_n", n=5)
     assert r.status_code == 202, r.text
     job = jenv.client.get(f"/v2/creators/jobs/{r.json()['id']}", headers=hdr(jenv.token)).json()
     assert job["status"] == "done"
     items = jenv.client.get(f"/v2/creators/jobs/{job['id']}/items", headers=hdr(jenv.token)).json()
-    assert items["total"] == 5
+    assert items["total"] == 6
     # 置顶作品独立成组放最前（这条置顶恰好也是最新一条，天然在首位），普通作品按发布时间倒序
     assert items["items"][0]["video_id"] == "BVpin000001"
     assert items["items"][0]["is_pinned"] is True
     assert items["items"][0]["seq"] is None  # 置顶不占序号
-    assert [i["seq"] for i in items["items"][1:]] == [1, 2, 3, 4]  # 普通作品序号从 1 起
+    assert [i["seq"] for i in items["items"][1:]] == [1, 2, 3, 4, 5]  # 普通作品序号从 1 起
     assert [i["published_at"] for i in items["items"]] == sorted(
         [i["published_at"] for i in items["items"]], reverse=True)
     assert job["estimated_bytes"] > 0
+
+
+def test_pins_outside_list_window_are_extra_and_do_not_take_a_page_slot(tmp_path):
+    ordinary = make_videos(28)[1:]
+    pin_a, pin_b = [
+        CreatorVideo(
+            platform=Platform.BILIBILI, video_id=f"pin{n}", title=f"置顶 {n}",
+            source_url=f"https://www.bilibili.com/video/pin{n}", position=30 + n,
+            creator_id="2", published_at=(BASE - timedelta(days=100 - n)).isoformat(),
+            is_pinned=True, pinned_order=n,
+        )
+        for n in range(2)
+    ]
+
+    class WindowWithPins(Lister):
+        def __call__(self, *args):
+            window = super().__call__(*args)
+            window.pinned_items = [pin_b, pin_a]
+            return window
+
+    env = build(tmp_path, lister=WindowWithPins(ordinary))
+    env.app.state.runtime.write(registration_open=True)
+    env.token = make_owner(env, name="boss")
+    body = {"url": "https://space.bilibili.com/2/video", "mode": "latest_n", "n": 20}
+    preview = env.client.post("/v2/creators/preview", headers=hdr(env.token), json=body).json()
+    assert [p["video_id"] for p in preview["items"][:2]] == ["pin0", "pin1"]
+    assert len(preview["items"]) == 22
+    jid = create(env, mode="latest_n", n=20).json()["id"]
+    for offset in (0, 5, 15):
+        grouped = env.client.get(f"/v2/creators/jobs/{jid}/items?grouped=true&limit=5&offset={offset}",
+                                 headers=hdr(env.token)).json()
+        assert grouped["total"] == 20
+        assert [p["seq"] for p in grouped["pinned"]] == [None, None]
+        assert [p["video_id"] for p in grouped["pinned"]] == ["pin0", "pin1"]
+        assert [p["seq"] for p in grouped["items"]] == list(range(offset + 1, offset + 6))
+    flat = env.client.get(f"/v2/creators/jobs/{jid}/items?limit=100", headers=hdr(env.token)).json()
+    assert flat["total"] == len(flat["items"]) == 22
+    assert [p["video_id"] for p in flat["items"]] == [p["video_id"] for p in preview["items"]]
+
+    preview = env.client.post("/v2/creators/preview", headers=hdr(env.token),
+                              json={**body, "include_pinned": False}).json()
+    assert len(preview["items"]) == 20
+    assert not any(p["is_pinned"] for p in preview["items"])
 
 
 def test_pinned_items_grouped_first_and_ordered_by_platform(tmp_path):
@@ -223,7 +266,7 @@ def test_date_range_and_early_stop(jenv):
     job = jenv.client.get(f"/v2/creators/jobs/{r.json()['id']}", headers=hdr(jenv.token)).json()
     assert job["status"] == "done"
     items = jenv.client.get(f"/v2/creators/jobs/{job['id']}/items", headers=hdr(jenv.token)).json()["items"]
-    assert len(items) == 3
+    assert len(items) == 4 and items[0]["is_pinned"]
     # 只翻了一页就停（本页最旧一条已早于 since）
     assert len(jenv.lister.calls) == 1
 
@@ -346,7 +389,7 @@ def test_retry_on_finished_job_refreshes_links(tmp_path):
                         json={"url": "https://space.bilibili.com/2/video", "mode": "latest_n", "n": 3})
     jid = r.json()["id"]
     before = links_of(env, jid)
-    assert len(before) == 3
+    assert len(before) == 4
     assert all("cdn.test/1/" in (v or "") for v in before.values())
 
     lister.version = 2
@@ -355,7 +398,7 @@ def test_retry_on_finished_job_refreshes_links(tmp_path):
 
     job = env.client.get(f"/v2/creators/jobs/{jid}", headers=hdr(token)).json()
     assert job["status"] == "done", job
-    assert job["total"] == 3, "刷新不该新增条目"
+    assert job["total"] == len(before), "刷新不该新增条目"
     after = links_of(env, jid)
     assert set(after) == set(before)
     assert all("cdn.test/2/" in (v or "") for v in after.values())
@@ -373,7 +416,7 @@ def test_retry_on_cancelled_but_scanned_job_refreshes_links(tmp_path):
                         json={"url": "https://space.bilibili.com/2/video", "mode": "latest_n", "n": 3})
     jid = r.json()["id"]
     before = links_of(env, jid)
-    assert len(before) == 3
+    assert len(before) == 4
     assert all("cdn.test/1/" in (v or "") for v in before.values())
 
     # 扫完后取消：状态变 cancelled，但列表已扫完（scan_done 仍在游标里）
@@ -386,7 +429,7 @@ def test_retry_on_cancelled_but_scanned_job_refreshes_links(tmp_path):
     job = env.client.get(f"/v2/creators/jobs/{jid}", headers=hdr(token)).json()
     # 维护模式只换地址，不改任务终态：取消还是取消，不能被顺手标成「已完成」
     assert job["status"] == "cancelled", job
-    assert job["total"] == 3, "刷新不该新增条目"
+    assert job["total"] == len(before), "刷新不该新增条目"
     after = links_of(env, jid)
     assert set(after) == set(before)
     assert all("cdn.test/2/" in (v or "") for v in after.values())
@@ -453,7 +496,7 @@ def test_request_refresh_queues_once_and_skips_unfinished(tmp_path):
     job = env.client.get(f"/v2/creators/jobs/{jid}", headers=hdr(token)).json()
     # 重扫是维护动作：不改任务终态（原来会先置 pending，跑完再标成 done）
     assert job["status"] == "done", "换地址不该改动任务状态"
-    assert job["total"] == 3
+    assert job["total"] == 4
 
 
 def test_request_refresh_noop_for_unfinished_job(tmp_path):
@@ -503,7 +546,7 @@ def test_batch_preview_supports_modes(jenv):
     assert r.status_code == 200, r.text
     body = r.json()
     assert body["mode"] == "latest_n"
-    assert len(body["items"]) == 4
+    assert len(body["items"]) == 5
     assert body["items"][0]["is_pinned"] is True
     assert body["estimated_bytes"] > 0
     assert body["profile"]["name"] == "测试博主"
@@ -825,12 +868,12 @@ def test_store_produces_every_selected_format(tmp_path, monkeypatch):
     jid = create(env, mode="latest_n", n=2, storage="archive",
                  formats=["source", "mp4", "mkv"]).json()["id"]
     job = env.client.get(f"/v2/creators/jobs/{jid}", headers=hdr(env.token)).json()
-    assert job["formats"] == ["source", "mp4", "mkv"] and job["stored"] == 2
+    assert job["formats"] == ["source", "mp4", "mkv"] and job["stored"] == 3
     rows = env.client.get(f"/v2/creators/jobs/{jid}/items", headers=hdr(env.token)).json()["items"]
     files = rows[0]["files"]
     assert set(files) == {"source", "mp4", "mkv"}
     assert rows[0]["bytes"] == sum(f["bytes"] for f in files.values())
-    assert len(list(env.settings.media_dir.glob("*.mkv"))) == 2
+    assert len(list(env.settings.media_dir.glob("*.mkv"))) == job["stored"]
 
     got = env.client.get(f"/v2/creators/jobs/{jid}/items/{rows[0]['video_id']}/file?fmt=mkv",
                          headers=hdr(env.token))

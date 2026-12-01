@@ -268,18 +268,17 @@ export function SchedulesPage() {
           </div>
         </div>
 
-        {/* 包含置顶单独一行：它跟上面的选项不是一类东西，挤在同一行时最后总被折到下一行 */}
+        {/* 包含置顶作品单独一行：它跟上面的选项不是一类东西，挤在同一行时最后总被折到下一行 */}
         <label class="check">
           <input type="checkbox" checked={pinned} onChange={(e) => setPinned((e.target as HTMLInputElement).checked)} />
-          <span>包含置顶</span>
+          <span>包含置顶作品</span>
         </label>
 
         <div class="row-actions">
           <button type="button" class="btn" disabled={busy} onClick={() => void create()}>新建定时任务</button>
         </div>
         <p class="small muted">
-          间隔最短 15 分钟、最长 7 天。抖音列表在服务器 IP 上会被挡（403），这个定时任务同样拿不到列表——
-          需要抖音的话，用手机端批量。
+          间隔最短 15 分钟、最长 7 天。
         </p>
         {err && <div class="alert warn small">{err}</div>}
       </div>

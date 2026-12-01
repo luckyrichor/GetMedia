@@ -95,7 +95,9 @@ def test_run_once_creates_job_and_advances(senv):
 
     items = senv.client.get(f"/v2/creators/jobs/{after['last_job_id']}/items",
                             headers=hdr(senv.token)).json()
-    assert items["total"] == 3
+    assert items["total"] == 4
+    assert items["items"][0]["is_pinned"] and items["items"][0]["seq"] is None
+    assert [item["seq"] for item in items["items"][1:]] == [1, 2, 3]
 
 
 def test_tick_runs_due_only(senv):

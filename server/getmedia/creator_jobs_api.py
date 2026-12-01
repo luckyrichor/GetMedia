@@ -145,9 +145,9 @@ def register(app, guard, engine, clock, *, service: CreatorJobService | None = N
 
     @app.get("/v2/creators/jobs/{job_id}/items")
     def job_items(job_id: str, state: str | None = None, limit: int = Query(100, ge=1, le=500),
-                  offset: int = Query(0, ge=0), ctx: AuthCtx = Depends(guard)):
+                  offset: int = Query(0, ge=0), grouped: bool = False, ctx: AuthCtx = Depends(guard)):
         try:
-            return service.items(ctx.user_id, _id(job_id), state=state, limit=limit, offset=offset)
+            return service.items(ctx.user_id, _id(job_id), state=state, limit=limit, offset=offset, grouped=grouped)
         except JobError as exc:
             _job_error(exc)
 

@@ -637,7 +637,7 @@ export function CreatorsPage() {
       {toastNode}
       {copyMenu && (
         <div class="menu-pop ctx-menu" role="menu" aria-label="标题操作"
-             style={{ top: copyMenu.y, left: copyMenu.x }} onPointerDown={(e) => e.stopPropagation()}
+             style={{ top: `${copyMenu.y}px`, left: `${copyMenu.x}px` }} onPointerDown={(e) => e.stopPropagation()}
              onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setCopyMenu(null); }}>
           <button ref={copyButton} type="button" role="menuitem" class="menu-item"
                   onClick={() => {
@@ -1083,6 +1083,8 @@ function PreviewItems({ preview, onClose }: { preview: CreatorPreview; onClose: 
   const [page, setPage] = useState(1);
   const [size, setSize] = useState(DEFAULT_PAGE_SIZE);
   const offset = (page - 1) * size;
+  const pins = preview.items.filter((item) => item.is_pinned);
+  const ordinary = preview.items.filter((item) => !item.is_pinned);
   return (
     <section class="batch-panel batch-preview" aria-label="预览结果">
       <div class="batch-panel-head">
@@ -1090,6 +1092,7 @@ function PreviewItems({ preview, onClose }: { preview: CreatorPreview; onClose: 
           <h3>最近一次预览</h3>
           <div class="info-main small muted">
             <strong>预计选取 {preview.items.length} 条</strong>
+            {pins.length > 0 && <span>普通 {ordinary.length} 条 · 置顶 {pins.length} 条</span>}
             {preview.estimated_bytes > 0 && <span>约 {fmtBytes(preview.estimated_bytes)}</span>}
             {preview.has_more && <span>还有更多</span>}
             <span>{preview.profile.name} · {platformName(preview.profile.platform)}
@@ -1099,12 +1102,20 @@ function PreviewItems({ preview, onClose }: { preview: CreatorPreview; onClose: 
         </div>
         <button type="button" class="btn btn-outline small" onClick={onClose}>关闭预览</button>
       </div>
-      {preview.items.length > 0 ? (
+      {pins.length > 0 && (
+        <table class="batch-preview-table batch-preview-pins" aria-label="预览置顶作品">
+          <thead><tr><th scope="col">置顶作品</th></tr></thead>
+          <tbody>{pins.map((item) => (
+            <tr key={item.video_id}><td><span class="batch-title-scroll" tabIndex={0}>{item.title}</span></td></tr>
+          ))}</tbody>
+        </table>
+      )}
+      {ordinary.length > 0 && (
         <>
           <table class="batch-preview-table">
             <thead><tr><th scope="col">序号</th><th scope="col">标题</th></tr></thead>
             <tbody>
-              {preview.items.slice(offset, offset + size).map((item, index) => (
+              {ordinary.slice(offset, offset + size).map((item, index) => (
                 <tr key={offset + index}>
                   <td>{offset + index + 1}</td>
                   <td><span class="batch-title-scroll" tabIndex={0}>{item.title}</span></td>
@@ -1112,11 +1123,12 @@ function PreviewItems({ preview, onClose }: { preview: CreatorPreview; onClose: 
               ))}
             </tbody>
           </table>
-          <Pager label="预览分页" page={page} pages={Math.ceil(preview.items.length / size)}
-                 onPage={setPage} total={preview.items.length} pageSize={size} sizeOptions={PAGE_SIZES}
+          <Pager label="预览分页" page={page} pages={Math.ceil(ordinary.length / size)}
+                 onPage={setPage} total={ordinary.length} pageSize={size} sizeOptions={PAGE_SIZES}
                  onPageSize={(next) => { setSize(next); setPage(1); }} />
         </>
-      ) : <p class="small muted">没有可预览的条目</p>}
+      )}
+      {preview.items.length === 0 && <p class="small muted">没有可预览的条目</p>}
     </section>
   );
 }
@@ -1131,6 +1143,7 @@ function JobItems({ jobId, name, itemCount, jobStatus, onTitleMenu }: {
   onTitleMenu: TitleMenu;
 }) {
   const [items, setItems] = useState<CreatorItem[]>([]);
+  const [pins, setPins] = useState<CreatorItem[]>([]);
   const [total, setTotal] = useState(0);
   const [phase, setPhase] = useState<'loading' | 'ok' | 'error'>('loading');
   const [err, setErr] = useState('');
@@ -1150,6 +1163,9 @@ function JobItems({ jobId, name, itemCount, jobStatus, onTitleMenu }: {
   const [trimBusy, setTrimBusy] = useState(false);
 
   const pages = Math.max(1, Math.ceil(total / size));
+  const itemTotal = total + pins.length;
+  const visibleItems = [...pins, ...items];
+  const firstError = visibleItems.find((item) => item.error)?.error;
 
   async function load(p: number, s: number, opts?: { silent?: boolean }) {
     const id = ++request.current;
@@ -1157,16 +1173,20 @@ function JobItems({ jobId, name, itemCount, jobStatus, onTitleMenu }: {
     if (!opts?.silent) setPhase('loading');
     else setSwitching(true);
     try {
-      const out = await ownerApi.creatorItems(jobId, (p - 1) * s, s);
+      const out = await ownerApi.creatorItems(jobId, (p - 1) * s, s, undefined, true);
       if (request.current !== id) return;
       // 条目可能被别处改动（重试后变少），页码越界就退回最后一页
-      const last = Math.max(1, Math.ceil(out.total / s));
+      // 过渡期间也接受旧 API 返回的平铺列表。
+      const pinnedItems = out.pinned ?? out.items.filter((item) => item.is_pinned);
+      const normalTotal = out.pinned ? out.total : Math.max(0, out.total - pinnedItems.length);
+      const last = Math.max(1, Math.ceil(normalTotal / s));
       if (p > last) {
         setPage(last);
         return;
       }
-      setItems(out.items);
-      setTotal(out.total);
+      setItems(out.items.filter((item) => !item.is_pinned));
+      setPins(pinnedItems);
+      setTotal(normalTotal);
       setPhase('ok');
     } catch (e) {
       if (request.current !== id) return;
@@ -1192,7 +1212,6 @@ function JobItems({ jobId, name, itemCount, jobStatus, onTitleMenu }: {
     for (;;) {
       const out = await ownerApi.creatorItems(jobId, acc.length, 100);
       acc.push(...out.items);
-      setTotal(out.total);
       guard += 1;
       if (out.items.length === 0 || acc.length >= out.total || guard > 100) break;
     }
@@ -1302,8 +1321,8 @@ function JobItems({ jobId, name, itemCount, jobStatus, onTitleMenu }: {
 
   async function downloadAll() {
     setNote('');
-    let all = items;
-    if (items.length < total) {
+    let all = visibleItems;
+    if (visibleItems.length < itemTotal) {
       setNote('正在取回全部条目…');
       try {
         all = await fetchAll();
@@ -1336,14 +1355,97 @@ function JobItems({ jobId, name, itemCount, jobStatus, onTitleMenu }: {
       + `${failed ? `，${failed} 条取不到流` : ''}。`);
   }
 
+  const renderItem = (i: CreatorItem) => (
+    <li class={i.is_pinned ? 'item-row batch-pinned-row' : 'item-row'} key={i.id}>
+      {!i.is_pinned && <span class="item-no">{i.seq ?? '—'}</span>}
+      <span class="item-title">
+        <span class="batch-title-scroll" tabIndex={0} title={i.title}
+              onContextMenu={(event) => {
+                event.preventDefault();
+                onTitleMenu(event.currentTarget, i.title, event.clientX, event.clientY);
+              }}
+              onKeyDown={(event) => {
+                if (event.key !== 'ContextMenu' && !(event.shiftKey && event.key === 'F10')) return;
+                event.preventDefault();
+                const rect = event.currentTarget.getBoundingClientRect();
+                onTitleMenu(event.currentTarget, i.title, rect.left, rect.bottom);
+              }}>
+          {i.title}
+        </span>
+        {/* 手机下载的任务里服务器只记账、不下载，pending 会一直是 pending——所以「待处理」不显示，
+            只有真落了盘或失败才有标记。标记放在标题右边，标题的起点才不会因它左右跳。 */}
+        {i.stored && <span class="tag ok" title="服务器上已经有一份，点下载直接从服务器取">已在服务器</span>}
+        {!i.stored && i.download_state === 'failed' && <span class="tag bad">失败</span>}
+        {/* 被配额淘汰/缓存过期清掉的行：文件没了但条目还在，鼠标悬停能看到原因 */}
+        {!i.stored && i.store_error && <span class="tag warn" title={i.store_error}>已清理</span>}
+      </span>
+      <span class="small muted nowrap">{fmtDuration(i.duration_sec)}</span>
+      <span class="small muted nowrap batch-item-date">{i.published_at ? fmtTime(i.published_at) : '—'}</span>
+      <span class="small muted nowrap batch-item-date">{fmtTime(i.stored_at ?? i.added_at)}</span>
+      <span class="item-act">
+        {/* 被清掉的那条：给它一条回服务器的路（配额不够时服务端会说差多少） */}
+        {!i.stored && i.store_error && (
+          <button
+            type="button"
+            class="btn btn-ghost small nowrap"
+            title={i.store_error}
+            disabled={busyId !== '' || run !== null}
+            onClick={() => void restore(i)}
+          >
+            {busyId === i.video_id ? '提交中…' : '存回服务器'}
+          </button>
+        )}
+        {Object.keys(i.files ?? {}).map((f) => (
+          <button
+            type="button"
+            class="fmt-chip"
+            title={`下载 ${FORMAT[f] ?? f} 这一版`}
+            disabled={busyId !== '' || run !== null}
+            onClick={() => void one(i, f)}
+          >
+            {FORMAT[f] ?? f}
+          </button>
+        ))}
+        <button
+          type="button"
+          class="btn btn-ghost small nowrap"
+          disabled={busyId === i.video_id || run !== null}
+          onClick={() => void one(i)}
+        >
+          {busyId === i.video_id ? '检查中…' : '下载'}
+        </button>
+        <button
+          type="button"
+          class="btn btn-ghost small nowrap"
+          disabled={trimBusy || run !== null}
+          title="剪辑这一条（服务器上没有文件时会先取回原件）"
+          onClick={() => void openTrim([i])}
+        >
+          剪辑
+        </button>
+      </span>
+    </li>
+  );
+
+  const itemHeader = (pinned: boolean) => (
+    <div class={`item-head small muted${pinned ? ' batch-pinned-row' : ''}`}>
+      {!pinned && <span class="item-no">序号</span>}
+      <span>标题</span>
+      <span>时长</span>
+      <span class="batch-item-date">发布</span>
+      <span class="batch-item-date">提取</span>
+      <span />
+    </div>
+  );
+
   return (
     <section class={`batch-panel batch-items items${switching ? ' switching' : ''}`} aria-label={`${name}的任务条目`}>
       <div class="batch-panel-head">
         <div>
           <h3>任务条目</h3>
-          {phase === 'ok' && <span class="small muted">共 {total} 条</span>}
+          {phase === 'ok' && <span class="small muted">共 {itemTotal} 条</span>}
         </div>
-        {phase === 'ok' && items.length > 0 && (
+        {phase === 'ok' && visibleItems.length > 0 && (
           <div class="batch-item-actions">
             {run ? (
               <div class="row-actions">
@@ -1355,14 +1457,14 @@ function JobItems({ jobId, name, itemCount, jobStatus, onTitleMenu }: {
             ) : (
               <div class="row-actions">
                 <button type="button" class="btn small" disabled={busyId !== ''} onClick={() => void downloadAll()}>
-                  下载全部（{total || items.length} 条）
+                  下载全部（{itemTotal} 条）
                 </button>
                 {/* 批量剪辑按任务的媒体类型走：一个任务只产出一类，所以不用再分音频/视频 */}
                 <button type="button" class="btn btn-outline small"
-                        disabled={trimBusy || run !== null || items.length === 0}
+                        disabled={trimBusy || run !== null}
                         title="对任务里的全部条目套用同一套裁剪，名字可以逐个改"
                         onClick={() => void openTrim('all')}>
-                  {trimBusy ? '准备中…' : `批量剪辑（${total || items.length} 条）`}
+                  {trimBusy ? '准备中…' : `批量剪辑（${itemTotal} 条）`}
                 </button>
               </div>
             )}
@@ -1371,100 +1473,27 @@ function JobItems({ jobId, name, itemCount, jobStatus, onTitleMenu }: {
       </div>
       {phase === 'loading' && <Loading what="任务条目" />}
       {phase === 'error' && <ErrorBox message={err} retry={() => void load(page, size)} />}
-      {phase === 'ok' && items.length === 0 && <p class="small muted">暂无条目</p>}
-      {phase === 'ok' && items.length > 0 && (
+      {phase === 'ok' && visibleItems.length === 0 && <p class="small muted">暂无条目</p>}
+      {phase === 'ok' && visibleItems.length > 0 && (
         <>
         {note && <p class="small muted" role="status">{note}</p>}
-        <div class="item-head small muted">
-          <span class="item-no">序号</span>
-          <span>标题</span>
-          <span>时长</span>
-          <span>发布</span>
-          <span>提取</span>
-          <span />
-        </div>
-        <ul class="plain tight">
-          {items.map((i) => (
-            <li class="item-row" key={i.id}>
-              {/* 置顶作品不占序号：序号列显示「置顶」标签；普通作品显示全局序号（后端算好，跨页稳定） */}
-              <span class="item-no" aria-hidden="true">
-                {i.is_pinned ? <span class="tag pin-tag">置顶</span> : (i.seq ?? '—')}
-              </span>
-              <span class="item-title">
-                <span class="batch-title-scroll" tabIndex={0} title={i.title}
-                      onContextMenu={(event) => {
-                        event.preventDefault();
-                        onTitleMenu(event.currentTarget, i.title, event.clientX, event.clientY);
-                      }}
-                      onKeyDown={(event) => {
-                        if (event.key !== 'ContextMenu' && !(event.shiftKey && event.key === 'F10')) return;
-                        event.preventDefault();
-                        const rect = event.currentTarget.getBoundingClientRect();
-                        onTitleMenu(event.currentTarget, i.title, rect.left, rect.bottom);
-                      }}>
-                  {i.title}
-                </span>
-                {/* 手机下载的任务里服务器只记账、不下载，pending 会一直是 pending——所以「待处理」不显示，
-                    只有真落了盘或失败才有标记。标记放在标题右边，标题的起点才不会因它左右跳。 */}
-                {i.stored && <span class="tag ok" title="服务器上已经有一份，点下载直接从服务器取">已在服务器</span>}
-                {!i.stored && i.download_state === 'failed' && <span class="tag bad">失败</span>}
-                {/* 被配额淘汰/缓存过期清掉的行：文件没了但条目还在，鼠标悬停能看到原因 */}
-                {!i.stored && i.store_error && <span class="tag warn" title={i.store_error}>已清理</span>}
-              </span>
-              <span class="small muted nowrap">{fmtDuration(i.duration_sec)}</span>
-              <span class="small muted nowrap">{i.published_at ? fmtTime(i.published_at) : '—'}</span>
-              <span class="small muted nowrap">{fmtTime(i.stored_at ?? i.added_at)}</span>
-              <span class="item-act">
-                {/* 被清掉的那条：给它一条回服务器的路（配额不够时服务端会说差多少） */}
-                {!i.stored && i.store_error && (
-                  <button
-                    type="button"
-                    class="btn btn-ghost small nowrap"
-                    title={i.store_error}
-                    disabled={busyId !== '' || run !== null}
-                    onClick={() => void restore(i)}
-                  >
-                    {busyId === i.video_id ? '提交中…' : '存回服务器'}
-                  </button>
-                )}
-                {Object.keys(i.files ?? {}).map((f) => (
-                  <button
-                    type="button"
-                    class="fmt-chip"
-                    title={`下载 ${FORMAT[f] ?? f} 这一版`}
-                    disabled={busyId !== '' || run !== null}
-                    onClick={() => void one(i, f)}
-                  >
-                    {FORMAT[f] ?? f}
-                  </button>
-                ))}
-                <button
-                  type="button"
-                  class="btn btn-ghost small nowrap"
-                  disabled={busyId === i.video_id || run !== null}
-                  onClick={() => void one(i)}
-                >
-                  {busyId === i.video_id ? '检查中…' : '下载'}
-                </button>
-                <button
-                  type="button"
-                  class="btn btn-ghost small nowrap"
-                  disabled={trimBusy || run !== null}
-                  title="剪辑这一条（服务器上没有文件时会先取回原件）"
-                  onClick={() => void openTrim([i])}
-                >
-                  剪辑
-                </button>
-              </span>
-            </li>
-          ))}
-        </ul>
-        {items.some((i) => i.error) && (
-          <p class="small bad-text">失败原因示例：{items.find((i) => i.error)?.error}</p>
+        {pins.length > 0 && (
+          <section class="batch-pinned-group" aria-label="置顶作品">
+            <h4>置顶作品</h4>
+            {itemHeader(true)}
+            <ul class="plain tight">{pins.map(renderItem)}</ul>
+          </section>
         )}
-        <Pager label="条目分页" page={page} pages={pages} onPage={setPage}
-               pageSize={size} sizeOptions={PAGE_SIZES}
-               onPageSize={(next) => { setSize(next); setPage(1); }} />
+        {items.length > 0 && (
+          <>
+            {itemHeader(false)}
+            <ul class="plain tight">{items.map(renderItem)}</ul>
+            <Pager label="条目分页" page={page} pages={pages} onPage={setPage}
+                   pageSize={size} sizeOptions={PAGE_SIZES}
+                   onPageSize={(next) => { setSize(next); setPage(1); }} />
+          </>
+        )}
+        {firstError && <p class="small bad-text">失败原因示例：{firstError}</p>}
         </>
       )}
 
