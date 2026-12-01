@@ -31,9 +31,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.getmedia.app.account.AccountService
 import com.getmedia.app.account.ApiException
-import com.getmedia.app.account.PlatformAuthSession
-import com.getmedia.app.account.PlatformBinding
-import com.getmedia.app.account.PlatformInfo
+import com.getmedia.app.account.SessionStore
+import com.getmedia.app.data.platformauth.PlatformAuthApi
+import com.getmedia.app.data.platformauth.PlatformAuthSession
+import com.getmedia.app.data.platformauth.PlatformBinding
+import com.getmedia.app.data.platformauth.PlatformInfo
 import com.getmedia.app.ui.components.InlineBanner
 import com.getmedia.app.ui.components.PlatformColors
 import com.getmedia.app.ui.components.RoundBadge
@@ -73,6 +75,11 @@ import java.util.Locale
 fun PlatformAuthScreen() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val api = remember { PlatformAuthApi() }
+    // 这组接口走 owner 通道：等级不够时边缘直接回 404（刻意不区分"无权"和"不存在"）。
+    // 先用本地等级挡一道，免得免费账号点进来只看到一句"内容不存在"。
+    val session by SessionStore.current.collectAsState()
+    val entitled = session?.tier?.lowercase() in setOf("full", "admin")
 
     var loading by remember { mutableStateOf(true) }
     var denied by remember { mutableStateOf(false) }
@@ -86,9 +93,14 @@ fun PlatformAuthScreen() {
     var askUnbind by remember { mutableStateOf<PlatformInfo?>(null) }
 
     suspend fun load() {
+        if (!entitled) {
+            loading = false
+            denied = true
+            return
+        }
         try {
-            val list = AccountService.authed { AccountService.api.platforms() }
-            val bound = AccountService.authed { AccountService.api.platformBindings() }
+            val list = AccountService.authed { api.platforms() }
+            val bound = AccountService.authed { api.bindings() }
             platforms = list
             bindings = bound.associateBy { it.platform }
             denied = false
@@ -101,7 +113,7 @@ fun PlatformAuthScreen() {
             loading = false
         }
     }
-    LaunchedEffect(Unit) { load() }
+    LaunchedEffect(entitled) { load() }
 
     fun say(text: String, tone: Int = TONE_INFO) {
         note = text
@@ -111,7 +123,7 @@ fun PlatformAuthScreen() {
     /** 关掉二维码弹窗：会话还挂着就顺手取消，免得服务端留一个 10 分钟的 pending。 */
     fun closeQr(v: QrView) {
         qr = null
-        scope.launch { runCatching { AccountService.api.cancelPlatformAuth(v.sessionId) } }
+        scope.launch { runCatching { api.cancel(v.sessionId) } }
     }
 
     fun startBilibili() {
@@ -119,7 +131,7 @@ fun PlatformAuthScreen() {
             busy = "bilibili"
             note = null
             try {
-                val s = AccountService.api.startPlatformAuth("bilibili", "qr")
+                val s = api.start("bilibili", "qr")
                 qr = QrView(s.sessionId, decodeQrImage(s.qrImage), QR_TEXT["waiting"].orEmpty())
             } catch (e: ApiException) {
                 say(e.message, TONE_BAD)
@@ -136,8 +148,8 @@ fun PlatformAuthScreen() {
         busy = "douyin"
         note = null
         try {
-            val s = AccountService.api.startPlatformAuth("douyin", "app")
-            AccountService.api.submitPlatformCookie(s.sessionId, cookie)
+            val s = api.start("douyin", "app")
+            api.submitCookie(s.sessionId, cookie)
             say("抖音已授权", TONE_OK)
             load()
         } catch (e: ApiException) {
@@ -164,7 +176,7 @@ fun PlatformAuthScreen() {
         while (true) {
             delay(2000)
             val r: PlatformAuthSession = try {
-                AccountService.api.pollPlatformQr(sid)
+                api.pollQr(sid)
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e          // 弹窗被关掉时 effect 会被取消，别把它当网络错误吞掉
             } catch (e: ApiException) {
@@ -324,7 +336,7 @@ fun PlatformAuthScreen() {
                     scope.launch {
                         busy = ask.platform
                         try {
-                            AccountService.api.unbindPlatform(ask.platform)
+                            api.unbind(ask.platform)
                             say("已解除${ask.name}授权", TONE_OK)
                             load()
                         } catch (e: ApiException) {

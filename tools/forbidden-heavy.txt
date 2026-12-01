@@ -33,7 +33,9 @@ ExtractionAgent
 AgentScreen
 AgentOutbox
 PlatformAccount
-PlatformAuth
+# 只拦平台授权的真实实现；裸 "PlatformAuth" 会误伤 OwnerGate 接口里的接缝名
+# （`PlatformAuth` 方法与 `getPlatformAuth` getter 都在 main 的接口里，免费版必须有）。
+re:PlatformAuth(Api|Screen|Session|Service)
 CreatorBatch
 CreatorJob
 creator_jobs
