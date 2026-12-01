@@ -75,7 +75,7 @@ python3 tools/scan_forbidden.py heavy android/app/src/main android/app/src/free 
 | 项 | 现状 |
 |---|---|
 | Android | `free` / `full` 两个包，**0.1.65 / versionCode 66**（构建已出；0.1.60 已装两台手机，0.1.61–0.1.65 待装） |
-| 服务端 | release `20261201-main-2`（确切 SHA 见发布记录 `DEPLOY-SOURCE`），SQLite schema 线上 **25** / 代码 **25**（v24 = 备份去重的 `metadata_backups.content_hash` + 索引；v25 = 网页端剪辑的 `trim_jobs`），运行中 |
+| 服务端 | release `20261201-main-4`（确切 SHA 见发布记录 `DEPLOY-SOURCE`），SQLite schema 线上 **26** / 代码 **26**（v24 = 备份去重的 `metadata_backups.content_hash` + 索引；v25 = 网页端剪辑的 `trim_jobs`；v26 = 剪辑产多份的 `trim_jobs.results_json`），运行中 |
 | 线上协议 | 隐私说明 **v5**、用户协议 **v2**；`LibrarySyncGate.MIN_PRIVACY_FOR_SYNC = 5` |
 | 账号等级 | `free` / `full`（可有时效，默认 6 个月）/ `admin`（唯一 `luckyrichor`，永久） |
 | 测试基线 | Android **full 788 / free 485**（全 0 failed）、网页 vitest **342**、pytest **746 passed / 56 skipped** |
@@ -203,6 +203,19 @@ python3 tools/scan_forbidden.py heavy android/app/src/main android/app/src/free 
   流水账写 `docs/STATUS.local.md`（本机，不入库）。CLAUDE.md 只有一行 `@AGENTS.md`，不重复维护正文。
 
 ## 更新日志
+
+- 2026-12-01：**剪辑可以一次出多种格式，快捷剪辑改成两个秒数参数**（API + 管理台一起发布，schema 26）。
+  用户否掉了第一版快捷剪辑的三个按钮和连点累加，改成两个数值参数：开头剪 x 秒、结尾剪 y 秒，可以为 0
+  或小数、上下步进 0.5、填完即生效，然后直接另存或覆盖；按钮全部删掉。「覆盖服务器文件」→「覆盖原文件」、
+  「另存为新视频/音频」→「另存为新文件」。新增输出格式多选：剪音频给 `m4a/mp3/flac/wav`，剪视频给
+  `mp4/mkv/webm` + 上面四个，默认跟源文件容器一样（`/v2/trim/waveform` 新返回 `format`）。
+  `POST /v2/trim` 收 `formats`，schema 26 加 `trim_jobs.results_json`：另存时每份一条条目（多份时第 2 份起
+  叫「名称（mp3）」），覆盖时**同类型那份写回原条目、其余另存**（曲库条目勾了却没有同类型格式 → 409
+  `no_matching_format`，前端禁用提交并说明）。容器没变的那份复用同一文件，不白跑 ffmpeg。
+  产物 `index-DiSOPCb_.js` / `style-D_cVqyu3.css`（gzip 89.2 KB，上限 90，余量 0.8 KB，再涨就按路由拆包）；
+  `test_trim.py` 30 例、pytest 762 passed / 56 skipped，vitest **352**。
+  部署前用新 release 的 venv 把线上库拷到 `/tmp` 干跑迁移（25 → 26，老数据不受影响），再用 ffmpeg
+  生成 6 秒视频冒烟多格式链路。
 
 - 2026-12-01：语音合成的分离、转换支持就绪 MP4，Windows Worker 提取首条音轨后交给 GPU 流程。训练仍收音频或 ZIP。任务按创建时间从新到旧，同秒按新增顺序倒序。API、管理台和 Windows Worker 一起发布。
 - 2026-12-01：**剪辑弹窗交互补齐 + 快捷剪辑**（只换管理台静态产物，release 与服务端未动）。
