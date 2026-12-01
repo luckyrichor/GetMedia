@@ -48,6 +48,13 @@ interface Row { key: string; id: number | null; status: string; error: string }
 const ZOOMS = [1, 2, 4, 8, 16, 32, 64];
 /** 与服务端 `MIN_SEGMENT_MS` 一致：短于这个值切出来是爆音或空文件 */
 const MIN_MS = 200;
+/** 快捷剪辑的两个框只认「非负的十进制秒数」：空串（正在删）、`0`、`12`、`3.5`。
+ *
+ *  以前这两个框是 `type="number" min="0"`，但浏览器并不拦负号——填 `-5` 会留在框里，
+ *  而 `applyQuick` 里 `secs < 0` 直接 return，段一点没变：看起来生效了，其实没有。
+ *  现在换成文本框自己守：非法字符当场退回（框里根本不会出现负号），
+ *  `inputMode="decimal"` 保证手机上弹的仍是数字键盘。 */
+const QUICK_SECS = /^(\d{1,6}(?:\.\d{0,3})?)?$/;
 /** 裁剪能产出的格式：音频只给音频；视频两种都给（"剪一段顺便抽条音轨"）。 */
 const VIDEO_OUT = ['mp4', 'mkv', 'webm'];
 const AUDIO_OUT = ['m4a', 'mp3', 'flac', 'wav'];
@@ -513,6 +520,18 @@ function TrimBody({ targets, first, onClose, onDone }: {
     });
   }
 
+  /** 快捷剪辑的输入闸门：`QUICK_SECS` 不过就把框里的字退回上一次的合法值。
+   *
+   *  退回而不是「过滤掉非法字符」——把 `-5` 变成 `5` 是**悄悄改了意思**，
+   *  用户以为填的是负五秒。这里让它干脆不进去。 */
+  function onQuickInput(which: 'head' | 'tail', el: HTMLInputElement) {
+    if (!QUICK_SECS.test(el.value)) {
+      el.value = which === 'head' ? headText : tailText;
+      return;
+    }
+    applyQuick(which, el.value);
+  }
+
   function addSegment() {
     if (total <= 0) return;
     const at = Math.min(Math.max(position, 0), total);
@@ -742,6 +761,14 @@ function TrimBody({ targets, first, onClose, onDone }: {
   const heading = single ? `剪辑${noun}` : '批量剪辑';
   const subtitle = single ? (first.title || '未命名') : `${targets.length} 个文件`;
 
+  /** 起点/终点框里的字认不出来时把边框染红。
+   *
+   *  失焦会 `commitBound` 回滚到当前段的值（不会把错值带进提交），但以前**一声不响**：
+   *  填了 `1:99` 或者手滑打成 `1：2o`，框自己变回去了，用户不知道是格式问题。
+   *  边框红着至少能告诉人「这格不对」。 */
+  const startBad = parseMs(editStart) === null;
+  const endBad = parseMs(editEnd) === null;
+
   /** 逐个改名的序号：只数普通条目，置顶那几行是 `null`（渲染成「置顶」）。
    *  跟创作者页的 `seq` 一个口径——置顶不占号，所以普通条目的序号是连续的、不跳号。 */
   const ordinals: (number | null)[] = (() => {
@@ -881,18 +908,22 @@ function TrimBody({ targets, first, onClose, onDone }: {
 
           {activeSeg && (
             <div class="trim-times">
-              <label class="field">
+              <label class={startBad ? 'field is-bad' : 'field'}>
                 <span>起点 分:秒.毫秒</span>
                 <input type="text" value={editStart} aria-label="第几段起点" inputMode="numeric"
+                       aria-invalid={startBad || undefined}
+                       title="格式是 mm:ss.mmm，比如 01:23.500；填错会退回原来的值"
                        onInput={(e) => setEditStart((e.target as HTMLInputElement).value)}
                        onBlur={(e) => commitBound('start', (e.target as HTMLInputElement).value)}
                        onKeyDown={(e) => {
                          if (e.key === 'Enter') commitBound('start', (e.target as HTMLInputElement).value);
                        }} />
               </label>
-              <label class="field">
+              <label class={endBad ? 'field is-bad' : 'field'}>
                 <span>终点 分:秒.毫秒</span>
                 <input type="text" value={editEnd} aria-label="第几段终点" inputMode="numeric"
+                       aria-invalid={endBad || undefined}
+                       title="格式是 mm:ss.mmm，比如 03:24.000；填错会退回原来的值"
                        onInput={(e) => setEditEnd((e.target as HTMLInputElement).value)}
                        onBlur={(e) => commitBound('end', (e.target as HTMLInputElement).value)}
                        onKeyDown={(e) => {
@@ -927,14 +958,16 @@ function TrimBody({ targets, first, onClose, onDone }: {
             <span class="small muted">快捷剪辑 · 按秒裁剪开头和结尾</span>
             <div class="trim-quick-row">
               <span>裁剪开头</span>
-              <input type="number" min="0" step="0.5" value={headText}
+              <input type="text" inputMode="decimal" value={headText}
                      aria-label="裁剪开头秒数" disabled={total <= 0}
-                     onInput={(e) => applyQuick('head', (e.target as HTMLInputElement).value)}
+                     title="填非负的秒数，可以带小数（比如 2 或 0.5）"
+                     onInput={(e) => onQuickInput('head', e.currentTarget)}
                      onBlur={() => syncQuick(segments)} />
               <span>秒，结尾</span>
-              <input type="number" min="0" step="0.5" value={tailText}
+              <input type="text" inputMode="decimal" value={tailText}
                      aria-label="裁剪结尾秒数" disabled={total <= 0}
-                     onInput={(e) => applyQuick('tail', (e.target as HTMLInputElement).value)}
+                     title="填非负的秒数，可以带小数（比如 3 或 1.5）"
+                     onInput={(e) => onQuickInput('tail', e.currentTarget)}
                      onBlur={() => syncQuick(segments)} />
               <span>秒</span>
             </div>

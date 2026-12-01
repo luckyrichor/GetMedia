@@ -172,6 +172,51 @@ describe('定时任务', () => {
     expect(body.n).toBeNull();
   });
 
+  test('条数只收正整数：小数被拦住，一个请求都不发', async () => {
+    server(ownerRoutes({
+      [LIST]: { json: { schedules: [] } },
+      'POST /v2/schedules': { json: schedule({ name: '小数任务', limit_n: 3 }) },
+    }));
+    mount('/schedules');
+    await until(() => text().includes('还没有定时任务'));
+
+    const name = document.querySelectorAll('input[type="text"]')[0] as HTMLInputElement;
+    const who = document.querySelectorAll('input[type="text"]')[1] as HTMLInputElement;
+    await act(async () => {
+      name.value = '小数任务';
+      name.dispatchEvent(new Event('input', { bubbles: true }));
+      who.value = '12345';
+      who.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+
+    // 2.5 以前能过校验（`Number('2.5') > 0` 成立），发出去服务端按 int 解析直接 422
+    const n = document.querySelector('input[type="number"]') as HTMLInputElement;
+    await act(async () => {
+      n.value = '2.5';
+      n.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await click(button('新建定时任务'));
+    await until(() => text().includes('之间的整数'));
+    expect(calls.some((c) => c.method === 'POST')).toBe(false);
+
+    // 负数、0、字母同理；换成 3 就放行
+    for (const bad of ['-3', '0', '']) {
+      await act(async () => {
+        n.value = bad;
+        n.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      await click(button('新建定时任务'));
+      await until(() => text().includes('之间的整数'));
+      expect(calls.some((c) => c.method === 'POST')).toBe(false);
+    }
+    await act(async () => {
+      n.value = '3';
+      n.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await click(button('新建定时任务'));
+    await until(() => calls.some((c) => c.method === 'POST'));
+  });
+
   test('删除要二次确认；取消就什么都不发', async () => {
     server(ownerRoutes({
       [LIST]: { json: { schedules: [schedule()] } },

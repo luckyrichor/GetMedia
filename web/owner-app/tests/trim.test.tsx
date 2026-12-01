@@ -438,6 +438,69 @@ describe('剪辑弹窗', () => {
     expect(posted().every((b) => b.mode === 'overwrite')).toBe(true);
   });
 
+  test('快捷剪辑：负号和字母打不进输入框', async () => {
+    server(ownerRoutes({
+      [LIST]: { json: { items: [track(1)], count: 1 } },
+      'GET /v2/trim/waveform': { json: { available: true, buckets: [], duration_sec: 204, cached: false, format: 'm4a' } },
+    }));
+    mount('/library');
+    await until(() => text().includes('曲目 1'));
+    await rowAction('曲目 1', '剪辑');
+    await until(() => dialogText().includes('片段 1'));
+
+    const head = document.querySelector('input[aria-label="裁剪开头秒数"]') as HTMLInputElement;
+    await typeInto(head, '2');
+    await until(() => timeInput('第几段起点').value === '00:02.000');
+
+    // 以前是 type="number"：负号能留在框里，段却没变（applyQuick 里被 `secs < 0` 挡掉），
+    // 看起来生效了其实没有。现在非法字符当场退回，框里还是上一次的合法值。
+    await typeInto(head, '-3');
+    expect(head.value).toBe('2');
+    expect(timeInput('第几段起点').value).toBe('00:02.000');
+
+    await typeInto(head, '2x');
+    expect(head.value).toBe('2');
+    expect(timeInput('第几段起点').value).toBe('00:02.000');
+
+    const tail = document.querySelector('input[aria-label="裁剪结尾秒数"]') as HTMLInputElement;
+    await typeInto(tail, '3');
+    await until(() => timeInput('第几段终点').value === '03:21.000');
+    await typeInto(tail, '-1');
+    expect(tail.value).toBe('3');
+    expect(timeInput('第几段终点').value).toBe('03:21.000');
+
+    // 清空是允许的（正在删），失焦后回填成实际值
+    await typeInto(tail, '');
+    expect(tail.value).toBe('');
+    await blur(tail);
+    await until(() => tail.value === '3');
+  });
+
+  test('起点/终点填错：边框标红，失焦退回原值', async () => {
+    server(ownerRoutes({
+      [LIST]: { json: { items: [track(1)], count: 1 } },
+      'GET /v2/trim/waveform': { json: { available: true, buckets: [], duration_sec: 204, cached: false, format: 'm4a' } },
+    }));
+    mount('/library');
+    await until(() => text().includes('曲目 1'));
+    await rowAction('曲目 1', '剪辑');
+    await until(() => dialogText().includes('片段 1'));
+
+    const start = timeInput('第几段起点');
+    const field = () => start.closest('.field') as HTMLElement;
+    expect(field().className).not.toContain('is-bad');
+
+    // `-1:00` / `1:99` 都解析不出来：边框标红，告诉人这格不对
+    await typeInto(start, '-1:00');
+    expect(field().className).toContain('is-bad');
+    expect(start.getAttribute('aria-invalid')).toBe('true');
+
+    await blur(start);
+    await until(() => start.value === '00:00.000');
+    expect(field().className).not.toContain('is-bad');
+    expect(start.getAttribute('aria-invalid')).toBeNull();
+  });
+
   test('名称为空就不让开始', async () => {
     server(ownerRoutes({
       [LIST]: { json: { items: [track(1)], count: 1 } },

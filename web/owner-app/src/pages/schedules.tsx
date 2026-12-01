@@ -14,6 +14,14 @@ import { MultiSelect, Select } from '../select';
 import { DateInput, Empty, ErrorBox, fmtTime, Loading, relTime } from '../ui';
 
 const INTERVALS = [60, 360, 720, 1440, 4320, 10080];
+/** 跟批量提取页同一套上限：条数上限是页面自己的约束，起点上限来自服务端
+ *  `creator_max_start`（默认 500，超了会 `bad_range`）。 */
+const MAX_N = 100000;
+const MAX_START = 500;
+/** 正整数判定：`Number('2.5') > 0` 也成立，光比大小会把小数放进请求里，
+ *  服务端按 int 解析直接 422，用户看到的是一句读不懂的报错。 */
+const isPosInt = (v: string, max: number) => /^\d+$/.test(v.trim())
+  && Number(v) >= 1 && Number(v) <= max;
 
 /** 一条定时任务每次会产出哪些格式；v23 之前建的老任务没有 formats，按媒体类型给默认值。 */
 function formatsText(s: Schedule): string {
@@ -66,12 +74,12 @@ export function SchedulesPage() {
       setErr('名字和博主要都填');
       return;
     }
-    if (mode === 'latest_n' && !(Number(n) > 0)) {
-      setErr('最近 N 条要填一个正整数');
+    if (mode === 'latest_n' && !isPosInt(n, MAX_N)) {
+      setErr(`最近 N 条要填 1–${MAX_N} 之间的整数`);
       return;
     }
-    if (mode === 'from_start' && !(Number(startNo) > 0)) {
-      setErr('指定起点要填一个正整数起点序号');
+    if (mode === 'from_start' && !isPosInt(startNo, MAX_START)) {
+      setErr(`起点序号要填 1–${MAX_START} 之间的整数`);
       return;
     }
     setBusy(true);
