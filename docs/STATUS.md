@@ -20,6 +20,38 @@
 > [PLAN.md](PLAN.md) §15-7；本机的取证与部署流水账在 `docs/STATUS.local.md`（不入库）。
 > 下面几段是 11-29 及更早的里程碑，按时间倒序保留。
 
+最近一轮（服务端 + 管理台 + APK 0.1.67）：**手机端加「平台授权」：抖音在 App 内登录、B 站扫码**。
+① 抖音的网页登录只认桌面 UA（手机 UA 打开首页被重定向到「下载 App」落地页，`/passport/web/login/` 直接回
+「非法应用」22），登录接口还要 Argus 签名，服务端算不出来——扫码这条路对抖音走不通。改成在 App 里开一个
+**只有抖音网页的全屏 WebView**：桌面 UA + `loadWithOverviewMode=false`（按 1:1 渲染；打开 overview 会把
+980px 宽的桌面页压进手机屏、约 0.42 倍，字小到看不清），用户用手机号 + 验证码自己登录，App 从系统
+`CookieManager` 读到 httpOnly 的 `sessionid` 后交给服务端——抖音自己的 JS 在跑，签名自然是对的。进页面时
+**先清掉抖音旧 Cookie**：否则上一次留下的过期 sessionid 会被当成"已登录"立刻交回去，存进去是一份死凭据，
+批量提取照样失败。页面没有任何标题栏/提示文字，登录成功自己关掉。
+② 新页面「我的 → 平台授权」：B 站扫码（服务端出码 + 2 秒轮询 `qr/poll`，确认后 Cookie 直接落到服务端，
+不经过手机）、抖音进 WebView 登录、已授权/未授权状态与解除绑定；成功后提示「已授权」。两个平台各自上传，
+都授权就都记在账号名下（`creator-cookies/<平台>.<user_id>.txt`，批量提取优先用自己那份）。**App 内不再有
+粘贴 Cookie**（手机上粘贴既难操作又容易贴坏），管理台保留作为备用方式，并在页头加了一段「推荐在 App 里
+授权」的指引。
+③ 服务端新增 `method=app`：与 `cookie` 走同一个 `_save()`，只把 `source` 记成 `app`，管理台据此显示
+「App 内登录」；`PLATFORMS` 的 `methods`/`hint` 同步改。schema 不变（仍 27）。
+④ **这组接口走 owner 通道**：它们挂在 `require_tier(*FULL_TIERS)` 下，而 `/getmedia/api` 在边缘只有免费路由
+白名单（不在其中一律 404），所以新增 `data/platformauth/PlatformAuthApi.kt` 用
+`BuildConfig.OWNER_SERVER_BASE`，与 `CreatorApi` 同一条通道、同一把会话令牌。界面先按本地 tier 挡一道——
+免费账号在边缘会被回成 404（边缘刻意不区分"无权"与"不存在"），不先挡就是一句莫名其妙的「内容不存在」。
+⑤ `OwnerGate` 加 `platformAuth` 闸门：免费版连入口都没有。free APK 反编译校验 `PlatformAuthApi` /
+`DouyinAuthActivity` 各 **0** 处，full 分别 24 / 13 处；`tools/forbidden-heavy.txt` 的裸词 `PlatformAuth`
+改成 `re:PlatformAuth(Api|Screen|Session|Service)`——接口里的接缝名（`PlatformAuth` 方法、`getPlatformAuth`
+getter）本来就在 `main` 里，跟 `Recreation` 那条同一个理由。
+⑥ APK **0.1.67 / vc 68**（free + full）：SHA-256 `full` = `0ea77e18…ef43da`、`free` = `61989eea…6d7c64`。
+管理台产物 `index-CQef1nJD.js` / `style-CMcK19ln.css`（首包 gzip **84.1 KB**，上限 90）。
+⑦ 测试：pytest **771**（+1：`test_app_method_is_cookie_path_with_its_own_source`——app 会话不出二维码、
+来源记 `app`、拿它去轮询要 409）、vitest **362**、Android 单测 free/full 两个风味全过
+（`testFreeDebugUnitTest` / `testFullDebugUnitTest`；release 变体那 65 条失败是 `ui-test-manifest` 只挂
+debug 的老问题，与本次改动无关）。部署：release `20261201-main-8`（`cp -a` 自 `main-7`，只换
+`platform_auth*.py` 与测试，无需迁移），管理台换产物，`/etc/getmedia/release.json` 指到 0.1.67、
+两个 APK 落到 `/var/www/getmedia/download/`。
+
 最近一轮（服务端 + 管理台 + APK 0.1.66）：**保留期改成 7 天、管理台拆包、发 0.1.66**。
 ① 失败上报的记录与日志文件保留期从 30 天改成 **7 天**（用户要求）：新增 `diagnostics_retention_days`（默认 7，`GETMEDIA_DIAGNOSTICS_RETENTION_DAYS` 可调），`RETENTION_TARGETS` 里 `extraction_failures` 指向它，`prune_logs` 用同一个 cut，两者口径一致——7 天前的上报既没有行、也没有文件，不会出现「有记录点开日志 404」。
 ② **管理台拆包**：`trim.tsx`（剪辑弹窗）改成动态 chunk，新增 `trim-host.tsx` 做 loader——没用 `preact/compat` 的 `lazy` + `Suspense`，因为 compat 那层自己就要几 KB，拆出来的空间正好被它吃回去。两级体验：chunk 已到手（按钮 hover/focus 预热过）就同步渲染、跟拆包前一样；没到手就先渲染 null，几十毫秒后出弹窗。首包 gzip **89.7 → 83.8 KB**，按需 chunk 7.7 KB。`size.mjs` 同步改成**只算首包**（index.html 直接引用的 js/css），按需 chunk 单列打印——不然拆了包红线还是按合计算，等于白拆。
