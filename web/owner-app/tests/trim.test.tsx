@@ -341,7 +341,7 @@ describe('剪辑弹窗', () => {
     expect(posted().every((b) => JSON.stringify(b.segments) === JSON.stringify([[0, 40_000]]))).toBe(true);
   });
 
-  test('覆盖时才有「原文件名覆盖」：点一下名称回到原文件名', async () => {
+  test('覆盖时才有「原文件名覆盖」：点完再切回另存，名字补回「（剪辑）」', async () => {
     let nextId = 20;
     server(ownerRoutes({
       [LIST]: { json: { items: [track(1), track(2)], count: 2 } },
@@ -365,16 +365,40 @@ describe('剪辑弹窗', () => {
     expect(timeInput('曲目 1 的名称').value).toBe('曲目 1（剪辑）');
     expect(document.querySelector('.trim-orig-name')).toBeNull();
 
-    // 选了覆盖才出现
+    // 选了覆盖才出现，名字先不动（要用户自己点）
     await toggle('覆盖原文件');
     await until(() => document.querySelector('.trim-orig-name') !== null);
+    expect(timeInput('曲目 1 的名称').value).toBe('曲目 1（剪辑）');
+
+    // 点按钮 → 原名
     await click(document.querySelector('.trim-orig-name') as Element);
     await until(() => timeInput('曲目 1 的名称').value === '曲目 1');
     expect(timeInput('曲目 2 的名称').value).toBe('曲目 2');
 
+    // 再切回另存 → 名称补回「（剪辑）」，否则另存出来的条目和原条目同名
+    await toggle('另存为新文件');
+    await until(() => timeInput('曲目 1 的名称').value === '曲目 1（剪辑）');
+    expect(timeInput('曲目 2 的名称').value).toBe('曲目 2（剪辑）');
+
+    // 再切回覆盖 → 依然是「（剪辑）」：不管怎么切，默认永远带后缀，
+    // 只有点「原文件名覆盖」才会变原名
+    await toggle('覆盖原文件');
+    expect(timeInput('曲目 1 的名称').value).toBe('曲目 1（剪辑）');
+    expect(timeInput('曲目 2 的名称').value).toBe('曲目 2（剪辑）');
+
+    // 手改过名字之后再切模式，改过的不动
+    await typeInto(timeInput('曲目 2 的名称'), '我自己起的名字');
+    await until(() => timeInput('曲目 2 的名称').value === '我自己起的名字');
+    await toggle('覆盖原文件');
+    expect(timeInput('曲目 1 的名称').value).toBe('曲目 1（剪辑）');
+    expect(timeInput('曲目 2 的名称').value).toBe('我自己起的名字');
+
+    // 再点一次按钮 → 全部回原名，提交的就是原名
+    await click(document.querySelector('.trim-orig-name') as Element);
+    await until(() => timeInput('曲目 1 的名称').value === '曲目 1');
     await click(dialogButton('开始剪辑（2 个）'));
     await until(() => posted().length === 2, 5000);
-    // 列表是「时间最新在前」，曲目 2 先提交；名称都是原名，没有「（剪辑）」
+    // 列表是「时间最新在前」，曲目 2 先提交
     expect(posted().map((b) => b.title)).toEqual(['曲目 2', '曲目 1']);
     expect(posted().every((b) => b.mode === 'overwrite')).toBe(true);
   });

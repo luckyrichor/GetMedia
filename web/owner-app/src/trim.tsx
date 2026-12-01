@@ -94,6 +94,11 @@ function defaultTitle(t: TrimTarget): string {
   return (base ? `${base}（剪辑）` : '剪辑').slice(0, 200);
 }
 
+/** 原文件名（覆盖时「原文件名覆盖」用；空名退回「未命名」，因为空名称过不了校验）。 */
+function originalTitle(t: TrimTarget): string {
+  return (t.title || '').trim().slice(0, 200) || '未命名';
+}
+
 const STAGE_LABEL: Record<string, string> = {
   fetch: '取原件', trim: '剪辑中', convert: '转格式', save: '保存中',
 };
@@ -141,6 +146,9 @@ function TrimBody({ targets, first, onClose, onDone }: {
   const [mode, setMode] = useState<'copy' | 'overwrite'>('copy');
   const [precise, setPrecise] = useState(false);
   const [titles, setTitles] = useState<string[]>(() => targets.map(defaultTitle));
+  /** 名称现在是不是某个预设值（`clip` = 原名（剪辑）、`orig` = 原名、`null` = 用户自己改过）。
+   *  切模式时只有还停在预设上才跟着换，手改过的名字不动。 */
+  const [namePreset, setNamePreset] = useState<'clip' | 'orig' | null>('clip');
   const [editStart, setEditStart] = useState('00:00.000');
   const [editEnd, setEditEnd] = useState('00:00.000');
   const [phase, setPhase] = useState<'edit' | 'running' | 'done'>('edit');
@@ -586,9 +594,18 @@ function TrimBody({ targets, first, onClose, onDone }: {
   }
 
   // ---- 提交 ------------------------------------------------------------
-  /** 覆盖时用回原文件名：默认是「原名（剪辑）」，这个按钮把它改回原名。 */
-  function useOriginalTitles() {
-    setTitles(targets.map((t) => (t.title || '').trim().slice(0, 200) || '未命名'));
+  /** 把名称整体换成某个预设：`clip` = 原名（剪辑）、`orig` = 原文件名。 */
+  function applyNamePreset(kind: 'clip' | 'orig') {
+    setTitles(targets.map(kind === 'clip' ? defaultTitle : originalTitle));
+    setNamePreset(kind);
+  }
+
+  /** 换保存方式。名称只要还停在「原文件名」这个预设上，切哪边都补回「（剪辑）」——
+   *  也就是说默认永远是带后缀的名字，**只有**在覆盖里点「原文件名覆盖」才会变成原名。
+   *  用户手改过的名字（`namePreset === null`）不跟着变。 */
+  function switchMode(next: 'copy' | 'overwrite') {
+    setMode(next);
+    if (namePreset === 'orig') applyNamePreset('clip');
   }
 
   async function start() {
@@ -915,13 +932,13 @@ function TrimBody({ targets, first, onClose, onDone }: {
           <div class="trim-card trim-save">
             <label class="trim-radio">
               <input type="radio" name="trim-mode" checked={mode === 'copy'}
-                     onChange={() => setMode('copy')} />
+                     onChange={() => switchMode('copy')} />
               另存为新文件
             </label>
             <label class={canOverwrite ? 'trim-radio' : 'trim-radio off'}
                    title={canOverwrite ? '' : '这些条目在服务器上没有文件（仅元数据），只能另存'}>
               <input type="radio" name="trim-mode" checked={mode === 'overwrite'}
-                     disabled={!canOverwrite} onChange={() => setMode('overwrite')} />
+                     disabled={!canOverwrite} onChange={() => switchMode('overwrite')} />
               覆盖原文件
             </label>
 
@@ -961,12 +978,12 @@ function TrimBody({ targets, first, onClose, onDone }: {
 
             <div class="trim-titles">
               <div class="trim-titles-head">
-                <span class="small muted">{single ? `${noun}名称` : '逐个改名（可以不一样）'}</span>
+                <span class="small muted">{single ? `${noun}名称` : '逐个改名'}</span>
                 {/* 覆盖才会改到原条目：给一个"用回原文件名"的出口（默认是「原名（剪辑）」） */}
                 {mode === 'overwrite' && (
                   <button type="button" class="trim-pill trim-orig-name"
                           title="把名称改回原文件名，不带「（剪辑）」"
-                          onClick={useOriginalTitles}>
+                          onClick={() => applyNamePreset('orig')}>
                     原文件名覆盖
                   </button>
                 )}
@@ -978,6 +995,7 @@ function TrimBody({ targets, first, onClose, onDone }: {
                          onInput={(e) => {
                            const v = (e.target as HTMLInputElement).value;
                            setTitles((prev) => prev.map((x, j) => (j === i ? v : x)));
+                           setNamePreset(null);   // 手改过就不再跟着模式走
                          }} />
                 </label>
               ))}
