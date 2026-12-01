@@ -21,6 +21,7 @@ from .db import make_engine, migrate
 from .errors import ApiError
 from .feedback import FeedbackService, MAX_IMAGE_BYTES
 from .legal import LegalStore
+from .limits import LimitsStore
 from .release import ReleaseStore
 from .runtime import RuntimeStore
 from .tiers import FULL_TIERS, unprotected_routes
@@ -120,6 +121,10 @@ def create_app(settings: Settings, *, clock=time.time, alerts: AlertSink | None 
                creator_resolver=None, creator_cookies=None, creator_pinned=None,
                qr_login=None) -> FastAPI:
     engine = make_engine(settings.database_path)
+    # 管理台改过的 5 项运行上限：先落到 settings 上，各服务随后拿到的就是"当前值"。
+    # 之后网页再改时由 /v2/admin/limits 就地更新同一个实例（见 limits.apply_live）。
+    limits = LimitsStore(settings.limits_file)
+    settings = limits.apply(settings)
     alerts = alerts or MailAlertSink(engine, settings, clock)
     migrate(engine, settings.database_path, settings.backup_dir, clock())
     legal = LegalStore(engine, settings.legal_dir, alerts, clock)
@@ -135,6 +140,7 @@ def create_app(settings: Settings, *, clock=time.time, alerts: AlertSink | None 
     app.state.settings, app.state.engine, app.state.svc = settings, engine, svc
     app.state.fb = fb
     app.state.legal, app.state.runtime, app.state.alerts, app.state.release = legal, runtime, alerts, release
+    app.state.limits = limits
     app.state.vault = vault
 
     # ---------- 错误与通用头 ----------
@@ -348,6 +354,10 @@ def create_app(settings: Settings, *, clock=time.time, alerts: AlertSink | None 
     # 管理员后台（权限管理 / 邀请码）：全站唯一 admin 才能进
     from .admin_api import register as register_admin_routes
     register_admin_routes(app, require_tier("admin"), engine, svc, clock)
+
+    # 概览页的 5 项运行上限：admin 且 login_name=luckyrichor 才能改，改完立即生效并落盘
+    from .limits_api import register as register_limits_routes
+    register_limits_routes(app, require_tier("admin"), engine, svc, limits, settings, clock)
 
     # 定时抓取（P2c）：每次触发只是建一个批量任务
     from .schedules_api import register as register_schedule_routes

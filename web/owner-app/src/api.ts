@@ -18,6 +18,25 @@ export interface OwnerConfig {
   credential_vault: boolean;
 }
 
+/** 概览页那 5 项运行上限（唯一管理员可改）。口径：秒 / 字节 / 条，与 Settings 字段一致。 */
+export interface OwnerLimits {
+  cache_ttl_seconds: number;
+  cache_quota_bytes: number;
+  archive_quota_bytes: number;
+  creator_max_items: number;
+  creator_max_start: number;
+}
+
+export type LimitField = keyof OwnerLimits;
+
+export interface OwnerLimitsState {
+  values: OwnerLimits;
+  /** 允许区间由服务端给（同一套口径），前端只负责换算成「天 / GB / 条」显示 */
+  ranges: Record<LimitField, { min: number; max: number; hint: string }>;
+  /** 网页改过的项；其余仍来自服务器环境变量 */
+  overrides: LimitField[];
+}
+
 /** `/getmedia/owner/` → `/getmedia/owner`；Vite 的 base 保证部署前缀变了也不用改代码。 */
 export const BASE = (import.meta.env.BASE_URL ?? '/').replace(/\/$/, '');
 /** 公开站根：`/getmedia/`（登录页、退出后的落地页都在那边）。 */
@@ -740,6 +759,12 @@ export const ownerApi = {
   config: () => api.request<OwnerConfig>('GET', '/v2/config/owner'),
   me: () => api.me(),
   logout: () => api.logout(),
+
+  // 概览页的 5 项运行上限（仅 admin 且 login_name=luckyrichor）。
+  // 保存后服务端先落 limits.json、再就地更新运行中的配置，下一个请求就按新值算。
+  limits: () => api.request<OwnerLimitsState>('GET', '/v2/admin/limits'),
+  setLimits: (patch: Partial<OwnerLimits>) =>
+    api.request<OwnerLimitsState>('PUT', '/v2/admin/limits', patch),
 
   // 权限管理（仅 admin）。改等级/改密码/停用都会吊销目标账号的全部会话。
   adminAccounts: (q: AdminAccountsQuery = {}) => {

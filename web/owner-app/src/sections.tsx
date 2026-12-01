@@ -7,12 +7,10 @@
  * 权限管理、邀请码、反馈邮件箱、库维护四栏带 `adminOnly`：`full` 账号能进管理台，
  * 但看不到、手输地址也进不去（`app.tsx` 的 Shell 直接按「页面不存在」处理）；
  * 前两栏服务端另有 `require_tier("admin")` 兜底。
+ *
+ * 概览页不在这里：它的 5 张上限卡对唯一管理员可改，实现在 `pages/overview.tsx`。
  */
 import { isAdmin } from '@shared/api';
-import type { OwnerConfig } from './api';
-import { Link } from './router';
-import { NumUnit, PageHead } from './ui';
-import { SectionIcon } from './icons';
 
 export interface Section {
   path: string;
@@ -234,80 +232,6 @@ export function visibleSections(tier: string | null | undefined, loginName?: str
   const admin = isAdmin(tier);
   return SECTIONS.filter(
     (s) => (!s.adminOnly || admin) && (!s.adminLogin || s.adminLogin === loginName),
-  );
-}
-
-const GB = 1024 ** 3;
-
-/** 体积拆成「数字 + 单位」两段：卡片里数字与单位字号不同，得分开给样式。
- *  口径与原来的 `fmtGB` 一致（整 GB 不带小数，否则留一位）。 */
-const gbParts = (b: number) => ({ num: (b / GB).toFixed(b % GB === 0 ? 0 : 1), unit: 'GB' });
-
-/** 缓存时长：整天说「天」，否则说「小时」（与原来的 `fmtTTL` 同一套口径）。 */
-const ttlParts = (s: number) =>
-  (s % 86400 === 0 ? { num: String(s / 86400), unit: '天' } : { num: String(Math.round(s / 3600)), unit: '小时' });
-
-/** 概览：五张只读的配置卡（值全部来自 `/v2/config/owner`，服务端定，页面上改不了）
- *  + 一排「栏目」入口卡。卡片不做 hover 抬升与手型光标——它们点了没反应，
- *  长得像按钮就会骗人。 */
-export function Overview({ cfg, tier, loginName }: { cfg: OwnerConfig; tier: string; loginName: string }) {
-  const ttl = ttlParts(cfg.cache_ttl_seconds);
-  const cache = gbParts(cfg.cache_quota_bytes);
-  const archive = gbParts(cfg.archive_quota_bytes);
-  return (
-    <>
-      <PageHead title="概览" />
-
-      <div class="cards">
-        <div class="metric">
-          <div class="metric-k">媒体缓存时间</div>
-          <div class="metric-v"><NumUnit num={ttl.num} unit={ttl.unit} /></div>
-        </div>
-        <div class="metric">
-          <div class="metric-k">媒体缓存上限</div>
-          <div class="metric-v"><NumUnit num={cache.num} unit={cache.unit} /></div>
-        </div>
-        <div class="metric">
-          <div class="metric-k">媒体存储上限</div>
-          <div class="metric-v"><NumUnit num={archive.num} unit={archive.unit} /></div>
-        </div>
-        <div class="metric">
-          <div class="metric-k">最近 N 条上限</div>
-          <div class="metric-v"><NumUnit num={cfg.creator.max_items} unit="条" /></div>
-        </div>
-        <div class="metric">
-          <div class="metric-k">提取起点上限</div>
-          <div class="metric-v"><NumUnit num={cfg.creator.max_start} unit="条" /></div>
-        </div>
-      </div>
-
-      {!cfg.credential_vault && (
-        <div class="alert warn">
-          凭据保险箱不可用（服务器未配置 <code>GETMEDIA_CRED_KEY</code>）。平台授权页会全程只读，
-          已有的 Cookie 也无法解密。需要先在服务器上配置密钥并重启 API。
-        </div>
-      )}
-
-      <section class="ov-section" aria-labelledby="ov-sections">
-        <h2 id="ov-sections">栏目</h2>
-        <ul class="sec-grid">
-          {visibleSections(tier, loginName).map((s) => (
-            <li>
-              {/* 整张卡是一个 <a>：中键 / Ctrl+点击能在新标签页打开（Link 只接管普通左键）。
-                  说明文字最多两行，全文放 tooltip。 */}
-              <Link to={s.path} class="sec-card">
-                <span class="sec-ico"><SectionIcon path={s.path} /></span>
-                <span class="sec-body">
-                  <span class="sec-name">{s.label}</span>
-                  <span class="sec-desc" title={s.blurb}>{s.blurb}</span>
-                </span>
-                <span class="sec-go" aria-hidden="true">›</span>
-              </Link>
-            </li>
-          ))}
-        </ul>
-      </section>
-    </>
   );
 }
 

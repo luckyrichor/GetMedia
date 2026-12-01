@@ -89,6 +89,9 @@ class Settings:
     legal_dir: Path
     release_file: Path
     runtime_file: Path
+    #: 管理台改过的运行上限（缓存时长/两个配额/批量两项）。与 runtime.json 分开：
+    #: 那份由管理 CLI 原子改写，只认自己的三个键。默认在数据目录，API 进程要能写。
+    limits_file: Path
     backup_dir: Path
     ledger_path: Path
     feedback_image_dir: Path
@@ -263,6 +266,7 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
         legal_dir=Path(env.get("GETMEDIA_LEGAL_DIR", str(etc / "legal"))),
         release_file=Path(env.get("GETMEDIA_RELEASE_FILE", str(etc / "release.json"))),
         runtime_file=Path(env.get("GETMEDIA_RUNTIME_FILE", str(etc / "runtime.json"))),
+        limits_file=Path(env.get("GETMEDIA_LIMITS_FILE", str(data_dir / "limits.json"))),
         backup_dir=Path(env.get("GETMEDIA_BACKUP_DIR", str(data_dir / "snapshots"))),
         ledger_path=Path(env.get("GETMEDIA_LEDGER_PATH", str(data_dir.parent / "getmedia-ledger" / "deletion-ledger.log"))),
         feedback_image_dir=Path(env.get("GETMEDIA_FEEDBACK_IMAGE_DIR", str(data_dir / "feedback-images"))),
@@ -283,7 +287,9 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
         library_max_rows=_int_env(env, "GETMEDIA_LIBRARY_MAX_ROWS", 20000, 0, 100000),
         argon_memory_kib=argon_mem,
         argon_iterations=argon_iter,
-        creator_max_items=_int_env(env, "GETMEDIA_CREATOR_MAX_ITEMS", 50, 1, 50),
+        creator_max_items=_int_env(env, "GETMEDIA_CREATOR_MAX_ITEMS", 50, 1, 200),
+        # 起点上限：网页端也能改（limits.json 覆盖），这里只是出厂值
+        creator_max_start=_int_env(env, "GETMEDIA_CREATOR_MAX_START", 500, 1, 2000),
         creator_scan_batch=_int_env(env, "GETMEDIA_CREATOR_SCAN_BATCH", 300, 20, 1200),
         llm_api_key=env.get("GETMEDIA_LLM_API_KEY", ""),
         llm_base_url=env.get("GETMEDIA_LLM_BASE_URL", "https://ark.cn-beijing.volces.com/api/v3"),
@@ -320,6 +326,7 @@ def testing_settings(root: Path, legal_dir: Path | None = None) -> Settings:
         legal_dir=legal_dir or root / "legal",
         release_file=root / "release.json",
         runtime_file=root / "runtime.json",
+        limits_file=root / "limits.json",
         backup_dir=root / "snapshots",
         ledger_path=root / "ledger" / "deletion-ledger.log",
         feedback_image_dir=root / "feedback-images",

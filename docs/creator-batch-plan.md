@@ -72,7 +72,8 @@ APK 输入博主 → POST /v2/creators/preview（服务端抓列表：出口 + w
 - `url` 也接受 `input` / `text` 作为同义字段（与 GetAudio 契约一致）。
 - `url` 可以是主页链接、带链接的分享文案、裸抖音号、B 站 UID、昵称；裸数字必须带 `platform`，否则 400。
 - 单条视频链接 400，并提示「这是单个视频链接；批量提取请传 UP 主空间主页」。
-- `start` 1–500，`count` 1–50（服务端 `GETMEDIA_CREATOR_MAX_ITEMS` 可下调）。
+- `start` 1–500，`count` 1–50（服务端 `GETMEDIA_CREATOR_MAX_ITEMS` 可下调；管理台「概览」页也能改这两项，
+  见 `docs/DECISIONS.md` 2026-12-01，范围分别放宽到 1–2000 与 1–200）。
 
 响应（字段与 GetAudio 对齐，另加 `total` / `has_more` / `cookie_source`）：
 
@@ -147,7 +148,8 @@ APK 输入博主 → POST /v2/creators/preview（服务端抓列表：出口 + w
 | 环境变量 | 默认 | 说明 |
 |---|---|---|
 | `GETMEDIA_CREATOR_COOKIE_DIR` | `<data>/creator-cookies` | 放 `bilibili.txt` / `douyin.txt`（Netscape 格式）可提高通过率；没有则自动取访客 cookie |
-| `GETMEDIA_CREATOR_MAX_ITEMS` | `50` | 单次条数上限（1–50） |
+| `GETMEDIA_CREATOR_MAX_ITEMS` | `50` | 单次条数上限（1–200，网页端可改，默认仍是 50） |
+| `GETMEDIA_CREATOR_MAX_START` | `500` | 起点上限（1–2000，网页端可改） |
 | `GETMEDIA_DOUYIN_BROWSER` | `false` | 打开后抖音直连失败会尝试 Playwright 桥接（需自行 `pip install playwright`） |
 | `GETMEDIA_DOUYIN_BROWSER_HEADLESS` | `true` | 首次人工验证需要设 `false` |
 

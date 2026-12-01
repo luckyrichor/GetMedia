@@ -15,6 +15,7 @@
 | `env/feedback.env.example` | `/etc/getmedia/feedback.env`（600） | 七个 `FEEDBACK_*`，**另建一份，不复用 GetAudio 的** |
 | `env/release.json.example` | `/etc/getmedia/release.json` | APK 发布信息，改文件即生效 |
 | `env/runtime.json.example` | `/var/lib/getmedia/runtime.json` | 注册开关等；由管理 CLI 改写，所以放数据目录 |
+| （无模板，自动生成） | `/var/lib/getmedia/limits.json` | 管理台「概览」页改的 5 项运行上限；网页保存时原子写入，删掉即回到环境变量 |
 | `bin/getmedia-admin` | `/usr/local/sbin/getmedia-admin` | 管理 CLI 包装（以 getmedia 用户、同一套环境运行） |
 | `bin/probe-server.sh` | 不安装，直接运行 | 服务器只读探测 |
 | `bin/verify-deploy.sh` | 不安装，直接运行 | 部署前后对比，验收 §17-8 的证据 |
