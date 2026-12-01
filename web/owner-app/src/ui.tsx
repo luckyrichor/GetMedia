@@ -460,13 +460,24 @@ export function DateInput({ value, onInput, label, placeholder, class: cls }: {
 /** 覆盖整页的对话框：点遮罩或按 Esc 关闭，打开期间锁住背景滚动、焦点挪进来。
  *
  * 没用原生 `<dialog>`：`showModal()` 在 jsdom 里不可用，测试就没法断言"到底弹出来了没有"。
+ *
+ * 剪辑弹窗要的是另一种收尾方式（`maskClose={false}` + `closeIcon`）：剪到一半手一滑点到
+ * 遮罩，选好的段就全没了，所以那个弹窗只有右上角那个叉能关。Esc 保留——它对应手机端的
+ * 返回键，是键盘用户的唯一退路，不属于"点到弹窗外面"。
  */
-export function Modal({ title, onClose, children, wide = false }: {
+export function Modal({ title, subtitle, onClose, children, wide = false,
+  maskClose = true, closeIcon = false }: {
   title: string;
+  /** 副标题：剪辑弹窗用它显示文件名（手机端标题下面那行灰字） */
+  subtitle?: string;
   onClose: () => void;
   children: ComponentChildren;
   /** 宽版：剪辑弹窗要放时间轴，560px 装不下 */
   wide?: boolean;
+  /** 点遮罩是否关闭。默认关，剪辑弹窗传 false */
+  maskClose?: boolean;
+  /** 右上角画一个圆形关闭按钮（配合 `maskClose={false}` 用） */
+  closeIcon?: boolean;
 }) {
   const box = useRef<HTMLDivElement>(null);
   const close = useRef(onClose);
@@ -480,18 +491,40 @@ export function Modal({ title, onClose, children, wide = false }: {
     document.addEventListener('keydown', onKey);
     const prev = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
-    // 打开就把焦点挪进来，Tab 不会先跑到背后的表格上
-    box.current?.querySelector<HTMLElement>('input, button, select, textarea')?.focus();
+    // 打开就把焦点挪进来，Tab 不会先跑到背后的表格上。
+    // 顺序：输入框 → 弹窗底部的主按钮（确认框靠这条落在「取消」上）→ 弹窗本身。
+    // **不要**退化成「第一个按钮」：剪辑弹窗第一个按钮是右上角的叉，一进来就顶一圈焦点环很难看。
+    const target = box.current?.querySelector<HTMLElement>('input, textarea, select, .modal-actions .btn');
+    (target ?? box.current)?.focus();
     return () => {
       document.removeEventListener('keydown', onKey);
       document.body.style.overflow = prev;
     };
   }, []);
   return (
-    <div class="modal-mask" onClick={() => close.current()}>
-      <div class={wide ? 'modal wide' : 'modal'} role="dialog" aria-modal="true" aria-label={title} ref={box}
-           onClick={(e) => e.stopPropagation()}>
-        <h2>{title}</h2>
+    <div class="modal-mask" onClick={maskClose ? () => close.current() : undefined}>
+      <div class={wide ? 'modal wide' : 'modal'} role="dialog" aria-modal="true" aria-label={title}
+           ref={box} tabIndex={-1} onClick={(e) => e.stopPropagation()}>
+        {closeIcon ? (
+          <div class="modal-head">
+            <div class="modal-head-text">
+              <h2>{title}</h2>
+              {subtitle ? <p class="modal-sub" title={subtitle}>{subtitle}</p> : null}
+            </div>
+            <button type="button" class="modal-x" aria-label="关闭" title="关闭"
+                    onClick={() => close.current()}>
+              <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
+                <path d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor"
+                      stroke-width="2" stroke-linecap="round" />
+              </svg>
+            </button>
+          </div>
+        ) : (
+          <>
+            <h2>{title}</h2>
+            {subtitle ? <p class="modal-sub">{subtitle}</p> : null}
+          </>
+        )}
         {children}
       </div>
     </div>

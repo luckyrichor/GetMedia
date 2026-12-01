@@ -1,21 +1,23 @@
 /** 剪辑弹窗：媒体库、单个提取、批量提取三处共用。
  *
- * 交互照手机端的 `MediaEditScreen` 长：时间轴 + 段列表 + 试听 + 另存/覆盖。
- * 三处页面只是"从哪一行打开"不同，弹窗本身不关心来源是曲库条目还是批量作品——
- * 它只拿 `TrimTarget`（来源、时长、有没有文件、媒体类型）。
+ * 版式照手机端的 `AudioEditScreen.kt`（`MediaEditScreen`）搬：画面/波形在上，
+ * 下面依次是「当前位置」、三个播放控制、片段卡片、时间输入、保存卡片，
+ * 最后是一条通栏的主按钮。手机端是整页 Dialog，网页端做成一个宽弹窗，滚动区域在里面。
  *
  * 几条刻意的取舍：
  *
  * - **段是"保留"的部分**，不是要删的。所以时间轴上被遮住的是要丢掉的区间，
- *   段列表叫「第 N 段」而不是「第 N 个删除」。
- * - **试听只出声**（`<audio>`），不内嵌视频画面：剪的时候要看的是波形/缩略图，
- *   不是播放器；手机端也是这样。
+ *   列表叫「片段 N」而不是「第 N 个删除」。
+ * - **只有右上角的叉能关**：剪到一半点到遮罩就把选好的段全丢了，这个代价太大。
+ *   Esc 仍然保留（等于手机端的返回键），但它不是"点到外面"。
+ * - **视频有画面、音频只有声音**：同一条 `<video>`/`<audio>` 既当预览又当试听，
+ *   不额外内嵌播放器——手机上也是一块画面 + 一条时间轴。
  * - **时间轴可以没有波形**：仅元数据的条目服务器上没文件，画一条等宽轨道，
  *   拖拽与时间输入照常能用，不为了画个波形去把 1 GB 原件取一遍。
  * - **批量是一次提交 N 个任务**，不是服务端的大任务：每个文件独立成败，
  *   一个失败不影响别的，进度也按文件显示。
  */
-import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import { messageFor } from '@shared/errors';
 import {
   creatorItemUrl, mediaUrl, ownerApi, trimThumbsUrl, trimWaveformUrl,
@@ -38,6 +40,7 @@ interface Seg { start: number; end: number }
 /** 进度表的一行：一个文件一条，各自成败。 */
 interface Row { key: string; id: number | null; status: string; error: string }
 
+/** 缩放档位：手机端是「缩小 / 放大」两键，网页沿用同一套 1→64 的档。 */
 const ZOOMS = [1, 2, 4, 8, 16, 32, 64];
 /** 与服务端 `MIN_SEGMENT_MS` 一致：短于这个值切出来是爆音或空文件 */
 const MIN_MS = 200;
@@ -106,6 +109,10 @@ function TrimBody({ targets, first, onClose, onDone }: {
 }) {
   const single = targets.length === 1;
   const canOverwrite = targets.every((t) => t.hasFile);
+  const isVideo = first.mediaType === 'video';
+  const noun = isVideo ? '视频' : '音频';
+  /** 有没有东西可播：服务器有文件，或者批量任务能现取原件。仅元数据的曲目流不出来。 */
+  const canPreview = first.hasFile || first.source.kind === 'creator';
 
   /** 总时长（毫秒）。页面没给就从波形的 `duration_sec` 补上；都拿不到就是 0。 */
   const [total, setTotal] = useState(() => {
@@ -115,12 +122,14 @@ function TrimBody({ targets, first, onClose, onDone }: {
   const [wave, setWave] = useState<TrimWaveform | null>(null);
   /** 缩略图加载完成时自增，用来触发重绘（`wave` 为 null 时也得重画一次）。 */
   const [imgTick, setImgTick] = useState(0);
+  const [waveLoading, setWaveLoading] = useState(true);
   const [waveErr, setWaveErr] = useState('');
   const [segments, setSegments] = useState<Seg[]>([]);
   const [active, setActive] = useState(0);
   const [zoom, setZoom] = useState(1);
   const [viewStart, setViewStart] = useState(0);
   const [position, setPosition] = useState(0);
+  const [playing, setPlaying] = useState(false);
   const [mode, setMode] = useState<'copy' | 'overwrite'>('copy');
   const [precise, setPrecise] = useState(false);
   const [titles, setTitles] = useState<string[]>(() => targets.map(defaultTitle));
@@ -132,7 +141,7 @@ function TrimBody({ targets, first, onClose, onDone }: {
   const [err, setErr] = useState('');
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const mediaRef = useRef<HTMLAudioElement | null>(null);
+  const mediaRef = useRef<HTMLMediaElement | null>(null);
   const imgRef = useRef<HTMLImageElement | null>(null);
   const dragRef = useRef<{ kind: 'start' | 'end' | 'move'; index: number; grabMs: number } | null>(null);
   const cancelRef = useRef(false);
@@ -140,6 +149,7 @@ function TrimBody({ targets, first, onClose, onDone }: {
   // ---- 时间轴数据 ------------------------------------------------------
   useEffect(() => {
     let alive = true;
+    setWaveLoading(true);
     ownerApi.trimWaveform(first.source, 1200)
       .then((data) => {
         if (!alive) return;
@@ -148,7 +158,8 @@ function TrimBody({ targets, first, onClose, onDone }: {
           setTotal(Math.round(data.duration_sec * 1000));
         }
       })
-      .catch((e) => { if (alive) setWaveErr(messageFor(e)); });
+      .catch((e) => { if (alive) setWaveErr(messageFor(e)); })
+      .finally(() => { if (alive) setWaveLoading(false); });
     return () => { alive = false; };
   }, [first.key]);
 
@@ -372,9 +383,12 @@ function TrimBody({ targets, first, onClose, onDone }: {
     void el.play().catch(() => setPlayMode('none'));
   }
 
-  function stopPlay() {
-    mediaRef.current?.pause();
-    setPlayMode('none');
+  /** 暂停/继续：手机端那个纯图标按钮。暂停不清 `playMode`，续播还在原来的模式里。 */
+  function togglePlay() {
+    const el = mediaRef.current;
+    if (!el) return;
+    if (el.paused) void el.play().catch(() => setPlayMode('none'));
+    else el.pause();
   }
 
   function onTimeUpdate() {
@@ -433,6 +447,22 @@ function TrimBody({ targets, first, onClose, onDone }: {
       return;
     }
     setSegments((prev) => withBound(prev, active, field, value, total));
+  }
+
+  /** 「应用时间」：两个输入框一起提交，和手机端那颗同名按钮一致。 */
+  function applyTimes() {
+    const a = parseMs(editStart);
+    const b = parseMs(editEnd);
+    if (a === null || b === null || a >= b || b > total) {
+      setErr('请填写有效的起点和终点（mm:ss.mmm）');
+      return;
+    }
+    setErr('');
+    setSegments((prev) => withBound(withBound(prev, active, 'start', a, total), active, 'end', b, total));
+  }
+
+  function setBoundAtPosition(field: 'start' | 'end') {
+    setSegments((prev) => withBound(prev, active, field, Math.round(position), total));
   }
 
   // ---- 提交 ------------------------------------------------------------
@@ -515,9 +545,13 @@ function TrimBody({ targets, first, onClose, onDone }: {
     onClose();
   }
 
-  /** 任务已经在服务器上跑了，关窗口不该把它们掐掉。 */
-  function closeKeepRunning() {
-    onClose();
+  /** 右上角的叉：任务已经在服务器上跑了，关窗口不该把它们掐掉。 */
+  function closeNow() {
+    if (phase === 'running') {
+      onClose();
+      return;
+    }
+    finish();
   }
 
   /** 真正取消还没跑完的那些。 */
@@ -526,10 +560,18 @@ function TrimBody({ targets, first, onClose, onDone }: {
   }
 
   const keepTotal = segments.reduce((sum, s) => sum + (s.end - s.start), 0);
-  const title = single ? `剪辑 · ${first.title || '未命名'}` : `批量剪辑 · ${targets.length} 个文件`;
+  const heading = single ? `剪辑${noun}` : '批量剪辑';
+  const subtitle = single ? (first.title || '未命名') : `${targets.length} 个文件`;
+
+  /** 缩放：以播放头为中心换视窗，不然放大后画面跳到开头。 */
+  function applyZoom(next: number) {
+    setZoom(next);
+    setViewStart(Math.max(0, Math.min(position - total / next / 2, Math.max(0, total - total / next))));
+  }
+  const zoomIndex = Math.max(0, ZOOMS.indexOf(zoom));
 
   return (
-    <Modal title={title} onClose={phase === 'running' ? () => undefined : finish} wide>
+    <Modal title={heading} subtitle={subtitle} onClose={closeNow} wide closeIcon maskClose={false}>
       {phase === 'edit' ? (
         <div class="trim-body">
           {!single && (
@@ -542,41 +584,46 @@ function TrimBody({ targets, first, onClose, onDone }: {
             <p class="small bad-text">这个文件没有时长信息，时间轴不可用，暂时无法剪辑。</p>
           )}
 
-          <div class="trim-timeline">
-            <canvas ref={canvasRef} class="trim-canvas"
-                    onPointerDown={(e) => onDown(e.clientX, e.pointerId)}
-                    onPointerMove={(e) => onMove(e.clientX)}
-                    onPointerUp={onUp}
-                    onPointerCancel={onUp} />
+          {/* 画面：手机端视频在时间轴上方有一块预览，网页端用同一条 <video> 兼作试听源 */}
+          {isVideo && canPreview && (
+            <div class="trim-preview">
+              <video
+                ref={(el) => { mediaRef.current = el; }}
+                src={audioSrc}
+                preload="metadata"
+                playsInline
+                class="trim-video"
+                onPlay={() => setPlaying(true)}
+                onPause={() => setPlaying(false)}
+                onEnded={() => { setPlaying(false); setPlayMode('none'); }}
+                onTimeUpdate={onTimeUpdate}
+              />
+            </div>
+          )}
+
+          <p class="small muted">选中的是保留部分 · 点时间轴定位，拖动两端调整范围</p>
+
+          <div class="trim-card trim-timeline">
+            <div class="trim-canvas-wrap">
+              <canvas ref={canvasRef} class="trim-canvas"
+                      onPointerDown={(e) => onDown(e.clientX, e.pointerId)}
+                      onPointerMove={(e) => onMove(e.clientX)}
+                      onPointerUp={onUp}
+                      onPointerCancel={onUp} />
+              {waveLoading && <span class="trim-wave-bar" aria-hidden="true"><i /></span>}
+            </div>
             <div class="trim-zoom">
-              <button type="button" class="btn btn-ghost small"
-                      disabled={playMode !== 'none'}
-                      onClick={() => playFrom(0, 'all')}>
-                播放原文件
+              <button type="button" class="trim-pill" disabled={zoomIndex <= 0}
+                      onClick={() => applyZoom(ZOOMS[Math.max(0, zoomIndex - 1)] ?? 1)}>
+                缩小
               </button>
-              <button type="button" class="btn btn-ghost small"
-                      disabled={playMode !== 'none' || segments.length === 0}
-                      onClick={() => playFrom(segments[0]?.start ?? 0, 'kept')}>
-                播放保留片段
+              <button type="button" class="trim-pill" disabled={zoomIndex >= ZOOMS.length - 1}
+                      onClick={() => applyZoom(ZOOMS[Math.min(ZOOMS.length - 1, zoomIndex + 1)] ?? 1)}>
+                放大
               </button>
-              <button type="button" class="btn btn-ghost small" disabled={playMode === 'none'}
-                      onClick={stopPlay}>
-                停止
-              </button>
-              <span class="trim-pos">{fmtMs(position)}</span>
-              <span class="trim-zoom-btns">
-                {ZOOMS.map((z) => (
-                  <button type="button" key={z}
-                          class={z === zoom ? 'chip on' : 'chip'}
-                          title={`放大到 ${z}×`}
-                          onClick={() => {
-                            setZoom(z);
-                            // 以播放头为中心换视窗，不然放大后画面跳到开头
-                            setViewStart(Math.max(0, Math.min(position - total / z / 2, total - total / z)));
-                          }}>
-                    {z}×
-                  </button>
-                ))}
+              <span class="trim-zoom-at">{zoom}×</span>
+              <span class="trim-window">
+                {fmtMs(viewStart)} — {fmtMs(Math.min(total, viewStart + windowMs))}
               </span>
             </div>
             {zoom > 1 && (
@@ -587,34 +634,68 @@ function TrimBody({ targets, first, onClose, onDone }: {
             )}
           </div>
 
-          <div class="trim-segs">
+          {/* 当前位置：手机端是一块淡蓝的窄条，扫一眼就知道播放头在哪 */}
+          <div class="trim-poscard">
+            <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+              <circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="1.6" />
+              <path d="M10 8.5l5.5 3.5L10 15.5z" fill="currentColor" />
+            </svg>
+            <strong>{fmtMs(position)}</strong>
+            <span class="muted"> / {fmtMs(total)}</span>
+          </div>
+
+          <div class="trim-playrow">
+            <button type="button" class="btn small" disabled={!canPreview || total <= 0}
+                    title={canPreview ? '' : '服务器上没有文件，无法试听'}
+                    onClick={() => playFrom(0, 'all')}>
+              播放原{noun}
+            </button>
+            <button type="button" class="btn btn-outline small" disabled={!canPreview || segments.length === 0}
+                    onClick={() => playFrom(segments[0]?.start ?? 0, 'kept')}>
+              播放保留片段
+            </button>
+            <button type="button" class="trim-icon-btn" aria-label={playing ? '暂停' : '继续播放'}
+                    title={playing ? '暂停' : '继续播放'}
+                    disabled={!canPreview} onClick={togglePlay}>
+              {playing ? (
+                <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
+                  <path d="M8 6h3v12H8zM13 6h3v12h-3z" fill="currentColor" />
+                </svg>
+              ) : (
+                <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
+                  <path d="M9 6l10 6-10 6z" fill="currentColor" />
+                </svg>
+              )}
+            </button>
+          </div>
+
+          {/* 片段卡片：一行一段，点一行选中它，右侧的叉删掉它 */}
+          <div class="trim-card trim-seglist">
             {segments.map((seg, i) => (
               <div class={i === active ? 'trim-seg on' : 'trim-seg'} key={i}>
                 <button type="button" class="trim-seg-pick" onClick={() => setActive(i)}>
-                  第 {i + 1} 段
+                  <span class="trim-seg-dot" aria-hidden="true" />
+                  片段 {i + 1}
                 </button>
-                <span class="trim-seg-range">{fmtMs(seg.start)} – {fmtMs(seg.end)}</span>
-                <span class="small muted">{(seg.end - seg.start) / 1000 < 0.01 ? '' : `${((seg.end - seg.start) / 1000).toFixed(1)} 秒`}</span>
-                <button type="button" class="btn btn-ghost small" disabled={segments.length <= 1}
+                <span class="trim-seg-range">{fmtMs(seg.start)} — {fmtMs(seg.end)}</span>
+                <span class="trim-seg-len">{(seg.end - seg.start) / 1000 < 0.01 ? '' : `${((seg.end - seg.start) / 1000).toFixed(1)} 秒`}</span>
+                <button type="button" class="trim-x" disabled={segments.length <= 1}
+                        aria-label={`移除片段 ${i + 1}`} title="移除这一段"
                         onClick={() => dropSegment(i)}>
-                  删除
+                  <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true">
+                    <path d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor"
+                          stroke-width="2" stroke-linecap="round" />
+                  </svg>
                 </button>
               </div>
             ))}
-            <button type="button" class="btn btn-ghost small" disabled={total <= 0}
-                    onClick={addSegment}>
-              添加一段
-            </button>
-            <span class="small muted">
-              保留 {fmtMs(keepTotal)}，剪掉 {fmtMs(Math.max(0, total - keepTotal))}
-            </span>
           </div>
 
           {activeSeg && (
             <div class="trim-times">
               <label class="field">
-                <span>起点</span>
-                <input value={editStart} aria-label="第几段起点"
+                <span>起点 分:秒.毫秒</span>
+                <input type="text" value={editStart} aria-label="第几段起点" inputMode="numeric"
                        onInput={(e) => setEditStart((e.target as HTMLInputElement).value)}
                        onBlur={(e) => commitBound('start', (e.target as HTMLInputElement).value)}
                        onKeyDown={(e) => {
@@ -622,23 +703,43 @@ function TrimBody({ targets, first, onClose, onDone }: {
                        }} />
               </label>
               <label class="field">
-                <span>终点</span>
-                <input value={editEnd} aria-label="第几段终点"
+                <span>终点 分:秒.毫秒</span>
+                <input type="text" value={editEnd} aria-label="第几段终点" inputMode="numeric"
                        onInput={(e) => setEditEnd((e.target as HTMLInputElement).value)}
                        onBlur={(e) => commitBound('end', (e.target as HTMLInputElement).value)}
                        onKeyDown={(e) => {
                          if (e.key === 'Enter') commitBound('end', (e.target as HTMLInputElement).value);
                        }} />
               </label>
-              <span class="small muted">格式 mm:ss.mmm，拖动两端也行</span>
+              <div class="trim-pills">
+                <button type="button" class="trim-pill" onClick={applyTimes}>应用时间</button>
+                <button type="button" class="trim-pill" disabled={position >= (activeSeg.end - MIN_MS)}
+                        onClick={() => setBoundAtPosition('start')}>
+                  当前位置为起点
+                </button>
+                <button type="button" class="trim-pill" disabled={position <= (activeSeg.start + MIN_MS)}
+                        onClick={() => setBoundAtPosition('end')}>
+                  当前位置为终点
+                </button>
+              </div>
             </div>
           )}
 
-          <div class="trim-mode">
+          <div class="trim-addrow">
+            <button type="button" class="btn btn-outline small" disabled={total <= 0} onClick={addSegment}>
+              添加一段
+            </button>
+            <span class={keepTotal > 0 ? 'small muted' : 'small bad-text'}>
+              最终时长 {fmtMs(keepTotal)}（剪掉 {fmtMs(Math.max(0, total - keepTotal))}）· 多段按原顺序拼接
+            </span>
+          </div>
+
+          {/* 保存：另存还是覆盖、视频要不要精确切、叫什么名字 */}
+          <div class="trim-card trim-save">
             <label class="trim-radio">
               <input type="radio" name="trim-mode" checked={mode === 'copy'}
                      onChange={() => setMode('copy')} />
-              另存为新条目
+              另存为新{noun}
             </label>
             <label class={canOverwrite ? 'trim-radio' : 'trim-radio off'}
                    title={canOverwrite ? '' : '这些条目在服务器上没有文件（仅元数据），只能另存'}>
@@ -646,48 +747,45 @@ function TrimBody({ targets, first, onClose, onDone }: {
                      disabled={!canOverwrite} onChange={() => setMode('overwrite')} />
               覆盖服务器文件
             </label>
-            {first.mediaType === 'video' && (
+            {isVideo && (
               <label class="trim-radio" title="不勾选时按关键帧切，秒级完成；切点会对齐到关键帧，会多留一点画面">
                 <input type="checkbox" checked={precise}
                        onChange={(e) => setPrecise((e.target as HTMLInputElement).checked)} />
                 精确到帧（较慢）
               </label>
             )}
-          </div>
-          {first.mediaType === 'video' && !precise && (
-            <p class="small muted">
-              快速模式只能按关键帧切：切点会向外对齐，可能多留一两秒；要剪掉的间隔很短时服务端会
-              提示改用「精确到帧」。
-            </p>
-          )}
-          {mode === 'overwrite' && (
-            <p class="small muted">
-              覆盖只改服务器这一份；手机本地已有的文件不会跟着变，需要在手机上重新下载。
-            </p>
-          )}
+            {isVideo && !precise && (
+              <p class="small muted trim-note">
+                快速模式只能按关键帧切：切点会向外对齐，可能多留一两秒；要剪掉的间隔很短时服务端会
+                提示改用「精确到帧」。
+              </p>
+            )}
+            {mode === 'overwrite' && (
+              <p class="small muted trim-note">
+                覆盖只改服务器这一份；手机本地已有的文件不会跟着变，需要在手机上重新下载。
+              </p>
+            )}
 
-          <div class="trim-titles">
-            <span class="small muted">{single ? '名称' : '逐个改名（可以不一样）'}</span>
-            {targets.map((t, i) => (
-              <label class="trim-title-row" key={t.key}>
-                {!single && <span class="trim-title-old" title={t.title}>{t.title || '未命名'}</span>}
-                <input value={titles[i]} maxLength={200} aria-label={`${t.title || '文件'} 的名称`}
-                       onInput={(e) => {
-                         const v = (e.target as HTMLInputElement).value;
-                         setTitles((prev) => prev.map((x, j) => (j === i ? v : x)));
-                       }} />
-              </label>
-            ))}
+            <div class="trim-titles">
+              <span class="small muted">{single ? `${noun}名称` : '逐个改名（可以不一样）'}</span>
+              {targets.map((t, i) => (
+                <label class="trim-title-row" key={t.key}>
+                  {!single && <span class="trim-title-old" title={t.title}>{t.title || '未命名'}</span>}
+                  <input type="text" value={titles[i]} maxLength={200} aria-label={`${t.title || '文件'} 的名称`}
+                         onInput={(e) => {
+                           const v = (e.target as HTMLInputElement).value;
+                           setTitles((prev) => prev.map((x, j) => (j === i ? v : x)));
+                         }} />
+                </label>
+              ))}
+            </div>
           </div>
 
           {err && <p class="small bad-text">{err}</p>}
 
-          <div class="modal-actions">
-            <button type="button" class="btn btn-ghost" onClick={finish}>取消</button>
-            <button type="button" class="btn" disabled={total <= 0} onClick={() => void start()}>
-              开始剪辑{single ? '' : `（${targets.length} 个）`}
-            </button>
-          </div>
+          <button type="button" class="btn trim-submit" disabled={total <= 0} onClick={() => void start()}>
+            开始剪辑{single ? '' : `（${targets.length} 个）`}
+          </button>
         </div>
       ) : (
         <div class="trim-body">
@@ -712,19 +810,23 @@ function TrimBody({ targets, first, onClose, onDone }: {
           <div class="modal-actions">
             {phase === 'running' ? (
               <>
-                <button type="button" class="btn btn-ghost" onClick={closeKeepRunning}>后台执行，关掉</button>
+                <button type="button" class="btn btn-ghost" onClick={closeNow}>后台执行，关掉</button>
                 <button type="button" class="btn btn-danger" onClick={cancelRest}>取消剩下的</button>
               </>
             ) : (
-              <button type="button" class="btn" onClick={finish}>完成</button>
+              <button type="button" class="btn trim-submit" onClick={finish}>完成</button>
             )}
           </div>
         </div>
       )}
-      <audio ref={mediaRef} src={audioSrc} preload="none"
-             onTimeUpdate={onTimeUpdate}
-             onEnded={() => setPlayMode('none')}
-             onPause={() => setPlayMode('none')} />
+      {/* 音频没有画面，播放器留在这里；视频用的是上面那条 <video> */}
+      {!isVideo && (
+        <audio ref={(el) => { mediaRef.current = el; }} src={audioSrc} preload="none"
+               onPlay={() => setPlaying(true)}
+               onPause={() => setPlaying(false)}
+               onTimeUpdate={onTimeUpdate}
+               onEnded={() => { setPlaying(false); setPlayMode('none'); }} />
+      )}
     </Modal>
   );
 }

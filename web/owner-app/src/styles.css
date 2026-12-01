@@ -1657,12 +1657,14 @@ td.zero .bytes-u { color: inherit; }
    「存放」与「格式」原来是挤在一格里的「存放与输出」，拆开之后各给 88px：
    存放只有「服务器存储 / 只存元数据 / 缓存」三种取值，格式是「mp4 / 原始格式」这种短词。
    作者列 140→104（昵称两行截断，不再靠滚动条，短昵称不再留一大片空白）、
-   状态 76→68、占用 88→72、操作 120→92（一行最多一个按钮：下载 / 重试 / 无文件），
-   让出来的宽度全给作品列 292→320。
+   状态 76→68、占用 88→68、发起时间 156→152、
+   操作 92→124：这一列现在要并排放「下载」+「剪辑」两个按钮（以前一行最多一个：
+   下载 / 重试 / 无文件），92px 装不下第二个按钮，右边的「剪辑」会被裁掉。
+   少给的宽度从作品列（320→300）和上面那几列里挪，总数仍是 1028。
    宽屏多出来的宽度由浏览器按比例摊给每一列：1536 放大 1.25、1920 放大 1.6。 */
 .ex-table {
-  --e-no: 40px; --e-title: 320px; --e-who: 104px; --e-st: 68px;
-  --e-store: 88px; --e-fmt: 88px; --e-bytes: 72px; --e-at: 156px; --e-ops: 92px;
+  --e-no: 40px; --e-title: 300px; --e-who: 100px; --e-st: 68px;
+  --e-store: 88px; --e-fmt: 88px; --e-bytes: 68px; --e-at: 152px; --e-ops: 124px;
   min-width: 1028px;
 }
 /* 作品列：标题默认**两行**（超出省略号），点一下展开全文。
@@ -1730,12 +1732,14 @@ td.zero .bytes-u { color: inherit; }
 .ex-table .dt-t { font-size: inherit; color: inherit; }
 .ex-table .e-at .sub { margin-top: 1px; }
 
-/* 操作列：与占用列之间留 20px，两个表头不挤成一块 */
-.ex-table .e-ops { padding-left: 20px; padding-right: 8px; }
-.ex-table th.e-ops { padding-left: 22px; }
+/* 操作列：与占用列之间留 12px（原来 20px）。这一列要并排两个按钮，
+   左右内边距每省 1px，两个按钮就多 1px 余量——124px 减去 12+8 正好放下「下载」「剪辑」。 */
+.ex-table .e-ops { padding-left: 12px; padding-right: 8px; }
+.ex-table th.e-ops { padding-left: 14px; }
 /* 「下载」是 <a>：去掉下划线，外观与媒体库的行内按钮一致（`btn btn-ghost small`） */
 .ex-table .row-ops a.btn { text-decoration: none; }
-.ex-table .row-ops { gap: 6px; }
+/* 两个按钮之间的缝收到 4px：6px 时 49+49+6=104 正好等于可用宽度，四舍五入就可能换行 */
+.ex-table .row-ops { gap: 4px; }
 /* 已入库但只存了元数据：不是"出错了"，是"没有文件"，所以写清楚而不是一个「—」 */
 .ex-table .ops-none { color: var(--muted); font-size: 0.82rem; opacity: 0.8; cursor: help; }
 /* 上传者缺失时弱化（列还在，只是不抢眼） */
@@ -1753,13 +1757,15 @@ td.zero .bytes-u { color: inherit; }
       「相对这个裁剪盒定位」，等于永远不动。换成 `overflow: clip`：圆角照样裁，但不是滚动容器。
    ② `.table-wrap` 在宽屏不能横向滚（`overflow-x: auto` 会强制 `overflow-y` 也变 auto，
       于是 sticky 相对它定位，而它自己不纵向滚）。1280 屏内容区 1036 > 表格最小宽 1028，
-      本来就不需要横滚，所以只在「够宽」时放开。
+      本来就不需要横滚，所以只在「够宽」时放开。阈值取 1280 而不是 1272：
+      1272 时内容区正好等于 1028，四舍五入或滚动条一占就会多出几像素，
+      多出来的那几像素会被 `.box` 的 `overflow: clip` 静默裁掉（操作列就是这么被裁的）。
    窄屏仍保留 `.table-wrap` 的横滚——那里表头不吸顶是可以接受的取舍（横滚优先）。 */
 /* 吸顶只在宽屏做。窄屏 .table-wrap 自己是横滚容器（overflow-x: auto 会把
    overflow-y 也变成 auto），sticky 的参照系就变成了这个容器而不是视口：
    容器顶部是 0，`top: 60px` 会把表头硬往下推 60px，表格上方凭空多出一条空白。
    所以窄屏干脆不开吸顶，横滚优先。 */
-@media (min-width: 1272px) {
+@media (min-width: 1280px) {
   .box:has(.ex-table) { overflow: clip; }
   .box .table-wrap:has(.ex-table) { overflow: visible; }
   .ex-table thead th {
@@ -2105,51 +2111,153 @@ td.zero .bytes-u { color: inherit; }
 }
 
 /* ---------------- 剪辑弹窗（媒体库 / 单个提取 / 批量提取共用） ----------------
+ * 版式照手机端的 `AudioEditScreen.kt`（MediaEditScreen）：画面/波形 → 当前位置 →
+ * 播放控制 → 片段卡片 → 时间输入 → 保存卡片 → 通栏主按钮，一块一块地排。
+ * 手机端是整页 Dialog，网页端收在一个 760px 的宽弹窗里：再宽时间轴也不会更清楚，
+ * 反而把「一块一块」的层次拉散了。
+ *
+ * 这个弹窗**只有右上角的叉能关**（`Modal maskClose={false}`）：剪到一半手一滑点到
+ * 遮罩，选好的段就全没了。所以那个叉要够大、有底色，不能是行小字。
+ *
  * 时间轴是画布：宽度跟着弹窗走，高度固定 96px。`touch-action: none` 是必须的——
  * 不加的话手机/触控板上拖两端会变成滚动页面，手柄根本拖不动。
  */
-.modal.wide { width: min(920px, 100%); }
+.modal.wide { width: min(760px, 100%); }
+
+/* 弹窗头：左边标题 + 文件名，右边圆形关闭键 */
+.modal-head { display: flex; align-items: flex-start; gap: 12px; margin: 0 0 12px; }
+.modal-head-text { flex: 1 1 auto; min-width: 0; }
+.modal-head h2 { margin: 0; font-size: 1.15rem; line-height: 1.35; }
+.modal-sub {
+  margin: 2px 0 0; font-size: 0.82rem; color: var(--muted);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.modal-x {
+  flex: 0 0 auto; width: 34px; height: 34px; border: 0; border-radius: 50%;
+  display: grid; place-items: center; cursor: pointer;
+  background: var(--info-bg); color: var(--muted);
+}
+.modal-x:hover { background: var(--hover); color: var(--text); }
+
 .trim-body { display: grid; gap: 10px; }
+/* 视频预览：黑底容器 + contain，竖屏作品不会把弹窗撑高到看不见下面的控件 */
+.trim-preview {
+  border: 1px solid var(--line); border-radius: 14px; overflow: hidden; background: #000;
+}
+.trim-video { display: block; width: 100%; max-height: 34vh; object-fit: contain; background: #000; }
+
+/* 卡片：手机端每一块都是圆角 + 一条细边，这里沿用同一套 */
+.trim-card {
+  border: 1px solid var(--line); border-radius: 14px;
+  background: var(--surface); padding: 10px;
+}
 .trim-timeline { display: grid; gap: 8px; }
+.trim-canvas-wrap { position: relative; }
 .trim-canvas {
   width: 100%; height: 96px; display: block;
-  border: 1px solid var(--line); border-radius: 8px;
+  border: 1px solid var(--line); border-radius: 10px;
   touch-action: none; cursor: crosshair; background: var(--side);
 }
+/* 波形/缩略图还在算：一条贴着画布底边的细进度条，不额外占高度，版面不跳 */
+.trim-wave-bar {
+  position: absolute; left: 1px; right: 1px; bottom: 1px; height: 3px;
+  overflow: hidden; border-radius: 0 0 10px 10px;
+}
+.trim-wave-bar i {
+  display: block; width: 40%; height: 100%; background: var(--accent);
+  animation: trim-wave 1.1s ease-in-out infinite;
+}
+@keyframes trim-wave {
+  from { transform: translateX(-110%); }
+  to { transform: translateX(260%); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .trim-wave-bar i { animation: none; width: 100%; opacity: 0.5; }
+}
+
+/* 缩小 / 放大 / 应用时间 / 当前位置为起点：手机端那一排小胶囊 */
+.trim-pill {
+  border: 1px solid var(--line); border-radius: 999px; background: var(--surface);
+  color: var(--text); font: inherit; font-size: 0.82rem; padding: 3px 12px; cursor: pointer;
+}
+.trim-pill:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
+.trim-pill:disabled { opacity: 0.45; cursor: default; }
+
 .trim-zoom { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.trim-zoom-btns { display: inline-flex; gap: 4px; margin-left: auto; }
-.trim-zoom-btns .chip { padding: 2px 8px; font-size: 0.78rem; }
-.trim-pos { font-family: var(--mono); font-size: 0.82rem; color: var(--muted); }
+.trim-zoom-at { font-size: 0.78rem; color: var(--muted); font-variant-numeric: tabular-nums; }
+.trim-window { margin-left: auto; font-family: var(--mono); font-size: 0.78rem; color: var(--muted); }
 .trim-scroll { width: 100%; }
 
-.trim-segs { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.trim-seg {
-  display: inline-flex; align-items: center; gap: 8px;
-  border: 1px solid var(--line); border-radius: 8px; padding: 3px 8px;
-  background: var(--surface);
+/* 当前位置：淡蓝窄条 + 播放头时间，和手机端那块一样 */
+.trim-poscard {
+  display: flex; align-items: center; gap: 8px;
+  padding: 8px 12px; border-radius: 12px; background: var(--info-bg); color: var(--accent);
 }
-.trim-seg.on { border-color: var(--accent); background: var(--info-bg); }
-.trim-seg-pick {
-  border: 0; background: none; padding: 0; font: inherit; font-size: 0.85rem;
-  color: var(--text); cursor: pointer; font-weight: 600;
-}
-.trim-seg-range { font-family: var(--mono); font-size: 0.8rem; color: var(--muted); }
+.trim-poscard strong { font-size: 1rem; font-variant-numeric: tabular-nums; }
+.trim-poscard .muted { color: var(--muted); font-size: 0.85rem; }
 
-.trim-times { display: flex; align-items: flex-end; gap: 12px; flex-wrap: wrap; }
+.trim-playrow { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.trim-icon-btn {
+  width: 34px; height: 34px; border: 1px solid var(--line); border-radius: 50%;
+  background: var(--surface); color: var(--accent);
+  display: grid; place-items: center; cursor: pointer;
+}
+.trim-icon-btn:hover:not(:disabled) { border-color: var(--accent); }
+.trim-icon-btn:disabled { opacity: 0.45; cursor: default; }
+
+/* 片段卡片：一行一段。选中行用主题色描边 + 淡底，左侧小圆点跟着变实心 */
+.trim-seglist { display: grid; gap: 2px; padding: 4px; }
+.trim-seg {
+  display: flex; align-items: center; gap: 8px;
+  padding: 6px 8px; border: 1px solid transparent; border-radius: 10px;
+}
+.trim-seg:hover { background: var(--hover); }
+.trim-seg.on { background: var(--info-bg); border-color: var(--accent); }
+.trim-seg-pick {
+  display: inline-flex; align-items: center; gap: 8px;
+  border: 0; background: none; padding: 0; font: inherit;
+  font-size: 0.88rem; color: var(--text); cursor: pointer;
+}
+.trim-seg.on .trim-seg-pick { color: var(--accent); font-weight: 600; }
+.trim-seg-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--line); }
+.trim-seg.on .trim-seg-dot { background: var(--accent); }
+.trim-seg-range { flex: 1 1 auto; font-family: var(--mono); font-size: 0.78rem; color: var(--muted); }
+.trim-seg-len { font-size: 0.78rem; color: var(--muted); }
+.trim-x {
+  width: 26px; height: 26px; border: 0; border-radius: 50%; background: none;
+  color: var(--muted); display: grid; place-items: center; cursor: pointer;
+}
+.trim-x:hover:not(:disabled) { background: var(--bg); color: var(--text); }
+.trim-x:disabled { opacity: 0.3; cursor: default; }
+
+.trim-times { display: grid; gap: 8px; }
 .trim-times .field { margin: 0; }
 .trim-times input { font-family: var(--mono); }
+.trim-pills { display: flex; gap: 6px; flex-wrap: wrap; }
+@media (min-width: 560px) {
+  .trim-times { grid-template-columns: 1fr 1fr; }
+  .trim-pills { grid-column: 1 / -1; }
+}
 
-.trim-mode { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
+.trim-addrow { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+
+.trim-save { display: grid; gap: 6px; }
+.trim-note { margin: 0; }
 .trim-radio { display: inline-flex; align-items: center; gap: 6px; font-size: 0.9rem; cursor: pointer; }
 .trim-radio.off { color: var(--muted); cursor: not-allowed; }
 
 .trim-titles { display: grid; gap: 6px; max-height: 190px; overflow-y: auto; }
+/* 名称区跟上面的单选/勾选拉开一点：贴太近会被当成「精确到帧」的附属说明 */
+.trim-save .trim-titles { margin-top: 4px; }
 .trim-title-row { display: flex; align-items: center; gap: 8px; }
 .trim-title-old {
   flex: 0 0 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   font-size: 0.82rem; color: var(--muted);
 }
 .trim-title-row input { flex: 1 1 auto; min-width: 0; }
+
+/* 通栏主按钮：手机端「保存剪辑」就是一条占满宽度的 50dp 按钮 */
+.trim-submit { width: 100%; padding: 12px; font-size: 1rem; border-radius: 14px; }
 
 .trim-progress { margin: 0; }
 .trim-progress-row {

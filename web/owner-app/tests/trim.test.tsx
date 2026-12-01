@@ -159,10 +159,11 @@ describe('剪辑弹窗', () => {
 
     await rowAction('曲目 1', '剪辑');
     await until(() => dialog() !== null);
-    expect(dialogText()).toContain('剪辑 · 曲目 1');
+    expect(dialogText()).toContain('剪辑音频');
+    expect(dialogText()).toContain('曲目 1');
 
     // 拿到时长后默认「整段保留」，两个时间框就是全长
-    await until(() => dialogText().includes('第 1 段'));
+    await until(() => dialogText().includes('片段 1'));
     expect(timeInput('第几段起点').value).toBe('00:00.000');
     expect(timeInput('第几段终点').value).toBe('03:24.000');
     expect(dialogText()).toContain('剪掉 00:00.000');
@@ -202,7 +203,7 @@ describe('剪辑弹窗', () => {
     await until(() => text().includes('曲目 2'));
 
     await rowAction('曲目 2', '剪辑');
-    await until(() => dialogText().includes('第 1 段'));
+    await until(() => dialogText().includes('片段 1'));
 
     // 视频才有「精确到帧」；音频没有这一项
     await toggle('精确到帧');
@@ -239,7 +240,7 @@ describe('剪辑弹窗', () => {
     expect(wrap.className).toContain('off');
     expect((wrap.querySelector('input') as HTMLInputElement).disabled).toBe(true);
     // 时长还是从条目元数据里拿的（204 秒），时间轴照样能用
-    await until(() => dialogText().includes('第 1 段'));
+    await until(() => dialogText().includes('片段 1'));
     expect(timeInput('第几段终点').value).toBe('03:24.000');
   });
 
@@ -251,7 +252,7 @@ describe('剪辑弹窗', () => {
     mount('/library');
     await until(() => text().includes('曲目 1'));
     await rowAction('曲目 1', '剪辑');
-    await until(() => dialogText().includes('第 1 段'));
+    await until(() => dialogText().includes('片段 1'));
     expect(dialogText()).not.toContain('精确到帧');
   });
 
@@ -265,7 +266,7 @@ describe('剪辑弹窗', () => {
     mount('/library');
     await until(() => text().includes('曲目 1'));
     await rowAction('曲目 1', '剪辑');
-    await until(() => dialogText().includes('第 1 段'));
+    await until(() => dialogText().includes('片段 1'));
 
     await typeInto(timeInput('第几段终点'), '00:30.000');
     await blur(timeInput('第几段终点'));
@@ -286,7 +287,7 @@ describe('剪辑弹窗', () => {
     mount('/library');
     await until(() => text().includes('曲目 1'));
     await rowAction('曲目 1', '剪辑');
-    await until(() => dialogText().includes('第 1 段'));
+    await until(() => dialogText().includes('片段 1'));
 
     // 800px 宽对应 204 秒：正中间是 102 秒
     await pointer('pointerdown', 400);
@@ -294,7 +295,7 @@ describe('剪辑弹窗', () => {
     await click(dialogButton('添加一段'));
 
     await until(() => document.querySelectorAll('.trim-seg').length === 2);
-    expect(dialogText()).toContain('第 2 段');
+    expect(dialogText()).toContain('片段 2');
     // 中间那一下只是断开，总保留时长不变（两段首尾相接）
     expect(dialogText()).toContain('剪掉 00:00.000');
 
@@ -322,7 +323,8 @@ describe('剪辑弹窗', () => {
     });
     await until(() => text().includes('已选 2 项'));
     await click(batchButton('剪辑 2 个音频'));
-    await until(() => dialogText().includes('批量剪辑 · 2 个文件'));
+    await until(() => dialogText().includes('批量剪辑'));
+    expect(dialogText()).toContain('2 个文件');
 
     await typeInto(timeInput('第几段终点'), '00:40.000');
     await blur(timeInput('第几段终点'));
@@ -345,12 +347,33 @@ describe('剪辑弹窗', () => {
     mount('/library');
     await until(() => text().includes('曲目 1'));
     await rowAction('曲目 1', '剪辑');
-    await until(() => dialogText().includes('第 1 段'));
+    await until(() => dialogText().includes('片段 1'));
 
     await typeInto(document.querySelector('.trim-titles input') as Element, '   ');
     await click(dialogButton('开始剪辑'));
     await until(() => dialogText().includes('名称不能为空'));
     expect(posted()).toHaveLength(0);
+  });
+
+  test('点遮罩不关，只有右上角的叉能关', async () => {
+    server(ownerRoutes({
+      [LIST]: { json: { items: [track(1)], count: 1 } },
+      'GET /v2/trim/waveform': { json: { available: true, buckets: [], duration_sec: 204, cached: false } },
+    }));
+    mount('/library');
+    await until(() => text().includes('曲目 1'));
+    await rowAction('曲目 1', '剪辑');
+    await until(() => dialogText().includes('片段 1'));
+
+    // 遮罩：剪到一半手一滑就点到这里，不能把选好的段全丢掉
+    await click(document.querySelector('.modal-mask') as HTMLElement);
+    expect(dialog()).not.toBeNull();
+    expect(dialogText()).toContain('片段 1');
+
+    const x = document.querySelector('.modal-x') as HTMLButtonElement | null;
+    expect(x?.getAttribute('aria-label')).toBe('关闭');
+    await click(x as HTMLElement);
+    await until(() => dialog() === null);
   });
 });
 
@@ -376,7 +399,8 @@ describe('剪辑入口：另外两个页面', () => {
     await until(() => text().includes('一个测试视频'));
 
     await rowAction('一个测试视频', '剪辑');
-    await until(() => dialogText().includes('剪辑 · 一个测试视频'));
+    await until(() => dialogText().includes('剪辑视频'));
+    expect(dialogText()).toContain('一个测试视频');
     await click(dialogButton('开始剪辑'));
     await until(() => posted().length === 1);
     expect(posted()[0].source).toEqual({ kind: 'track', track_id: 12 });
@@ -429,7 +453,8 @@ describe('剪辑入口：另外两个页面', () => {
     await until(() => text().includes('第一条作品'));
 
     await rowAction('第一条作品', '剪辑');
-    await until(() => dialogText().includes('剪辑 · 第一条作品'), 3000);
+    await until(() => dialogText().includes('剪辑视频'), 3000);
+    expect(dialogText()).toContain('第一条作品');
     await click(dialogButton('开始剪辑'));
     await until(() => posted().length === 1, 5000);
     // 批量条目按「任务 + video_id + 格式」定位，服务端据此找到那一份文件
