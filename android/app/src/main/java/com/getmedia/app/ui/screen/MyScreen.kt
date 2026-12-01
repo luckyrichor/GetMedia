@@ -117,6 +117,7 @@ fun MyScreen(openAuth: Boolean = false, onAuthOpened: () -> Unit = {}) {
     when (page) {
         "auth" -> { BackHandler { page = null }; AuthPage(onDone = { page = null }); return }
         "account" -> { BackHandler { page = null }; SubPageScaffold("账号与安全", onBack = { page = null }) { AccountPage(onLoggedOut = { page = null }) }; return }
+        "platforms" -> { BackHandler { page = null }; SubPageScaffold("平台授权", onBack = { page = null }) { com.getmedia.app.ui.ownerGate.PlatformAuth(onBack = { page = null }) }; return }
         "contact" -> { BackHandler { page = null }; SubPageScaffold("联系作者", onBack = { page = null }) { ContactPage(needLogin = { page = "auth" }) }; return }
         "more" -> { BackHandler { page = null }; SubPageScaffold("更多能力", onBack = { page = null }) { PlaceholderPage() }; return }
     }
@@ -145,6 +146,21 @@ fun MyScreen(openAuth: Boolean = false, onAuthOpened: () -> Unit = {}) {
                 showChevron = true,
                 onClick = { page = if (session == null) "auth" else "account" },
             )
+        }
+        // 平台授权：让服务端能用「你自己的登录态」抓内容（博主批量提取）。
+        // 批量提取是完整版能力，所以免费版连入口都不出现（`ownerGate.platformAuth`），
+        // 与「免费产物里不该有重型功能代码」这条约定一致，而不是把入口藏起来。
+        if (com.getmedia.app.ui.ownerGate.platformAuth) {
+            SectionTitle("平台授权")
+            SectionCard {
+                SettingRow(
+                    Icons.Rounded.VerifiedUser,
+                    "平台授权",
+                    subtitle = if (session == null) "登录后可授权抖音与哔哩哔哩" else "抖音、哔哩哔哩",
+                    showChevron = true,
+                    onClick = { page = if (session == null) "auth" else "platforms" },
+                )
+            }
         }
         SectionTitle("外观")
         SectionCard {

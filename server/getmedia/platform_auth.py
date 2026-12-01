@@ -6,13 +6,20 @@
 2. 抖音开放平台 OAuth（C 方案）在未配置 ``client_key``/回调时保持禁用，回调接口返回 501。
 3. 解绑只删绑定与凭据文件，不动任何媒体数据。
 
-授权方式两种，落到同一个 ``_save()``：
+授权方式三种，落到同一个 ``_save()``：
 - ``qr``：手机 App 扫服务端给出的二维码，平台把 Cookie 交回服务端（B 站支持，抖音不支持）；
-- ``cookie``：用户自己粘贴 Cookie。
+- ``app``：手机 App 内用 WebView 打开平台的网页版，用户自己登录，App 从系统 CookieManager
+  读到登录态后原样交给服务端（抖音走这条路——它的网页登录只有桌面 UA 能用，且要 Argus
+  签名，服务端自己算不出来；App 里是平台自己的 JS 在跑，签名自然是对的）；
+- ``cookie``：用户自己粘贴 Cookie（管理台保留，作为 App 之外的备用方式）。
+
+``app`` 与 ``cookie`` 在服务端是同一条保存路径，区别只在 ``source``：管理台据此显示
+「App 内登录」还是「导入 Cookie」，出问题时能分清凭据是从哪来的。
 
 曾经的第三种 ``webview``（「手机网页登录授权」）已删除：它只是建一个会话占位，
 服务端不参与任何一步，会话永远不会自己变成 done——管理台上点完只能干等 10 分钟，
-真正能收尾的还是粘贴 Cookie，等于给用户多一个走不通的按钮。
+真正能收尾的还是粘贴 Cookie，等于给用户多一个走不通的按钮。现在的 ``app`` 不是它的
+翻版：那条路上 Cookie 真的会回到服务端。
 """
 from __future__ import annotations
 
@@ -33,9 +40,9 @@ log = logging.getLogger("getmedia.platform_auth")
 
 PLATFORMS = {
     "bilibili": {"name": "哔哩哔哩", "methods": ["qr", "cookie"],
-                 "hint": "推荐扫码登录；也可以粘贴 SESSDATA 等登录 Cookie"},
-    "douyin": {"name": "抖音", "methods": ["cookie"],
-               "hint": "需要 sessionid / ttwid 等登录 Cookie（抖音的扫码登录要签名，暂不支持）"},
+                 "hint": "用 B 站 App 扫一下二维码即可授权，登录态直接存到服务器"},
+    "douyin": {"name": "抖音", "methods": ["app", "cookie"],
+               "hint": "在 App 里登录抖音即可授权，登录态由 App 直接交给服务器"},
 }
 SESSION_TTL = 600
 # 扫码的有效期跟平台走（B 站登录二维码 3 分钟），别用 10 分钟误导用户
@@ -115,6 +122,8 @@ class PlatformAuthService:
             raise AuthError("unknown_method", f"{platform} 不支持该授权方式")
 
         qr = None
+        # ``app`` 不用服务端出码：App 自己在 WebView 里跑平台的登录页，这个会话只是
+        # "等着收 Cookie"的占位，有效期用普通会话的 10 分钟。
         if method == "qr":
             if not self.vault.available:  # 存不进去就别让用户白扫一次
                 raise AuthError("vault_unavailable", "服务端未配置凭据密钥，无法保存平台凭据", 503)

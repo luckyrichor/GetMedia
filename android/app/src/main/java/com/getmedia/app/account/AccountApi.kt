@@ -70,6 +70,45 @@ class AccountApi(
         AccountJson.redeem(post("/account/redeem-invite", JSONObject().put("code", code.trim()), auth = true))
     suspend fun heartbeat(info: ClientInfo) { send("POST", "/v2/heartbeat", JSONObject().put("client", clientJson(info)).toString().toRequestBody(json), auth = true) }
 
+    // ---------- 平台授权（P2e） ----------
+    // 这组接口只经手状态与会话号；Cookie 明文只在 submitPlatformCookie 那一刻穿过内存，
+    // 服务端也只回「存了几个」，从不回显。等级要求与服务端一致：完整版功能。
+
+    suspend fun platforms(): List<PlatformInfo> =
+        PlatformInfo.parseList(get("/account/platforms").optJSONArray("platforms"))
+
+    suspend fun platformBindings(): List<PlatformBinding> =
+        PlatformBinding.parseList(get("/account/platform-bindings").optJSONArray("bindings"))
+
+    /**
+     * 发起授权会话。
+     * - `qr`：服务端向平台要一张登录二维码，返回里带 `qr_image`（PNG data URI）；
+     * - `app`：App 内网页登录，会话只是等着收 Cookie 的占位（抖音走这条）；
+     * - `cookie`：自己粘贴（App 里不做，留给管理台）。
+     */
+    suspend fun startPlatformAuth(platform: String, method: String): PlatformAuthSession =
+        PlatformAuthSession.parse(post("/account/platform-auth/start",
+            JSONObject().put("platform", platform).put("method", method)))
+
+    /** 扫码会话专用：扫没扫 / 扫了没确认 / 确认了（此时服务端已经把 Cookie 落库）。 */
+    suspend fun pollPlatformQr(sessionId: String): PlatformAuthSession =
+        PlatformAuthSession.parse(post("/account/platform-auth/qr/poll",
+            JSONObject().put("session_id", sessionId)))
+
+    suspend fun submitPlatformCookie(sessionId: String, cookie: String): PlatformAuthSession =
+        PlatformAuthSession.parse(post("/account/platform-auth/cookie",
+            JSONObject().put("session_id", sessionId).put("cookie", cookie)))
+
+    suspend fun cancelPlatformAuth(sessionId: String) {
+        send("POST", "/account/platform-auth/cancel",
+            JSONObject().put("session_id", sessionId).toString().toRequestBody(json), auth = true)
+    }
+
+    suspend fun unbindPlatform(platform: String) {
+        send("POST", "/account/platform-bindings/" + java.net.URLEncoder.encode(platform, "UTF-8") + "/unbind",
+            "{}".toRequestBody(json), auth = true)
+    }
+
     /**
      * 提取失败上报（`/v2/diagnostics/extractions`）。
      *

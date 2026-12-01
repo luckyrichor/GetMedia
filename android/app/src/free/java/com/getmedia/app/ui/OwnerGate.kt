@@ -49,4 +49,12 @@ val ownerGate: OwnerGate = object : OwnerGate {
 
     @Composable
     override fun AdditionalBackupSettings() = Unit
+
+    /** 平台授权只服务于博主批量提取（完整版能力），免费版不提供。 */
+    override val platformAuth = false
+
+    @Composable
+    override fun PlatformAuth(onBack: () -> Unit) {
+        NotAvailableDialog(title = "平台授权", onDismiss = onBack)
+    }
 }

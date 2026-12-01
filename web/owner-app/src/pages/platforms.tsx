@@ -7,6 +7,10 @@
  * 只剩两种方式：扫码（服务端拿平台的登录二维码，手机扫完平台把 Cookie 交回服务端，
  * 这里每 3 秒问一次状态）和粘贴 Cookie（人自己完成）。原来的「手机网页登录授权」已删除——
  * 它只是建一个会话占位，服务端不参与任何一步，点完只能干等。
+ *
+ * 注意：抖音现在的主力路径是**手机 App 内登录**（App 用 WebView 跑抖音自己的登录页，
+ * 再把登录态交给服务器）。这一页看不到那个过程，只会看到绑定来源显示「App 内登录」，
+ * 所以顶部有一段指引，避免用户以为这里少了一个按钮。
  */
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { messageFor } from '@shared/errors';
@@ -35,6 +39,8 @@ const QR_STATE_TEXT: Record<string, string> = {
 
 const SOURCE_TEXT: Record<string, string> = {
   qr: '扫码登录',
+  // App 内网页登录：Cookie 由手机 App 直接交给服务器，不经过这台浏览器
+  app: 'App 内登录',
   cookie: '导入 Cookie',
   // 老数据里可能还留着 source=webview 的绑定（这个方式已删），照样给个人话名字
   webview: '网页登录（旧）',
@@ -199,7 +205,14 @@ export function PlatformsPage() {
       {data && (
         <>
           <div class="alert info small">
-            抖音开放平台 OAuth：{data.oauth ? '已配置' : '未配置（回调用不了，只能导入 Cookie）'}。
+            <div>
+              <strong>推荐在 App 里授权</strong>：手机 App「我的 → 平台授权」里，B 站扫码、抖音在
+              App 内登录，登录态由 App 直接交给服务器并存到这个账号名下，不用手动碰 Cookie。
+            </div>
+            <div>
+              这一页保留两种备用方式：扫码（B 站）与粘贴 Cookie（两个平台都行）。
+              抖音开放平台 OAuth：{data.oauth ? '已配置' : '未配置（回调用不了，用上面两种方式）'}。
+            </div>
           </div>
 
           <ul class="jobs">

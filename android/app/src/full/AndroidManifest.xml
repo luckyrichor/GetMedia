@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    完整版源码集的清单：只登记"只存在于 full 的页面"。
+    免费版不合并这个文件，产物里既没有这个 Activity，也没有它的任何类。
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <!--
+            抖音授权：只有一个全屏 WebView（桌面 UA 打开 douyin.com），用户自己登录，
+            登录态由 CookieManager 读出后交回「平台授权」页。没有标题栏、没有按钮。
+            adjustResize 是为了让短信验证码输入框不被键盘挡住。
+        -->
+        <activity
+            android:name=".ui.platformauth.DouyinAuthActivity"
+            android:exported="false"
+            android:theme="@style/Theme.GetMedia"
+            android:windowSoftInputMode="adjustResize" />
+    </application>
+</manifest>

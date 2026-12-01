@@ -11,6 +11,7 @@ import com.getmedia.app.ui.screen.ExportMissingNoticeBody
 import com.getmedia.app.ui.screen.ServerExtractPanel
 import com.getmedia.app.ui.screen.UploadAskDialog
 import com.getmedia.app.ui.screen.LibrarySyncSettings
+import com.getmedia.app.ui.screen.PlatformAuthScreen
 
 /** 完整版：博主批量与服务器提取都接真实实现（`data/creator`、`data/serverextract` 只在 full 源码集里）。 */
 val ownerGate: OwnerGate = object : OwnerGate {
@@ -65,4 +66,13 @@ val ownerGate: OwnerGate = object : OwnerGate {
 
     @Composable
     override fun AdditionalBackupSettings() = LibrarySyncSettings()
+
+    /** 平台授权页（B 站扫码 / 抖音 App 内登录）只在完整版源码集里。 */
+    override val platformAuth = true
+
+    /** 返回栏由调用方的二级页外壳提供，这里只放内容。 */
+    @Composable
+    override fun PlatformAuth(onBack: () -> Unit) {
+        PlatformAuthScreen()
+    }
 }

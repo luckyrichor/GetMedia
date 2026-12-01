@@ -55,6 +55,80 @@ data class MeInfo(
 /** 邀请码兑换结果：兑换后应立即用这两个值刷新本地会话与界面。 */
 data class RedeemResult(val tier: String, val tierExpiresAt: Long?)
 
+// ---------------- 平台授权（P2e） ----------------
+// 服务端只回状态与数量，**从不回显 Cookie 明文**：密文在库里，明文只在提交那一刻经过内存。
+
+/** 一个可授权的平台。`methods` 决定界面给不给按钮（qr=扫码，app=App 内登录，cookie=粘贴）。 */
+data class PlatformInfo(
+    val platform: String,
+    val name: String,
+    val methods: List<String>,
+    val hint: String,
+) {
+    fun supports(method: String): Boolean = methods.contains(method)
+
+    companion object {
+        fun parse(o: JSONObject) = PlatformInfo(
+            platform = o.getString("platform"),
+            name = o.optString("name").ifBlank { o.getString("platform") },
+            methods = o.optJSONArray("methods")?.let { a -> (0 until a.length()).map { a.optString(it) } }
+                ?: emptyList(),
+            hint = o.optString("hint"),
+        )
+
+        fun parseList(a: JSONArray?): List<PlatformInfo> =
+            if (a == null) emptyList() else (0 until a.length()).map { parse(a.getJSONObject(it)) }
+    }
+}
+
+/** 已绑定记录。`source` 是 qr / app / cookie（老数据里可能是 webview）。 */
+data class PlatformBinding(
+    val platform: String,
+    val boundAt: Long,
+    val source: String?,
+    val status: String?,
+    val label: String?,
+) {
+    companion object {
+        fun parse(o: JSONObject) = PlatformBinding(
+            platform = o.getString("platform"),
+            boundAt = o.optLong("bound_at"),
+            source = o.optString("source").ifBlank { null },
+            status = o.optString("status").ifBlank { null },
+            label = o.optString("label").ifBlank { null },
+        )
+
+        fun parseList(a: JSONArray?): List<PlatformBinding> =
+            if (a == null) emptyList() else (0 until a.length()).map { parse(a.getJSONObject(it)) }
+    }
+}
+
+/**
+ * 授权会话。`qrState` 只有扫码会话有：
+ * waiting（没扫）/ scanned（扫了没确认）/ done / expired / failed。
+ */
+data class PlatformAuthSession(
+    val sessionId: String,
+    val platform: String,
+    val method: String,
+    val status: String,
+    val expiresAt: Long,
+    val qrState: String? = null,
+    val qrImage: String? = null,
+) {
+    companion object {
+        fun parse(o: JSONObject) = PlatformAuthSession(
+            sessionId = o.getString("session_id"),
+            platform = o.optString("platform"),
+            method = o.optString("method"),
+            status = o.optString("status", "pending"),
+            expiresAt = o.optLong("expires_at"),
+            qrState = o.optString("qr_state").ifBlank { null },
+            qrImage = o.optString("qr_image").ifBlank { null },
+        )
+    }
+}
+
 data class LatestRelease(
     val version: String, val notes: String, val apk: String, val sha256: String,
     /** 免费版安装包的直链。免费版与完整版包名不同，装错了就是另一个 App，所以单独给。 */

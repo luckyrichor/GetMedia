@@ -17,7 +17,8 @@ log = logging.getLogger("getmedia.platform_auth_api")
 class StartBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     platform: Literal["bilibili", "douyin"]
-    method: Literal["qr", "cookie"] = "cookie"
+    # qr=服务端出码扫码；app=App 内网页登录后把 Cookie 交回来；cookie=用户自己粘贴
+    method: Literal["qr", "app", "cookie"] = "cookie"
 
 
 class SessionBody(BaseModel):

@@ -86,4 +86,23 @@ interface OwnerGate {
 
     @Composable
     fun AdditionalBackupSettings()
+
+    /**
+     * 当前风味是否具备「平台授权」能力（P2e）。
+     *
+     * 它服务的是博主批量提取——把用户自己的登录态交给服务器，让服务端用这份登录态去抓。
+     * 批量提取本身就是完整版能力，所以免费版不给这个入口，页面与 WebView 也只在 full 源码集里。
+     */
+    val platformAuth: Boolean
+
+    /**
+     * 平台授权页：B 站扫码、抖音在 App 内登录，成功后登录态直接存到服务端该账号名下。
+     *
+     * - `free`：只弹"暂未开放"，不 import 平台授权页与抖音登录 Activity；
+     * - `full`：真实页面。
+     *
+     * @param onBack 页面左上角返回（与系统返回键同一条路）。
+     */
+    @Composable
+    fun PlatformAuth(onBack: () -> Unit)
 }

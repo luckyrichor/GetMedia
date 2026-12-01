@@ -74,6 +74,33 @@ def test_cookie_validation(open_reg):
     assert ok.status_code == 200 and ok.json()["platform"] == "douyin"
 
 
+def test_app_method_is_cookie_path_with_its_own_source(open_reg):
+    """App 内登录（method=app）：不出二维码，Cookie 由 App 交回来，来源记成 app。
+
+    这条路是抖音的主力路径——服务端算不出它的登录签名，只有 App 里跑抖音自己的 JS 才行。
+    它和导入 Cookie 走同一个 ``_save()``，区别只在 ``source``，管理台据此区分凭据从哪来。
+    """
+    token = make_owner(open_reg, name="boss")
+    r = start(open_reg, token, platform="douyin", method="app")
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["method"] == "app" and body["status"] == "pending"
+    assert "qr_image" not in body and "qr_url" not in body
+
+    sid = body["session_id"]
+    ok = open_reg.client.post("/account/platform-auth/cookie", headers=hdr(token),
+                              json={"session_id": sid, "cookie": GOOD_DY})
+    assert ok.status_code == 200, ok.text
+    b = open_reg.client.get("/account/platform-bindings", headers=hdr(token)).json()
+    assert b["bindings"][0]["source"] == "app"
+
+    # app 会话不是扫码会话，轮询要明确拒绝
+    again = start(open_reg, token, platform="douyin", method="app").json()["session_id"]
+    bad = open_reg.client.post("/account/platform-auth/qr/poll", headers=hdr(token),
+                               json={"session_id": again})
+    assert bad.status_code == 409 and bad.json()["code"] == "not_qr_session"
+
+
 def test_unbind_and_cancel(open_reg):
     token = make_owner(open_reg, name="boss")
     uid = open_reg.client.get("/account/me", headers=hdr(token)).json()["id"]

@@ -979,7 +979,8 @@ export const ownerApi = {
     api.request<{ platforms: PlatformInfo[]; oauth_configured: boolean }>('GET', '/account/platforms'),
   bindings: () =>
     api.request<{ bindings: Binding[]; credentials: CredentialState[] }>('GET', '/account/platform-bindings'),
-  startAuth: (platform: string, method: 'qr' | 'webview' | 'cookie') =>
+  // qr=服务端出码扫码；app=App 内网页登录（App 自己交 Cookie）；cookie=这里粘贴
+  startAuth: (platform: string, method: 'qr' | 'app' | 'cookie') =>
     api.request<AuthSession>('POST', '/account/platform-auth/start', { platform, method }),
   authStatus: (session_id: string) =>
     api.request<AuthSession>('POST', '/account/platform-auth/status', { session_id }),
