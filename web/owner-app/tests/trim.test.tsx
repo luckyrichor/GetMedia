@@ -438,7 +438,7 @@ describe('剪辑弹窗', () => {
     expect(posted().every((b) => b.mode === 'overwrite')).toBe(true);
   });
 
-  test('快捷剪辑：负号和字母打不进输入框', async () => {
+  test('快捷剪辑：负号敲不进去，小数（含 .5 这种写法）照常能用', async () => {
     server(ownerRoutes({
       [LIST]: { json: { items: [track(1)], count: 1 } },
       'GET /v2/trim/waveform': { json: { available: true, buckets: [], duration_sec: 204, cached: false, format: 'm4a' } },
@@ -449,31 +449,46 @@ describe('剪辑弹窗', () => {
     await until(() => dialogText().includes('片段 1'));
 
     const head = document.querySelector('input[aria-label="裁剪开头秒数"]') as HTMLInputElement;
-    await typeInto(head, '2');
-    await until(() => timeInput('第几段起点').value === '00:02.000');
+    // 这两个框必须还是 number：上下箭头按 0.5 秒微调靠它，改成文本框就没箭头了
+    expect(head.type).toBe('number');
+    expect(head.getAttribute('step')).toBe('0.5');
+    expect(head.getAttribute('min')).toBe('0');
 
-    // 以前是 type="number"：负号能留在框里，段却没变（applyQuick 里被 `secs < 0` 挡掉），
-    // 看起来生效了其实没有。现在非法字符当场退回，框里还是上一次的合法值。
+    // 负号 / 指数写法在按键阶段就被吃掉（min="0" 只在表单校验时生效，拦不住打字）
+    for (const key of ['-', '+', 'e', 'E']) {
+      const ev = new KeyboardEvent('keydown', { key, cancelable: true, bubbles: true });
+      head.dispatchEvent(ev);
+      expect(ev.defaultPrevented).toBe(true);
+    }
+    // 普通数字键不受影响
+    const ok = new KeyboardEvent('keydown', { key: '3', cancelable: true, bubbles: true });
+    head.dispatchEvent(ok);
+    expect(ok.defaultPrevented).toBe(false);
+
+    // 小数照常：0.5 和 .5 都是 0.5 秒（.5 先敲小数点，不能把点吃掉变成 5 秒）
+    await typeInto(head, '0.5');
+    await until(() => timeInput('第几段起点').value === '00:00.500');
+    await typeInto(head, '.5');
+    expect(timeInput('第几段起点').value).toBe('00:00.500');
+
+    // 粘贴进来的负数：夹到 0，不把脏值留在框里
     await typeInto(head, '-3');
-    expect(head.value).toBe('2');
-    expect(timeInput('第几段起点').value).toBe('00:02.000');
+    expect(head.value).toBe('0');
+    expect(timeInput('第几段起点').value).toBe('00:00.000');
 
-    await typeInto(head, '2x');
-    expect(head.value).toBe('2');
-    expect(timeInput('第几段起点').value).toBe('00:02.000');
-
+    // 结尾同理
     const tail = document.querySelector('input[aria-label="裁剪结尾秒数"]') as HTMLInputElement;
-    await typeInto(tail, '3');
-    await until(() => timeInput('第几段终点').value === '03:21.000');
+    await typeInto(tail, '1.5');
+    await until(() => timeInput('第几段终点').value === '03:22.500');
     await typeInto(tail, '-1');
-    expect(tail.value).toBe('3');
-    expect(timeInput('第几段终点').value).toBe('03:21.000');
+    expect(tail.value).toBe('0');
+    expect(timeInput('第几段终点').value).toBe('03:24.000');
 
     // 清空是允许的（正在删），失焦后回填成实际值
     await typeInto(tail, '');
     expect(tail.value).toBe('');
     await blur(tail);
-    await until(() => tail.value === '3');
+    await until(() => tail.value === '0');
   });
 
   test('起点/终点填错：边框标红，失焦退回原值', async () => {

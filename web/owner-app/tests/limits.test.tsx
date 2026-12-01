@@ -163,6 +163,46 @@ describe('概览：可改的运行上限', () => {
     expect(document.querySelector('.modal')).not.toBeNull();
   });
 
+  test('「条」类上限只收整数：填 2.5 就拦住，不会悄悄存成 3', async () => {
+    server(luckyRoutes());
+    mount();
+    await until(() => document.querySelectorAll('.metric button').length === 5);
+
+    await click(editButton('最近 N 条上限'));
+    await until(() => !!document.querySelector('.modal'));
+    await typeInto(document.querySelector('.modal input[type="number"]') as HTMLInputElement, '2.5');
+    await click(button('保存'));
+
+    // `storageOf` 里对 count 是 Math.round：不拦的话 2.5 会静默变成 3
+    await until(() => text().includes('要填整数条'));
+    expect(calls.some((c) => c.method === 'PUT')).toBe(false);
+    expect(document.querySelector('.modal')).not.toBeNull();
+
+    // 整数照常放行
+    await typeInto(document.querySelector('.modal input[type="number"]') as HTMLInputElement, '3');
+    await click(button('保存'));
+    await until(() => calls.some((c) => c.method === 'PUT'));
+    expect(calls.find((c) => c.method === 'PUT')?.body).toEqual({ creator_max_items: 3 });
+  });
+
+  test('时长上限可以填小数：1.5 天照常提交成 129600 秒', async () => {
+    server(luckyRoutes({
+      'PUT /v2/admin/limits': {
+        json: { ...LIMITS, values: { ...LIMITS.values, cache_ttl_seconds: 129600 }, overrides: ['cache_ttl_seconds'] },
+      },
+    }));
+    mount();
+    await until(() => document.querySelectorAll('.metric button').length === 5);
+
+    await click(editButton('媒体缓存时间'));
+    await until(() => !!document.querySelector('.modal'));
+    // 默认按「天」填，1.5 天是合理的时长
+    await typeInto(document.querySelector('.modal input[type="number"]') as HTMLInputElement, '1.5');
+    await click(button('保存'));
+    await until(() => calls.some((c) => c.method === 'PUT'));
+    expect(calls.find((c) => c.method === 'PUT')?.body).toEqual({ cache_ttl_seconds: 129600 });
+  });
+
   test('读不到可改范围时退回只读并说明原因', async () => {
     server(ownerRoutes({
       'GET /account/me': { json: ADMIN_ME },

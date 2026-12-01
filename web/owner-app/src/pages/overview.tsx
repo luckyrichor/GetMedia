@@ -126,6 +126,12 @@ function LimitEditor({ spec, value, range, onClose, onSaved }: {
       setErr('请填一个不小于 0 的数字');
       return;
     }
+    // 「条」只能是整数：填 2.5 会被 `storageOf` 里的 Math.round 悄悄存成 3——
+    // 与其改个数不说，不如直接告诉用户。时长和体积本来就可以有小数（1.5 天、0.5 GB）。
+    if (spec.kind === 'count' && !Number.isInteger(n)) {
+      setErr(`${spec.label}要填整数条`);
+      return;
+    }
     const next = storageOf(spec.kind, n, unit);
     if (next < range.min || next > range.max) {
       setErr(`${spec.label}只能在 ${range.hint}之间`);

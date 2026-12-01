@@ -48,13 +48,13 @@ interface Row { key: string; id: number | null; status: string; error: string }
 const ZOOMS = [1, 2, 4, 8, 16, 32, 64];
 /** 与服务端 `MIN_SEGMENT_MS` 一致：短于这个值切出来是爆音或空文件 */
 const MIN_MS = 200;
-/** 快捷剪辑的两个框只认「非负的十进制秒数」：空串（正在删）、`0`、`12`、`3.5`。
+/** 快捷剪辑的两个框靠**上下箭头按 0.5 秒微调**，所以必须留 `type="number"`。
  *
- *  以前这两个框是 `type="number" min="0"`，但浏览器并不拦负号——填 `-5` 会留在框里，
- *  而 `applyQuick` 里 `secs < 0` 直接 return，段一点没变：看起来生效了，其实没有。
- *  现在换成文本框自己守：非法字符当场退回（框里根本不会出现负号），
- *  `inputMode="decimal"` 保证手机上弹的仍是数字键盘。 */
-const QUICK_SECS = /^(\d{1,6}(?:\.\d{0,3})?)?$/;
+ *  但 number 输入框并不拦负号（`min="0"` 只在表单校验/提交时生效，输入过程中照样能打），
+ *  所以负号要在按键阶段就吃掉，见 `blockNegative`。
+ *  别改成 `type="text"` 去自己写正则：那样会丢箭头，而且 `.5` 这种先敲小数点的写法
+ *  会被自己的正则判成非法（小数点没了、剩下个 `5`，静默变成 5 秒）。 */
+const NEGATIVE_KEYS = new Set(['-', '+', 'e', 'E']);
 /** 裁剪能产出的格式：音频只给音频；视频两种都给（"剪一段顺便抽条音轨"）。 */
 const VIDEO_OUT = ['mp4', 'mkv', 'webm'];
 const AUDIO_OUT = ['m4a', 'mp3', 'flac', 'wav'];
@@ -520,13 +520,19 @@ function TrimBody({ targets, first, onClose, onDone }: {
     });
   }
 
-  /** 快捷剪辑的输入闸门：`QUICK_SECS` 不过就把框里的字退回上一次的合法值。
-   *
-   *  退回而不是「过滤掉非法字符」——把 `-5` 变成 `5` 是**悄悄改了意思**，
-   *  用户以为填的是负五秒。这里让它干脆不进去。 */
+  /** 负号在按键阶段就吃掉：`type="number"` 的 `min="0"` 拦不住打字，只拦表单校验。
+   *  `+` 和 `e`/`E` 一起挡——指数写法（`1e3`）在秒数框里没有意义。 */
+  function blockNegative(e: KeyboardEvent) {
+    if (NEGATIVE_KEYS.has(e.key)) e.preventDefault();
+  }
+
+  /** 粘贴、输入法等绕过按键的路径：真拿到负数就夹到 0，不把脏值留在框里。
+   *  （敲键盘走不到这里——`-` 在 `blockNegative` 就被吃掉了。） */
   function onQuickInput(which: 'head' | 'tail', el: HTMLInputElement) {
-    if (!QUICK_SECS.test(el.value)) {
-      el.value = which === 'head' ? headText : tailText;
+    const secs = el.valueAsNumber;
+    if (Number.isFinite(secs) && secs < 0) {
+      el.value = '0';
+      applyQuick(which, '0');
       return;
     }
     applyQuick(which, el.value);
@@ -958,15 +964,17 @@ function TrimBody({ targets, first, onClose, onDone }: {
             <span class="small muted">快捷剪辑 · 按秒裁剪开头和结尾</span>
             <div class="trim-quick-row">
               <span>裁剪开头</span>
-              <input type="text" inputMode="decimal" value={headText}
+              <input type="number" min="0" step="0.5" inputMode="decimal" value={headText}
                      aria-label="裁剪开头秒数" disabled={total <= 0}
-                     title="填非负的秒数，可以带小数（比如 2 或 0.5）"
+                     title="非负的秒数，可以带小数；按上下箭头每次 0.5 秒"
+                     onKeyDown={blockNegative}
                      onInput={(e) => onQuickInput('head', e.currentTarget)}
                      onBlur={() => syncQuick(segments)} />
               <span>秒，结尾</span>
-              <input type="text" inputMode="decimal" value={tailText}
+              <input type="number" min="0" step="0.5" inputMode="decimal" value={tailText}
                      aria-label="裁剪结尾秒数" disabled={total <= 0}
-                     title="填非负的秒数，可以带小数（比如 3 或 1.5）"
+                     title="非负的秒数，可以带小数；按上下箭头每次 0.5 秒"
+                     onKeyDown={blockNegative}
                      onInput={(e) => onQuickInput('tail', e.currentTarget)}
                      onBlur={() => syncQuick(segments)} />
               <span>秒</span>
