@@ -204,6 +204,14 @@ python3 tools/scan_forbidden.py heavy android/app/src/main android/app/src/free 
 
 ## 更新日志
 
+- 2026-12-01：**失败上报保留期 7 天 + 管理台拆包 + APK 0.1.66**。①上报记录与日志文件统一
+  `diagnostics_retention_days`（默认 7，可 `GETMEDIA_DIAGNOSTICS_RETENTION_DAYS` 调），
+  `RETENTION_TARGETS` 与 `prune_logs` 同一个 cut，不会出现「有记录点开日志 404」。②管理台把
+  `trim.tsx` 拆成动态 chunk（`trim-host.tsx` loader，不用 `preact/compat` 的 lazy+Suspense），
+  首包 gzip **89.7 → 83.8 KB**、按需 7.7 KB；`scripts/size.mjs` 改成**只算首包**，按需 chunk 单列。
+  ③APK **0.1.66 / vc 67**（free + full）。④`tools/forbidden-heavy.txt` 去掉裸 `v2/diagnostics`
+  （免费版现在合法调用写接口，不删 free APK 的 heavy 扫描会红）。vitest **356**、pytest **770**。
+
 - 2026-12-01：**手机端提取失败自动上报 + 服务端按日期落盘**。手机端单条与批量失败都 POST
   `/v2/diagnostics/extractions`（平台、作品号、阶段、归一后的错误码、一行摘要、这次的过程全文），
   没登录不发、失败静默；服务端全文落 `<数据目录>/diagnostics/<日期>/<时间>-<平台>-<作品>-r<上报号>-<随机>.log`

@@ -26,7 +26,8 @@ _SNAP = re.compile(r"^(daily|pre-migrate)-.*\.db$")
 # 用 finished_at 而不是 created_at：未结束的任务即使很老也不能被清掉。
 RETENTION_TARGETS: tuple[tuple[str, str, str], ...] = (
     ("extract_jobs", "finished_at", "retention_days"),
-    ("extraction_failures", "created_at", "retention_days"),
+    # 失败上报只用来定位最近的问题，7 天足够；日志文件跟它同一个保留期（见 cleanup）
+    ("extraction_failures", "created_at", "diagnostics_retention_days"),
 )
 
 
@@ -100,8 +101,9 @@ class Ops:
             out["tables"] = self._cleanup_tables(c, now)
         out.update({f"feedback_{k}": v for k, v in self.fb.cleanup().items()})
         out["snapshots"] = self.prune_snapshots()
-        # 失败上报的日志全文是按天目录存的独立文件，跟库里那份记录同一个保留期
-        out["diagnostic_logs"] = prune_diagnostic_logs(self.s, cut)
+        # 失败上报的日志全文是按天目录存的独立文件，跟库里那份记录同一个保留期（默认 7 天）
+        out["diagnostic_logs"] = prune_diagnostic_logs(
+            self.s, now - self.s.diagnostics_retention_days * 86400)
         return out
 
     def _cleanup_tables(self, c, now: int) -> dict:

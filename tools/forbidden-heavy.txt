@@ -13,7 +13,9 @@ v2/sync
 v2/tracks
 v2/audio
 v2/memories
-v2/diagnostics
+# v2/diagnostics 不再整体拦：0.1.66 起「提取失败上报」对免费版也开放（免费版也会提取失败，
+# 收不到就看不见真实问题），路径是 POST v2/diagnostics/extractions。读侧（列表/详情/日志）
+# 在服务端仍是管理员，免费包里也没有任何调用它的界面。
 v2/migration
 v2/resolve
 v2/extraction-jobs

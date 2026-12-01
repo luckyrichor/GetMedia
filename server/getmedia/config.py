@@ -146,6 +146,9 @@ class Settings:
     feedback_text_days: int = 180
     # 失败上报：每账号每天最多回传多少条（免费账号也能回传，所以必须有个上限）
     diagnostics_report_limit: tuple = (40, 86400)
+    # 失败上报的保留期（记录 + 日志文件同一个口径）。只用来定位最近的问题，7 天足够；
+    # 想多看几天就调 GETMEDIA_DIAGNOSTICS_RETENTION_DAYS。
+    diagnostics_retention_days: int = 7
     # 博主批量：服务端只取列表，媒体仍在手机上提取
     http_timeout: float = 15.0
     max_redirects: int = 5
@@ -277,6 +280,7 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
         feedback_image_dir=Path(env.get("GETMEDIA_FEEDBACK_IMAGE_DIR", str(data_dir / "feedback-images"))),
         creator_cookie_dir=Path(env.get("GETMEDIA_CREATOR_COOKIE_DIR", str(data_dir / "creator-cookies"))),
         diagnostics_dir=Path(env.get("GETMEDIA_DIAGNOSTICS_DIR", str(data_dir / "diagnostics"))),
+        diagnostics_retention_days=_int_env(env, "GETMEDIA_DIAGNOSTICS_RETENTION_DAYS", 7, 1, 90),
         media_dir=Path(env.get("GETMEDIA_MEDIA_DIR", str(data_dir / "media"))),
         cache_dir=Path(env.get("GETMEDIA_CACHE_DIR", str(data_dir / "cache"))),
         tts_dir=Path(env.get("GETMEDIA_TTS_DIR", str(data_dir / "tts"))),

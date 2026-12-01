@@ -20,7 +20,8 @@ import {
   FORMAT, FORMATS_OF, FORMAT_TIP, JOB, SELECTION, STORAGE, STORAGE_DESC, platformName,
 } from '../labels';
 import { MultiSelect, Select } from '../select';
-import { TrimDialog, type TrimTarget } from '../trim';
+import { TrimHost, prefetchTrim } from '../trim-host';
+import type { TrimTarget } from '../trim';
 import { KEYS, loadOnce, peek } from '../swr';
 import {
   BytesCell, DateInput, DateRange, DateTimeCell, ErrorBox, Loading, Menu, PageHead, Pager, Segmented, Stepper,
@@ -1419,6 +1420,7 @@ function JobItems({ jobId, name, itemCount, jobStatus, onTitleMenu }: {
           class="btn btn-ghost small nowrap"
           disabled={trimBusy || run !== null}
           title="剪辑这一条（服务器上没有文件时会先取回原件）"
+          onPointerEnter={prefetchTrim} onFocus={prefetchTrim}
           onClick={() => void openTrim([i])}
         >
           剪辑
@@ -1463,6 +1465,7 @@ function JobItems({ jobId, name, itemCount, jobStatus, onTitleMenu }: {
                 <button type="button" class="btn btn-outline small"
                         disabled={trimBusy || run !== null}
                         title="对任务里的全部条目套用同一套裁剪，名字可以逐个改"
+                        onPointerEnter={prefetchTrim} onFocus={prefetchTrim}
                         onClick={() => void openTrim('all')}>
                   {trimBusy ? '准备中…' : `批量剪辑（${itemTotal} 条）`}
                 </button>
@@ -1498,7 +1501,7 @@ function JobItems({ jobId, name, itemCount, jobStatus, onTitleMenu }: {
       )}
 
       {trimTargets && (
-        <TrimDialog
+        <TrimHost
           targets={trimTargets}
           onClose={() => setTrimTargets(null)}
           onDone={(msg) => {

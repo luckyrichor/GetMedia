@@ -5,8 +5,9 @@
  *  这两处是测试环境的缺口，不是被测代码在将就。
  */
 import { act } from 'preact/test-utils';
-import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test, vi } from 'vitest';
 import { button, calls, cleanup, click, mount, ownerRoutes, server, text, until } from './harness';
+import { prefetchTrim } from '../src/trim-host';
 
 function track(id: number, over: Record<string, unknown> = {}) {
   return {
@@ -134,6 +135,10 @@ async function pointer(type: 'pointerdown' | 'pointerup', x: number) {
     cv.dispatchEvent(new MouseEvent(type, { clientX: x, bubbles: true }));
   });
 }
+
+// 剪辑弹窗现在是按需 chunk：先把模块预热进缓存。否则第一条用例的 2s 超时会耗在
+// Vite 现场编译这 19 KB 上——那是测试环境的一次性成本，不是被测行为。
+beforeAll(async () => { await prefetchTrim(); });
 
 beforeEach(() => {
   vi.spyOn(window, 'scrollTo').mockImplementation(() => undefined);

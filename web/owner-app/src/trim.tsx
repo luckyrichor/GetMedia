@@ -104,11 +104,13 @@ const STAGE_LABEL: Record<string, string> = {
 };
 
 /** 空目标数组等于「没打开」：在这里挡掉，弹窗内部就可以安心认定 `first` 一定存在。 */
-export function TrimDialog(props: {
+export interface TrimProps {
   targets: TrimTarget[];
   onClose: () => void;
   onDone: (msg: string) => void;
-}) {
+}
+
+export function TrimDialog(props: TrimProps) {
   const first = props.targets[0];
   if (!first) return null;
   return <TrimBody {...props} first={first} />;

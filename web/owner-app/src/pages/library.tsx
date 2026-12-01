@@ -22,7 +22,8 @@ import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { messageFor } from '@shared/errors';
 import { downloadUrl, mediaUrl, ownerApi, type MediaType, type Track } from '../api';
 import { Select } from '../select';
-import { TrimDialog, type TrimTarget } from '../trim';
+import { TrimHost, prefetchTrim } from '../trim-host';
+import type { TrimTarget } from '../trim';
 import { KEYS, loadOnce, peek } from '../swr';
 import { Chips, ConfirmDialog, DateInput, Empty, ErrorBox, fmtBytes, fmtDuration, fmtTime, Loading, PageHead, Pager, useToast } from '../ui';
 
@@ -617,12 +618,14 @@ export function LibraryPage() {
                 {/* 一种类型一个按钮：混选时两个都出现，各自只带自己那类 */}
                 {pickedAudio.length > 0 && (
                   <button type="button" class="btn small" disabled={busy}
+                          onPointerEnter={prefetchTrim} onFocus={prefetchTrim}
                           onClick={() => openTrim(pickedAudio)}>
                     剪辑 {pickedAudio.length} 个音频
                   </button>
                 )}
                 {pickedVideo.length > 0 && (
                   <button type="button" class="btn small" disabled={busy}
+                          onPointerEnter={prefetchTrim} onFocus={prefetchTrim}
                           onClick={() => openTrim(pickedVideo)}>
                     剪辑 {pickedVideo.length} 个视频
                   </button>
@@ -757,6 +760,7 @@ export function LibraryPage() {
                               title={t.has_file || t.source_url
                                 ? '剪辑这一条（可以只留几段）'
                                 : '这条既没有服务器文件，也没有来源链接，无法剪辑'}
+                              onPointerEnter={prefetchTrim} onFocus={prefetchTrim}
                               onClick={() => openTrim([t])}>
                         剪辑
                       </button>
@@ -833,7 +837,7 @@ export function LibraryPage() {
       )}
 
       {trimTargets && (
-        <TrimDialog
+        <TrimHost
           targets={trimTargets}
           onClose={() => setTrimTargets(null)}
           onDone={(msg) => {

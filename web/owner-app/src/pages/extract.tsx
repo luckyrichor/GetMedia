@@ -16,7 +16,8 @@ import {
 } from '../api';
 import { FORMAT, FORMATS_OF, FORMAT_TIP, STORAGE, STORAGE_DESC, platformName } from '../labels';
 import { Select } from '../select';
-import { TrimDialog, type TrimTarget } from '../trim';
+import { TrimHost, prefetchTrim } from '../trim-host';
+import type { TrimTarget } from '../trim';
 import { KEYS, loadOnce, peek } from '../swr';
 import {
   BytesCell, DateRange, DateTimeCell, ErrorBox, Loading, PageHead, Pager, Segmented,
@@ -667,6 +668,7 @@ export function ExtractPage() {
                               type="button"
                               class="btn btn-ghost small"
                               title="剪辑这一条（可以只留几段）"
+                              onPointerEnter={prefetchTrim} onFocus={prefetchTrim}
                               onClick={() => setTrimTargets([{
                                 key: `track-${j.track_id}`,
                                 source: { kind: 'track', track_id: j.track_id! } as const,
@@ -722,7 +724,7 @@ export function ExtractPage() {
       </section>
 
       {trimTargets && (
-        <TrimDialog
+        <TrimHost
           targets={trimTargets}
           onClose={() => setTrimTargets(null)}
           onDone={(msg) => {

@@ -9,16 +9,23 @@
 
 | 项 | 现状 |
 |---|---|
-| Android | `free` / `full` **0.1.65 / versionCode 66**（构建已出；0.1.60 是最后一版上过手机的，0.1.61–0.1.65 待装） |
-| 服务端 | release `20261201-main-6`（手机端提取失败自动上报 + 诊断全文按日期落盘），schema **27**（`extraction_failures.log_file`） |
-| 管理台 | 库维护页的失败上报可展开「查看日志」（手机端回传的诊断全文），剪辑弹窗的说明行不再有空白行；媒体库 / 单个提取 / 批量提取都能剪辑音频与视频（多段拼接、另存或覆盖、快速或精确、**输出格式多选**），剪辑弹窗已照手机端重排（画面 → 时间轴 → 当前位置 → 播放控制 → 片段卡片 → 保存卡片 → 通栏按钮，只有右上角的叉能关），点时间轴就定位到那一帧，快捷剪辑是「开头剪 x 秒 / 结尾剪 y 秒」两个数值参数，批量提取支持预览分页、多任务展开、复制标题和元数据进度，产物 `index-CVXAqZ0L.js` / `style-Dzot4rO8.css` |
+| Android | `free` / `full` **0.1.66 / versionCode 67**（构建已出；0.1.60 是最后一版上过手机的，0.1.61–0.1.66 待装） |
+| 服务端 | release `20261201-main-7`（失败上报的记录与日志文件都改成 7 天保留期），schema **27**（`extraction_failures.log_file`） |
+| 管理台 | 库维护页的失败上报可展开「查看日志」（手机端回传的诊断全文），剪辑弹窗的说明行不再有空白行；媒体库 / 单个提取 / 批量提取都能剪辑音频与视频（多段拼接、另存或覆盖、快速或精确、**输出格式多选**），剪辑弹窗已照手机端重排（画面 → 时间轴 → 当前位置 → 播放控制 → 片段卡片 → 保存卡片 → 通栏按钮，只有右上角的叉能关），点时间轴就定位到那一帧，快捷剪辑是「开头剪 x 秒 / 结尾剪 y 秒」两个数值参数，批量提取支持预览分页、多任务展开、复制标题和元数据进度，产物 `index-Dlkhbnp3.js` / `style-Dzot4rO8.css`（+ 按需 `trim-CFHKk3Od.js`，首包 83.8 KB） |
 | 语音合成 | 分离和转换支持带音轨的 MP4，最新任务置顶。与管理台同一个产物 |
 | 线上协议 | 隐私 **v5**、用户协议 **v2** |
-| 测试基线 | Android full **788** / free **485**（0 failed；本轮只单跑受影响的两个类：`AccountApiTest` 13、`FailureReportTest` 7）、vitest **356**、pytest **769 passed / 56 skipped** |
+| 测试基线 | Android full **788** / free **485**（0 failed；本轮只单跑受影响的两个类：`AccountApiTest` 13、`FailureReportTest` 7）、vitest **356**、pytest **770 passed / 56 skipped** |
 
 > 0.1.59–0.1.65 的逐版改动、两个包的 SHA-256 与 release / schema 变化记在
 > [PLAN.md](PLAN.md) §15-7；本机的取证与部署流水账在 `docs/STATUS.local.md`（不入库）。
 > 下面几段是 11-29 及更早的里程碑，按时间倒序保留。
+
+最近一轮（服务端 + 管理台 + APK 0.1.66）：**保留期改成 7 天、管理台拆包、发 0.1.66**。
+① 失败上报的记录与日志文件保留期从 30 天改成 **7 天**（用户要求）：新增 `diagnostics_retention_days`（默认 7，`GETMEDIA_DIAGNOSTICS_RETENTION_DAYS` 可调），`RETENTION_TARGETS` 里 `extraction_failures` 指向它，`prune_logs` 用同一个 cut，两者口径一致——7 天前的上报既没有行、也没有文件，不会出现「有记录点开日志 404」。
+② **管理台拆包**：`trim.tsx`（剪辑弹窗）改成动态 chunk，新增 `trim-host.tsx` 做 loader——没用 `preact/compat` 的 `lazy` + `Suspense`，因为 compat 那层自己就要几 KB，拆出来的空间正好被它吃回去。两级体验：chunk 已到手（按钮 hover/focus 预热过）就同步渲染、跟拆包前一样；没到手就先渲染 null，几十毫秒后出弹窗。首包 gzip **89.7 → 83.8 KB**，按需 chunk 7.7 KB。`size.mjs` 同步改成**只算首包**（index.html 直接引用的 js/css），按需 chunk 单列打印——不然拆了包红线还是按合计算，等于白拆。
+③ **APK 0.1.66 / vc 67**（free + full）：含手机端失败自动上报，构建、扫描、归档、上传都做完；SHA-256 `full` = `91ca7e99…cc7859`、`free` = `c9f133c7…335da7`。
+④ 词表：`tools/forbidden-heavy.txt` 去掉裸 `v2/diagnostics`——免费版现在**合法**调用写接口（免费版也会提取失败），读侧仍是管理员；不删的话 free APK 的 heavy 扫描会红。
+⑤ 测试：vitest **356**（剪辑弹窗用例加 `beforeAll(prefetchTrim)` 预热，否则第一条用例的 2s 超时会耗在 Vite 现场编译这 19 KB 上）、pytest **770**（+1：7 天边界清理，6 天不动、第 8 天记录与文件一起清）。
 
 最近一轮（服务端 + 管理台 + 手机端代码）：**手机端提取失败自动上报，服务端按日期落盘**。
 ① 用户问「以前手机端提取失败会自动把日志发给服务器，怎么没了」——查下来**从来没有过**（`git log -S"diagnostics/extractions" -- android` 为空，`DiagnosticsStore` 只写本机档案）。现在补上：单条与批量提取的失败分支都调 `AccountService.reportFailure(...)`，把平台、作品号、阶段、错误码、一行摘要和**这次**的诊断全文（`DiagnosticsStore.snapshot()`，取的是内存里这次的行，不是 `exportFailures()` 那份历史归档）POST 到 `/v2/diagnostics/extractions`；错误码由 `FailureReport.codeOf` 归一（`HTTP 403` → `http_403`、网络类 → `network`、其余退回异常类名），不带地址与签名；没登录不发、失败静默。
