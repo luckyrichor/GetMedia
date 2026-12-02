@@ -1,0 +1,412 @@
+/** 目标向导：五个入口 → 素材 → 设定 → 提交。
+ *
+ * 草稿全部留在浏览器里：切目标、上一步、取消再回来都不丢已选的素材和参数；
+ * 只有真正提交时才创建 task（新项目）或 Run（已有项目）。本阶段只有「用已有模型翻唱」
+ * 能提交，其余目标可以配置、保存草稿，但提交键明确禁用。
+ */
+import { useRef } from 'preact/hooks';
+import { taskNameProblem } from '@shared/validate';
+import { MultiSelect, Select } from '../select';
+import type {
+  TtsCapabilities,
+  TtsFile,
+  TtsGoal,
+  TtsParamSchema,
+  TtsPreset,
+  TtsStepKind,
+} from '../api';
+import {
+  AUDIO_RE,
+  choicesFor,
+  GOAL_DESC,
+  GOAL_LABEL,
+  GOAL_SUBMITTABLE,
+  GATE_STEP,
+  GoalPicker,
+  ParamsEditor,
+  PRESET_LABEL,
+  PRESET_NOTE,
+  PretrainedList,
+  presetValues,
+  SKIPPABLE,
+  STEP_LABEL,
+  STEP_ORDER,
+  TRAIN_RE,
+  VIDEO_RE,
+  type TtsDraft,
+  type TtsDraftUpload,
+} from './tts-shared';
+import { fmtBytes, Segmented } from '../ui';
+
+export interface WizardSubmit {
+  draft: TtsDraft;
+  /** 已有项目选中的就绪文件；新项目由页面从草稿上传记录里取 ready 的 file id。 */
+  inputIds: string[];
+}
+
+/** 当前目标真正会执行的步骤；跳过项与关闭的关卡不算。 */
+function activeKinds(draft: TtsDraft, kinds: TtsStepKind[]): TtsStepKind[] {
+  return kinds.filter((kind) => {
+    if (draft.skipSteps.includes(kind)) return false;
+    if (kind === GATE_STEP && !draft.gate) return false;
+    return true;
+  });
+}
+
+/** schema 说这一步要模型、但服务端没给任何可选值时，提前拦住提交。 */
+function missingModel(kind: TtsStepKind, caps: TtsCapabilities, schema: TtsParamSchema): string {
+  for (const spec of schema[kind] ?? []) {
+    if (spec.type !== 'model') continue;
+    if (choicesFor(spec, caps, kind).length === 0) return `「${STEP_LABEL[kind]}」的${spec.label}还没有可用选项。`;
+  }
+  return '';
+}
+
+function allowedFor(goal: TtsGoal, name: string): boolean {
+  if (goal === 'train' || goal === 'train_cover') return TRAIN_RE.test(name);
+  if (goal === 'custom') return TRAIN_RE.test(name) || VIDEO_RE.test(name);
+  return AUDIO_RE.test(name) || VIDEO_RE.test(name);
+}
+
+function materialProblem(draft: TtsDraft, mode: 'draft' | 'project', count: number): string {
+  if (count === 0) {
+    return mode === 'draft' ? '先选择至少一个要上传的素材文件。' : '先选择至少一个已就绪的素材。';
+  }
+  if ((draft.goal === 'cover' || draft.goal === 'vocals') && count > 1) {
+    return '这个目标一次只处理一个素材。';
+  }
+  return '';
+}
+
+function uploadText(upload: TtsDraftUpload): string {
+  switch (upload.status) {
+    case 'pending': return '等有效项目名';
+    case 'uploading': return '上传中…';
+    case 'syncing': return '等待工作机同步';
+    case 'ready': return '就绪';
+    default: return '上传失败';
+  }
+}
+
+export function goalKinds(goal: TtsGoal): TtsStepKind[] {
+  // 训练目标不经过翻唱流水线；只处理人声不需要转换音色与试听关卡。
+  if (goal === 'train') return [];
+  if (goal === 'vocals') return ['separate_vocals', 'remove_backing', 'remove_reverb', 'mix'];
+  return STEP_ORDER;
+}
+
+/** 只有会「转换音色」的目标才有关卡；训练与纯人声处理没有可试听的转换结果。 */
+export function goalHasGate(goal: TtsGoal): boolean {
+  return goal === 'cover' || goal === 'train_cover' || goal === 'custom';
+}
+
+export function TtsWizard({ mode, draft, available, caps, schema, presets, online, busy, err,
+  nameLocked, onAddFiles, onRemoveUpload, onRetryUpload, onChange, onSubmit, onCancel }: {
+  mode: 'draft' | 'project';
+  draft: TtsDraft;
+  available: TtsFile[];
+  caps: TtsCapabilities;
+  schema: TtsParamSchema;
+  presets?: Record<string, unknown>;
+  online: boolean;
+  busy: boolean;
+  err: string;
+  /** 草稿已经建了项目：服务端没有改名接口，名称只读。 */
+  nameLocked?: boolean;
+  onAddFiles?: (files: FileList | null) => void;
+  onRemoveUpload?: (key: string) => void;
+  onRetryUpload?: (key: string) => void;
+  onChange: (patch: Partial<TtsDraft>) => void;
+  onSubmit: (payload: WizardSubmit) => void;
+  onCancel?: () => void;
+}) {
+  const fileRef = useRef<HTMLInputElement | null>(null);
+  const kinds = goalKinds(draft.goal);
+  const count = mode === 'draft' ? draft.uploads.length : draft.selectedIds.length;
+
+  const options = available
+    .filter((f) => f.ready && allowedFor(draft.goal, f.name))
+    .map((f) => ({ value: f.id, label: f.name, hint: fmtBytes(f.size) }));
+
+  const nameIssue = mode === 'draft' && !nameLocked ? taskNameProblem(draft.name) : null;
+  const nameProblem = draft.name ? nameIssue : null;
+  const wrongKind = count > 0 && (mode === 'draft'
+    ? draft.uploads.some((u) => !allowedFor(draft.goal, u.file.name))
+    : draft.selectedIds.some((id) => !options.some((o) => o.value === id)));
+  const material = wrongKind
+    ? '当前目标的素材类型不适用，请返回重选。'
+    : materialProblem(draft, mode, count);
+  const unsynced = mode === 'draft'
+    ? draft.uploads.filter((u) => u.status !== 'ready').length
+    : 0;
+  const modelIssue = activeKinds(draft, kinds)
+    .map((kind) => missingModel(kind, caps, schema))
+    .find(Boolean) ?? '';
+  const noVoice = (draft.goal === 'cover' || draft.goal === 'train_cover') && caps.voice.length === 0;
+  const noPretrained = (draft.goal === 'train' || draft.goal === 'train_cover') && caps.pretrained.length === 0;
+  const submitReason = !GOAL_SUBMITTABLE[draft.goal]
+    ? `「${GOAL_LABEL[draft.goal]}」将在后续阶段开放，现在只能保存草稿。`
+    : material
+      || (mode === 'draft' && !nameLocked && nameIssue)
+      || (mode === 'draft' && !draft.taskId ? '项目还没有创建：先填写有效名称并选择素材。' : '')
+      || (unsynced > 0 ? `还有 ${unsynced} 个素材在传输，等工作机同步为就绪后才能提交。` : '')
+      || (noVoice ? '还没有可用的音色模型。' : '')
+      || (noPretrained ? '没有可用的预训练底模。' : '')
+      || modelIssue
+      || (!online ? 'Worker 离线，暂时不能提交。' : '');
+
+  function addLocal(files: FileList | null) {
+    if (!files) return;
+    onAddFiles?.(files);
+    if (fileRef.current) fileRef.current.value = '';
+  }
+
+  function setSkip(kind: TtsStepKind, on: boolean) {
+    const set = new Set(draft.skipSteps);
+    if (on) set.add(kind);
+    else set.delete(kind);
+    onChange({ skipSteps: [...set] });
+  }
+
+  function changePreset(preset: TtsPreset) {
+    onChange({ preset, values: presetValues(presets, preset, schema, STEP_ORDER) });
+  }
+
+  return (
+    <div class="tts-wizard">
+      <div class="tts-wizard-steps" aria-label="向导进度">
+        <button type="button" class="text-btn" aria-current={draft.step === 'material' ? 'step' : undefined}
+                disabled={busy} onClick={() => onChange({ step: 'material' })}>1 素材与目标</button>
+        <span class={draft.step === 'settings' ? 'on' : ''}>2 设定</span>
+      </div>
+
+      {err && <div class="tts-feedback tts-feedback-bad" role="alert">{err}</div>}
+
+      {draft.step === 'material' ? (
+        <div class="tts-wizard-body">
+          {mode === 'draft' && (
+            <label class="field">
+              <span>项目名</span>
+              <input
+                type="text"
+                value={draft.name}
+                placeholder="例如：某个歌手的三首歌"
+                disabled={nameLocked}
+                aria-invalid={Boolean(nameProblem)}
+                onInput={(e) => onChange({ name: (e.target as HTMLInputElement).value })}
+              />
+              {nameProblem && <small class="field-err" role="alert">{nameProblem}</small>}
+              {nameLocked && (
+                <small class="muted">
+                  项目已创建，名称不能再改；取消后它会留在项目列表里，作为未提交草稿。
+                </small>
+              )}
+            </label>
+          )}
+
+          <GoalPicker goal={draft.goal} onChange={(goal) => onChange({ goal, step: 'material' })} />
+
+          <div class="tts-material">
+            <div class="tts-material-head">
+              <strong>素材</strong>
+              <span class="small muted">
+                {draft.goal === 'train' || draft.goal === 'train_cover'
+                  ? '音频或 ZIP 数据集，可多选。'
+                  : '音频或带音轨的视频，一次一个。'}
+              </span>
+              {count > 0 && (
+                <button type="button" class="text-btn" disabled={busy}
+                        onClick={() => onChange({ selectedIds: [], uploads: [] })}>清空重选</button>
+              )}
+            </div>
+
+            {mode === 'draft' ? (
+              <>
+                <label class={`tts-upload btn tts-secondary tts-upload-accent${busy ? ' tts-upload-disabled' : ''}`}>
+                  <input ref={fileRef} type="file" multiple disabled={busy}
+                         aria-label="选择素材文件" onChange={(e) => addLocal((e.target as HTMLInputElement).files)} />
+                  <span aria-hidden="true">＋ 选择素材</span>
+                </label>
+                {draft.uploads.length === 0 ? (
+                  <div class="tts-empty">
+                    <strong>还没有选素材</strong>
+                    <span>选好文件并且项目名有效后才会创建项目；不会因此开始处理或占用 GPU。</span>
+                  </div>
+                ) : (
+                  <ul class="tts-local-files">
+                    {draft.uploads.map((u) => (
+                      <li key={u.key}>
+                        <span class="tts-file-name" title={u.file.name}>{u.file.name}</span>
+                        <span class="small muted">{fmtBytes(u.file.size)}</span>
+                        <span class={`tts-upload-state tts-upload-${u.status}`} role="status">
+                          {uploadText(u)}
+                        </span>
+                        {u.status === 'error' && (
+                          <button type="button" class="text-btn" disabled={busy}
+                                  onClick={() => onRetryUpload?.(u.key)}>重试上传</button>
+                        )}
+                        <button type="button" class="text-btn" disabled={busy || u.status === 'uploading'}
+                                onClick={() => onRemoveUpload?.(u.key)}>移除</button>
+                        {u.error && <small class="field-err" role="alert">{u.error}</small>}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                {draft.taskId && (
+                  <p class="small muted" role="status">
+                    草稿项目已创建；素材同步到工作机后按钮才会变成可提交。现在取消不会删除项目与已传素材。
+                  </p>
+                )}
+              </>
+            ) : (
+              <>
+                {options.length === 0 ? (
+                  <p class="small muted">这个项目还没有适用于「{GOAL_LABEL[draft.goal]}」的就绪素材；先在上面的素材区上传并等它就绪。</p>
+                ) : draft.goal === 'cover' || draft.goal === 'vocals' ? (
+                  <div class="field">
+                    <span>选择一个素材</span>
+                    <Select
+                      ariaLabel="输入素材"
+                      value={draft.selectedIds[0] ?? ''}
+                      options={options}
+                      placeholder="选择一个就绪素材"
+                      onChange={(v) => onChange({ selectedIds: v ? [v] : [] })}
+                    />
+                  </div>
+                ) : (
+                  <div class="field">
+                    <span>选择素材</span>
+                    <MultiSelect
+                      ariaLabel="输入素材"
+                      values={draft.selectedIds}
+                      options={options}
+                      placeholder="选择一个或多个"
+                      onChange={(v) => onChange({ selectedIds: v })}
+                    />
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+
+          {!GOAL_SUBMITTABLE[draft.goal] && (
+            <div class="alert info small">
+              <strong>「{GOAL_LABEL[draft.goal]}」将在后续阶段开放。</strong>{' '}
+              可以先选素材、调参数；切回「用已有模型翻唱」时会保留这些设定。
+            </div>
+          )}
+
+          <div class="tts-wizard-foot">
+            <span class="tts-muted">{material || (mode === 'draft' && nameProblem) || ''}</span>
+            <div class="tts-wizard-acts">
+              {onCancel && (
+                <button type="button" class="btn btn-ghost" disabled={busy} onClick={onCancel}>取消</button>
+              )}
+              <button type="button" class="btn tts-primary" disabled={busy}
+                      onClick={() => onChange({ step: 'settings' })}>
+                下一步：设定
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : (
+        <div class="tts-wizard-body">
+          <div class="tts-wizard-target">
+            <div>
+              <strong>{GOAL_LABEL[draft.goal]}</strong>
+              <span class="small muted">{GOAL_DESC[draft.goal]}</span>
+            </div>
+            <button type="button" class="text-btn" disabled={busy} onClick={() => onChange({ step: 'material' })}>
+              返回重选
+            </button>
+          </div>
+
+          {!GOAL_SUBMITTABLE[draft.goal] && (
+            <div class="alert info small">
+              <strong>本阶段的提交目标只有「用已有模型翻唱」。</strong>{' '}
+              当前设定会保留在草稿里，切回去就能提交。
+            </div>
+          )}
+
+          {noVoice && (
+            <div class="alert warn small" role="alert">
+              <strong>还没有可用的音色模型。</strong>{' '}
+              先用「训练声音模型」训练并登记一个模型；本阶段训练目标暂不可提交，但可以先查看素材和底模清单。
+            </div>
+          )}
+
+          <section class="tts-wizard-section">
+            <h5>预设</h5>
+            <Segmented
+              ariaLabel="参数预设"
+              value={draft.preset}
+              items={(['fast', 'standard', 'quality'] as TtsPreset[]).map((p) => ({ key: p, label: PRESET_LABEL[p] }))}
+              onChange={(k) => changePreset(k as TtsPreset)}
+            />
+            <p class="small muted">{PRESET_NOTE[draft.preset]}</p>
+          </section>
+
+          {(draft.goal === 'train' || draft.goal === 'train_cover') && (
+            <section class="tts-wizard-section">
+              <h5>预训练底模清单</h5>
+              <PretrainedList caps={caps} />
+            </section>
+          )}
+
+          {draft.goal !== 'train' && (
+            <section class="tts-wizard-section">
+              <h5>步骤</h5>
+              <div class="tts-skip-row">
+                {STEP_ORDER.filter((kind) => SKIPPABLE.has(kind)).map((kind) => (
+                  <label class={draft.skipSteps.includes(kind) ? 'tts-check on' : 'tts-check'} key={kind}>
+                    <input type="checkbox"
+                           checked={draft.skipSteps.includes(kind)}
+                           onChange={(e) => setSkip(kind, (e.target as HTMLInputElement).checked)} />
+                    <span><strong>跳过「{STEP_LABEL[kind]}」</strong><small>这一步可选；跳过不影响后面。</small></span>
+                  </label>
+                ))}
+                <label class={draft.gate ? 'tts-check on' : 'tts-check'}>
+                  <input type="checkbox" checked={draft.gate}
+                         onChange={(e) => onChange({ gate: (e.target as HTMLInputElement).checked })} />
+                  <span>
+                    <strong>开启试听关卡（{STEP_LABEL[GATE_STEP]}）</strong>
+                    <small>试听成功后会停下来等你确认；关闭则自动进入转换。</small>
+                  </span>
+                </label>
+              </div>
+            </section>
+          )}
+
+          {kinds.length > 0 && (
+            <section class="tts-wizard-section">
+              <h5>参数</h5>
+              <ParamsEditor
+                schema={schema}
+                kinds={kinds}
+                values={draft.values}
+                caps={caps}
+                onChange={(kind, key, value) => onChange({
+                  values: { ...draft.values, [kind]: { ...(draft.values[kind] ?? {}), [key]: value } },
+                })}
+              />
+            </section>
+          )}
+
+          <div class="tts-wizard-foot">
+            <span class="tts-muted">{submitReason}</span>
+            <div class="tts-wizard-acts">
+              <button type="button" class="btn btn-ghost" disabled={busy}
+                      onClick={() => onChange({ step: 'material' })}>返回重选</button>
+              <button type="button" class="btn tts-primary"
+                      disabled={busy || Boolean(submitReason)}
+                      onClick={() => onSubmit({ draft, inputIds: mode === 'project' ? draft.selectedIds : [] })}>
+                {busy ? '提交中…' : mode === 'draft' ? '提交并开始' : '开始处理'}
+              </button>
+            </div>
+          </div>
+          {submitReason && <p class="small muted">{submitReason}</p>}
+        </div>
+      )}
+    </div>
+  );
+}

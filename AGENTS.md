@@ -67,6 +67,13 @@ python3 tools/scan_forbidden.py heavy android/app/src/main android/app/src/free 
 - `deploy/`：生产部署模板；`tools/`：扫描、签名工具及测试。
 - `docs/reports/`：工作包报告；`docs/provenance.md` 与 `docs/reports/wp5-merge-map.md`：上游移植来源。
 
+## 语音合成目标流水线候选
+
+- 开发分支 `feature/tts-goal-pipelines`。阶段 1 已实现用已有模型翻唱，新增 Project → Run → Step、Windows 版本化 Run 快照与 SQLite 重建、无需占用 GPU 的试转关卡、草稿、归档和鉴权 Range 试听。任务文件与历史作业仍由 Windows 保留。Web 入口按需加载，访问继续要求指定管理员。
+- 后端入口为 `server/getmedia/tts_api.py`，Run 调度与状态在 `tts.py`，队列仍使用原 Worker 传输。Worker 在 `tools/tts_worker`，浏览器页面在 `web/owner-app/src/pages/tts*.tsx`。底模盘点合入此次重做；HiFi-GAN 32/40/48 kHz 可用，RefineGAN 24/32 kHz 先做库存展示。
+- 已在独立 SQLite 和 Windows 试验目录实测 test1 的完整翻唱、试听调参、手动跳过、向导关闭及下载校验。Chromium 用生产快照副本打开过全部 10 个旧项目，验证了未授权拒绝和上传草稿。线上当前仍使用旧版。
+- 下一步先完成 8 GB 训练测量，再验收 A 的数据质检、检查点和登记/安全清理，然后接 C、D 与自定义目标。Windows 测量、回滚和实测细节在 `E:\TTS\PROGRESS.md` 的「页面重做」小节。飞书开发记录待同步（2026-12-02，语音合成阶段 1 候选进展及后续实测）。
+
 ## 当前进度（2026-11-30）
 
 **接手先看 [docs/HANDOVER.md](docs/HANDOVER.md)**——那份是唯一跟着版本走的现状说明（版本、基线、

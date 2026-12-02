@@ -1,4 +1,6 @@
 """Independent SQLite index for the Windows speech jobs."""
+import sqlite3
+
 from sqlalchemy.engine import Engine
 
 from .db import make_engine
@@ -84,7 +86,55 @@ _SCHEMA = (
         last_seen_at INTEGER NOT NULL,
         created_at INTEGER NOT NULL,
         updated_at INTEGER NOT NULL)""",
+    # 目标流水线：一个 Run 属于一个任务，步骤串行执行；步骤作业仍落在 tts_jobs/tts_actions。
+    """CREATE TABLE IF NOT EXISTS tts_runs(
+        id TEXT PRIMARY KEY,
+        task_id TEXT NOT NULL REFERENCES tts_tasks(id) ON DELETE CASCADE,
+        target TEXT NOT NULL,
+        preset TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'queued',
+        gate_enabled INTEGER NOT NULL DEFAULT 1,
+        input_ids TEXT NOT NULL DEFAULT '[]',
+        params_json TEXT NOT NULL DEFAULT '{}',
+        error TEXT,
+        version INTEGER NOT NULL DEFAULT 0,
+        snapshot_ack INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL)""",
+    "CREATE INDEX IF NOT EXISTS idx_tts_runs_task ON tts_runs(task_id, created_at)",
+    "CREATE INDEX IF NOT EXISTS idx_tts_runs_status ON tts_runs(status, created_at)",
+    """CREATE TABLE IF NOT EXISTS tts_steps(
+        id TEXT PRIMARY KEY,
+        run_id TEXT NOT NULL REFERENCES tts_runs(id) ON DELETE CASCADE,
+        kind TEXT NOT NULL,
+        position INTEGER NOT NULL,
+        status TEXT NOT NULL DEFAULT 'pending',
+        params_json TEXT NOT NULL DEFAULT '{}',
+        input_ids TEXT NOT NULL DEFAULT '[]',
+        output_ids TEXT NOT NULL DEFAULT '[]',
+        job_id TEXT,
+        error TEXT,
+        decision TEXT,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL)""",
+    "CREATE INDEX IF NOT EXISTS idx_tts_steps_run ON tts_steps(run_id, position)",
+    "CREATE INDEX IF NOT EXISTS idx_tts_steps_job ON tts_steps(job_id)",
+    "CREATE UNIQUE INDEX IF NOT EXISTS uq_tts_steps_kind ON tts_steps(run_id, kind)",
 )
+
+
+def _ensure_column(conn, table: str, column: str, ddl: str) -> None:
+    """SQLite 没有 ADD COLUMN IF NOT EXISTS；老库升级时补列，新库保持原样。"""
+    columns = {row[1] for row in conn.exec_driver_sql(f"PRAGMA table_info({table})")}
+    if column in columns:
+        return
+    try:
+        conn.exec_driver_sql(f"ALTER TABLE {table} ADD COLUMN {ddl}")
+    except sqlite3.OperationalError:
+        # 浏览器与工作机的两个引擎可能同时启动；另一个进程刚补过这一列时忽略。
+        now = {row[1] for row in conn.exec_driver_sql(f"PRAGMA table_info({table})")}
+        if column not in now:
+            raise
 
 
 def make_tts_engine(settings) -> Engine:
@@ -92,4 +142,9 @@ def make_tts_engine(settings) -> Engine:
     with engine.begin() as conn:
         for statement in _SCHEMA:
             conn.exec_driver_sql(statement)
+        # 任务归档：只影响列表展示，不删除任务、文件或历史作业。
+        _ensure_column(conn, "tts_tasks", "archived", "archived INTEGER NOT NULL DEFAULT 0")
+        # Run 快照：version 在每次状态变化时递增，snapshot_ack 记下工作机已落盘的版本。
+        _ensure_column(conn, "tts_runs", "version", "version INTEGER NOT NULL DEFAULT 0")
+        _ensure_column(conn, "tts_runs", "snapshot_ack", "snapshot_ack INTEGER NOT NULL DEFAULT 0")
     return engine

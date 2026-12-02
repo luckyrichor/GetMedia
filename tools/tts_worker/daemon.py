@@ -19,12 +19,30 @@ from uuid import uuid4
 
 from .config import load_config
 from .engine_tasks import JobCancelled, run_engine
-from .manifest import TaskStore, default_file_path, now_epoch
+from .manifest import ManifestError, TaskStore, default_file_path, now_epoch
 from .models import ModelRegistry
-from .paths import WorkerLock, assert_chain_safe, ensure_dir, resolve_transfer_path, sha256_file
+from .paths import (PathSafetyError, WorkerLock, assert_chain_safe, ensure_dir,
+                    resolve_transfer_path, sha256_file)
 
 
 log = logging.getLogger("getmedia.tts")
+
+
+def store_run_snapshots(store: TaskStore, snapshots) -> list[dict]:
+    """Write Run snapshots delivered by poll/heartbeat; return ACKs for saved versions."""
+    acks: dict[str, int] = {}
+    if not isinstance(snapshots, list):
+        return []
+    for raw in snapshots[:100]:
+        try:
+            saved = store.save_run_snapshot_payload(raw)
+        except (ManifestError, PathSafetyError, OSError, ValueError, KeyError):
+            # Invalid or for a task this worker does not have yet: leave unacked,
+            # the server keeps it pending and sends it again later.
+            continue
+        run_id = saved["run_id"]
+        acks[run_id] = max(acks.get(run_id, 0), saved["version"])
+    return [{"run_id": run_id, "version": version} for run_id, version in acks.items()]
 
 
 class TransportError(RuntimeError):
@@ -85,14 +103,35 @@ class Worker:
         self.boot = uuid4().hex
         self.client = Transport(config, self.boot)
         self.store = TaskStore(config.tasks_dir)
-        self.models = ModelRegistry(config.models_dir)
+        self.models = ModelRegistry(config.models_dir,
+                                    applio_root=config.applio_root,
+                                    root=config.root)
         self.cancel = threading.Event()
         self.stop = threading.Event()
         self.active = threading.Event()
         self.lost = threading.Event()
         self.caps_lock = threading.Lock()
         self.caps = {}
+        self.acks_lock = threading.Lock()
+        self.run_acks: dict[str, int] = {}
         self.last_contact = time.monotonic()
+
+    def take_run_acks(self) -> list[dict]:
+        with self.acks_lock:
+            return [{"run_id": run_id, "version": version}
+                    for run_id, version in sorted(self.run_acks.items())]
+
+    def drop_run_acks(self, sent: list[dict]) -> None:
+        with self.acks_lock:
+            for item in sent:
+                if self.run_acks.get(item["run_id"]) == item["version"]:
+                    self.run_acks.pop(item["run_id"], None)
+
+    def remember_snapshots(self, snapshots) -> None:
+        for ack in store_run_snapshots(self.store, snapshots):
+            with self.acks_lock:
+                if ack["version"] >= self.run_acks.get(ack["run_id"], -1):
+                    self.run_acks[ack["run_id"]] = ack["version"]
 
     def telemetry(self):
         data = {"gpu": None}
@@ -121,9 +160,15 @@ class Worker:
 
     def heartbeat(self):
         while not self.stop.wait(self.config.heartbeat_interval):
+            sent = self.take_run_acks()
+            payload = self.telemetry()
+            if sent:
+                payload["run_acks"] = sent
             try:
-                result = self.client.json("/heartbeat", self.telemetry())
+                result = self.client.json("/heartbeat", payload)
                 self.last_contact = time.monotonic()
+                self.drop_run_acks(sent)
+                self.remember_snapshots(result.get("runs"))
                 if result.get("cancel_requested") and self.active.is_set():
                     self.cancel.set()
             except (OSError, ValueError, TransportError) as exc:
@@ -304,8 +349,15 @@ class Worker:
                         for index in range(0, len(inventory), 100):
                             self.client.json("/inventory", {"tasks": inventory[index:index + 100]})
                         announced = True
-                    response = self.client.json("/poll", self.telemetry())
+                    sent = self.take_run_acks()
+                    payload = self.telemetry()
+                    if sent:
+                        payload["run_acks"] = sent
+                    response = self.client.json("/poll", payload)
                     self.last_contact = time.monotonic()
+                    self.drop_run_acks(sent)
+                    # Run/Step 快照和作业动作同一次 poll 下发；等待关卡不会因此入队。
+                    self.remember_snapshots(response.get("runs"))
                     action = response.get("action")
                     if action is None:
                         self.stop.wait(self.config.poll_interval)

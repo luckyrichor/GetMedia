@@ -9,7 +9,9 @@ are skipped rather than trusted.
 
 from __future__ import annotations
 
+import json
 import os
+import re
 import shutil
 import threading
 import time
@@ -25,6 +27,7 @@ from .paths import (
     read_json,
     remove_tree,
     resolve_transfer_path,
+    resolve_under,
     sanitize_component,
     sanitize_filename,
     task_folder_name,
@@ -37,6 +40,33 @@ SCHEMA = 1
 ACTIVE_JOB_STATUSES = frozenset({"queued", "preparing", "running", "uploading_result"})
 TERMINAL_JOB_STATUSES = frozenset({"succeeded", "failed", "cancelled", "interrupted"})
 JOB_STATUSES = ACTIVE_JOB_STATUSES | TERMINAL_JOB_STATUSES
+
+# The goal pipeline reuses the same queue and lease as the three original job
+# kinds.  They are listed here so a manifest written before a restart (or sent
+# back as inventory) is still accepted instead of being silently skipped.
+PIPELINE_JOB_KINDS = frozenset({
+    "separate_vocals",
+    "remove_backing",
+    "remove_reverb",
+    "preview_clip",
+    "convert",
+    "mix",
+})
+LEGACY_JOB_KINDS = frozenset({"separate", "convert", "train"})
+JOB_KINDS = LEGACY_JOB_KINDS | PIPELINE_JOB_KINDS
+
+# Run snapshots live next to task.json as ``runs/<run uuid>.json``.  They are a
+# durable mirror of the server's Run/Step/decision state, used only when the
+# server index is lost.  Everything below one task folder stays inside it.
+RUN_SCHEMA = 1
+RUN_STATUSES = frozenset({"queued", "running", "paused", "waiting_user",
+                          "succeeded", "failed", "cancelled", "interrupted"})
+STEP_STATUSES = frozenset({"pending", "queued", "running", "waiting_user",
+                           "succeeded", "failed", "skipped", "cancelled", "interrupted"})
+SNAPSHOT_MAX_STEPS = 32
+SNAPSHOT_MAX_BYTES = 512 * 1024
+_RUN_ID = re.compile(r"^[0-9a-f]{32}$")
+_HEX_ID = re.compile(r"^[0-9a-f]{8,64}$")
 
 
 class ManifestError(ValueError):
@@ -109,7 +139,7 @@ def normalize_job(raw: dict[str, Any], *, task_id: str) -> dict[str, Any]:
     if status not in JOB_STATUSES:
         raise ManifestError(f"invalid job status: {status}")
     kind = str(raw.get("kind") or "")
-    if kind not in ("separate", "convert", "train"):
+    if kind not in JOB_KINDS:
         raise ManifestError(f"invalid job kind: {kind}")
     inputs = [str(item).lower() for item in (raw.get("input_ids") or []) if str(item)]
     outputs = [normalize_file(item, job_id=job_id) for item in (raw.get("outputs") or [])]
@@ -134,6 +164,141 @@ def normalize_job(raw: dict[str, Any], *, task_id: str) -> dict[str, Any]:
         if result[key] is not None:
             result[key] = _as_int(result[key])
     return result
+
+
+def validate_run_id(run_id: Any) -> str:
+    value = str(run_id or "").strip().lower()
+    if not _RUN_ID.fullmatch(value):
+        raise ManifestError(f"invalid run id: {run_id!r}")
+    return value
+
+
+def _hex_id(value: Any, field: str) -> str:
+    text = str(value or "").strip().lower()
+    if not _HEX_ID.fullmatch(text):
+        raise ManifestError(f"invalid {field}: {value!r}")
+    return text
+
+
+def _hex_list(value: Any, field: str, limit: int) -> list[str]:
+    if value is None:
+        return []
+    if not isinstance(value, list) or len(value) > limit:
+        raise ManifestError(f"invalid {field} list")
+    return [_hex_id(item, field) for item in value]
+
+
+def _bounded_int(value: Any, *, low: int, high: int, field: str) -> int:
+    if isinstance(value, bool):
+        raise ManifestError(f"invalid {field}")
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        raise ManifestError(f"invalid {field}") from None
+    if not low <= number <= high:
+        raise ManifestError(f"invalid {field}")
+    return number
+
+
+def normalize_run_snapshot(raw: dict[str, Any], *, task_id: str | None = None) -> dict[str, Any]:
+    """Validate a server Run snapshot before it touches ``runs/<uuid>.json``.
+
+    Only ids, statuses and bounded JSON values are accepted; there is no path
+    field anywhere in the payload, so a snapshot can never address a file.
+    """
+    if not isinstance(raw, dict):
+        raise ManifestError("run snapshot must be an object")
+    if _as_int(raw.get("schema"), 0) != RUN_SCHEMA:
+        raise ManifestError("unsupported run snapshot schema")
+    run = raw.get("run")
+    if not isinstance(run, dict):
+        raise ManifestError("run snapshot is missing run data")
+    run_id = validate_run_id(run.get("id"))
+    try:
+        reported_task = validate_task_id(run.get("task_id"))
+        expected_task = validate_task_id(task_id) if task_id is not None else reported_task
+    except PathSafetyError as exc:
+        raise ManifestError("invalid run snapshot task id") from exc
+    if reported_task != expected_task:
+        raise ManifestError("run snapshot task mismatch")
+    version = _bounded_int(raw.get("version", run.get("version")), low=0, high=2_000_000_000,
+                           field="run version")
+    status = str(run.get("status") or "")
+    if status not in RUN_STATUSES:
+        raise ManifestError(f"invalid run status: {status}")
+    target = str(run.get("target") or "")
+    preset = str(run.get("preset") or "")
+    gate = run.get("gate_enabled", True)
+    if not isinstance(gate, bool):
+        raise ManifestError("invalid gate flag")
+    inputs = _hex_list(run.get("input_ids"), "input id", 1)
+    if len(inputs) != 1:
+        raise ManifestError("run snapshot needs exactly one input")
+    params = run.get("params") or {}
+    if not isinstance(params, dict):
+        raise ManifestError("invalid run params")
+    created = _bounded_int(run.get("created_at", 0), low=0, high=4_000_000_000, field="created_at")
+    updated = _bounded_int(run.get("updated_at", created), low=0, high=4_000_000_000, field="updated_at")
+    raw_steps = run.get("steps")
+    if not isinstance(raw_steps, list) or not 1 <= len(raw_steps) <= SNAPSHOT_MAX_STEPS:
+        raise ManifestError("invalid run step list")
+    steps: list[dict[str, Any]] = []
+    positions: set[int] = set()
+    kinds: set[str] = set()
+    step_ids: set[str] = set()
+    for item in raw_steps:
+        if not isinstance(item, dict):
+            raise ManifestError("invalid run step")
+        step_id = _hex_id(item.get("id"), "step id")
+        kind = str(item.get("kind") or "")
+        if kind not in PIPELINE_JOB_KINDS:
+            raise ManifestError(f"invalid step kind: {kind}")
+        position = _bounded_int(item.get("position"), low=0, high=SNAPSHOT_MAX_STEPS - 1,
+                                field="step position")
+        step_status = str(item.get("status") or "")
+        if step_status not in STEP_STATUSES:
+            raise ManifestError(f"invalid step status: {step_status}")
+        if step_id in step_ids or kind in kinds or position in positions:
+            raise ManifestError("duplicate run step")
+        step_params = item.get("params") or {}
+        if not isinstance(step_params, dict):
+            raise ManifestError("invalid step params")
+        job_id = item.get("job_id")
+        if job_id is not None:
+            job_id = _hex_id(job_id, "job id")
+        decision = item.get("decision")
+        if decision is not None:
+            decision = str(decision)[:16] or None
+        error = item.get("error")
+        if error is not None:
+            error = str(error)[:2000] or None
+        step_created = _bounded_int(item.get("created_at", created), low=0, high=4_000_000_000,
+                                    field="step created_at")
+        step_updated = _bounded_int(item.get("updated_at", step_created), low=0,
+                                    high=4_000_000_000, field="step updated_at")
+        steps.append({
+            "id": step_id, "kind": kind, "position": position, "status": step_status,
+            "params": step_params,
+            "input_ids": _hex_list(item.get("input_ids"), "input id", 16),
+            "output_ids": _hex_list(item.get("output_ids"), "output id", 32),
+            "job_id": job_id, "error": error, "decision": decision,
+            "created_at": step_created, "updated_at": step_updated,
+        })
+        step_ids.add(step_id)
+        kinds.add(kind)
+        positions.add(position)
+    snapshot = {
+        "schema": RUN_SCHEMA, "run_id": run_id, "task_id": expected_task, "version": version,
+        "run": {
+            "id": run_id, "task_id": expected_task, "target": target[:16], "preset": preset[:16],
+            "status": status, "gate_enabled": gate, "input_ids": inputs, "params": params,
+            "error": (str(run.get("error"))[:2000] or None) if run.get("error") is not None else None,
+            "created_at": created, "updated_at": updated, "steps": steps,
+        },
+    }
+    if len(json.dumps(snapshot, ensure_ascii=False).encode("utf-8")) > SNAPSHOT_MAX_BYTES:
+        raise ManifestError("run snapshot is too large")
+    return snapshot
 
 
 class TaskStore:
@@ -334,6 +499,61 @@ class TaskStore:
             raise ManifestError(f"unknown task folder: {task['id']}")
         return resolve_transfer_path(task_dir, entry["path"])
 
+    # ---- run snapshots -----------------------------------------------------
+    def runs_dir(self, task_id: str, *, create: bool = False) -> Path:
+        task_dir = self.find_dir(task_id)
+        if task_dir is None:
+            raise ManifestError(f"unknown task: {task_id}")
+        path = task_dir / "runs"
+        assert_chain_safe(task_dir, path)
+        if create:
+            ensure_dir(path)
+        return path
+
+    def save_run_snapshot(self, raw: dict[str, Any], *, task_id: str | None = None) -> dict[str, Any]:
+        """Persist one snapshot atomically; never let a stale version win.
+
+        Returns the version that is now on disk.  A snapshot whose version is
+        not newer than the existing file is acknowledged but not rewritten.
+        """
+        snapshot = normalize_run_snapshot(raw, task_id=task_id)
+        directory = self.runs_dir(snapshot["task_id"], create=True)
+        path = resolve_under(directory, f"{snapshot['run_id']}.json")
+        with self._lock:
+            existing = read_json(path)
+            if isinstance(existing, dict):
+                try:
+                    current = normalize_run_snapshot(existing, task_id=snapshot["task_id"])
+                except (ManifestError, PathSafetyError):
+                    current = None
+                if current is not None and current["version"] >= snapshot["version"]:
+                    return {"run_id": current["run_id"], "task_id": current["task_id"],
+                            "version": current["version"], "saved": False}
+            atomic_write_json(path, snapshot)
+        return {"run_id": snapshot["run_id"], "task_id": snapshot["task_id"],
+                "version": snapshot["version"], "saved": True}
+
+    def save_run_snapshot_payload(self, raw: dict[str, Any]) -> dict[str, Any]:
+        snapshot = normalize_run_snapshot(raw)
+        return self.save_run_snapshot(snapshot, task_id=snapshot["task_id"])
+
+    def load_run_snapshots(self, task_id: str) -> list[dict[str, Any]]:
+        directory = self.runs_dir(task_id)
+        if not directory.is_dir():
+            return []
+        result: list[dict[str, Any]] = []
+        for entry in sorted(directory.iterdir()):
+            if is_reparse_point(entry) or not entry.is_file() or entry.suffix.lower() != ".json":
+                continue
+            try:
+                snapshot = normalize_run_snapshot(read_json(entry), task_id=task_id)
+            except (ManifestError, PathSafetyError):
+                continue
+            if entry.stem.lower() != snapshot["run_id"]:
+                continue
+            result.append(snapshot)
+        return result
+
     # ---- status/inventory --------------------------------------------------
     @staticmethod
     def compute_status(task: dict[str, Any]) -> str:
@@ -360,6 +580,8 @@ class TaskStore:
             task["status"] = self.compute_status(task)
             task.pop("schema", None)
             task.pop("updated_at", None)
+            # Older servers ignore the extra key; new servers rebuild Runs from it.
+            task["runs"] = self.load_run_snapshots(task["id"])
             result.append(task)
         return result
 

@@ -24,11 +24,19 @@ from .tts_transfer import stage_body
 from .tts import TtsError, TtsService
 
 
+class RunAck(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    run_id: str = Field(min_length=1, max_length=64)
+    version: int = Field(ge=0)
+
+
 class PollBody(BaseModel):
     model_config = ConfigDict(extra="ignore")
     boot_id: str = Field(min_length=1, max_length=128)
     gpu: dict | None = None
     capabilities: dict | None = None
+    # 工作机落盘 Run 快照后的回报；旧工作机不发这个字段，服务端照常工作。
+    run_acks: list[RunAck] | None = None
 
 
 class EventOutput(BaseModel):
@@ -124,11 +132,13 @@ def create(settings: Settings | None = None, *, clock=time.time, engine: Engine 
     # ---------- 领取 / 心跳 ----------
     @app.post("/worker/tts/poll", dependencies=auth)
     def poll(body: PollBody):
-        return service.poll(body.boot_id, body.gpu, body.capabilities)
+        acks = [item.model_dump() for item in body.run_acks] if body.run_acks else None
+        return service.poll(body.boot_id, body.gpu, body.capabilities, acks)
 
     @app.post("/worker/tts/heartbeat", dependencies=auth)
     def heartbeat(body: PollBody):
-        return service.heartbeat(body.boot_id, body.gpu, body.capabilities)
+        acks = [item.model_dump() for item in body.run_acks] if body.run_acks else None
+        return service.heartbeat(body.boot_id, body.gpu, body.capabilities, acks)
 
     # ---------- 输入下载 ----------
     @app.get("/worker/tts/actions/{action_id}/input", dependencies=auth)
