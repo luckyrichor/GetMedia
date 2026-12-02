@@ -73,7 +73,9 @@ python3 tools/scan_forbidden.py heavy android/app/src/main android/app/src/free 
 - API 入口在 `server/getmedia/tts_api.py`，Run/Step 调度、状态与 Windows 恢复在 `tts.py`，参数在 `tts_training.py`。Worker 在 `tools/tts_worker`，管理台页面在 `web/owner-app/src/pages/tts*.tsx`。日常启动、文件布局、回退与卸载见 [TTS Worker](docs/tts-worker.md)。
 - 已在独立 SQLite 与 Windows 测试目录实测完整翻唱、试转调整、手动跳过、向导关闭和下载校验。Chromium 用生产快照打开过 10 个旧项目。训练实测两轮、质检排除一个片段、对比试听、Torch/FAISS 验证再登记并按二次确认清理另一个保存点。测试模型只在隔离库。
 - 40 kHz 短样本 34.84 秒，batch 2 与 4 整卡峰值分别为 5743 / 5448 MiB。默认 batch 2。HiFi-GAN f0 底模为 32/40/48 kHz，RefineGAN f0 为 24/32 kHz。RefineGAN 24 kHz 是库存项，32 kHz 已接实际 CLI 选项，训练实测使用 HiFi-GAN。
-- 阶段 3 调度测试覆盖三个关卡开关的 8 种组合，实机验证一轮训练自动登记、试转及成品混音。阶段 4 实机通过提取音轨、提人声、去和声、去混响和降噪，自定义是固定顺序勾选流程。发布进度、实际实机与回退资料见 `E:\TTS\PROGRESS.md` 的「页面重做」小节。飞书待同步（2026-12-02，TTS 流水线开发记录）。
+- 阶段 3 调度测试覆盖三个关卡开关的 8 种组合，实机验证一轮训练自动登记、试转及成品混音。阶段 4 实机通过提取音轨、提人声、去和声、去混响和降噪，自定义是固定顺序勾选流程。
+- 2026-12-02 发布 `20261202-tts-46d9bd8`，后端只替换五个 TTS 模块，管理台已切新构建，Windows Worker 已恢复心跳。发布前后逐 ID 核对 10 个项目、11 个历史作业和 15 个文件。公开网页及健康/配置/协议接口 200。匿名 TTS 边缘请求 404，应用隔离鉴权验证非管理员 403。备份 `/opt/getmedia/tts-rollback/page-redesign-release-46d9bd8`。
+- Windows 进展、实测数据、实际回退命令及卸载方式见 `E:\TTS\PROGRESS.md` 的「页面重做」小节。需要维护生产时先核对真实 release 与打包 SHA，而后查看 [TTS Worker](docs/tts-worker.md)。飞书待同步（2026-12-02，TTS 流水线开发记录）。
 
 ## 当前进度（2026-11-30）
 
