@@ -217,6 +217,9 @@ python3 tools/scan_forbidden.py heavy android/app/src/main android/app/src/free 
 
 ## 更新日志
 
+- 2026-12-02：格式转换（schema v29）支持一次上传多个文件，整批源文件共用目标格式，合计最多 500 MB，混合音视频按共同支持的音频格式转换。单个任务统一从「下载」选择源文件和转换产物，单选保存原文件，多选打包 ZIP。保存确认验证下载凭据后立即清理任务整批文件。旧任务沿用单源文件路径，缓存到期回收规则延续。
+
+
 - 2026-12-02：管理员和完整版账号在管理台可拖动或用键盘调整侧栏宽度，刷新后保留。新「格式转换」入口位于「AI 视频」下方，服务端 `format_convert.py` 用 FFprobe 校验媒体并以 FFmpeg 串行转换，`format_convert_api.py` 管理每个账号的任务和文件。SQLite v28 新增 `convert_jobs`。文件保存在 `cache_dir/format-convert`，保留期取 `GETMEDIA_CACHE_TTL_SECONDS`，到期停止下载并由分钟清理任务移除。支持直接保存的浏览器在写盘后自动确认，其余浏览器由用户点「确认已保存」。首次确认删除本任务源文件、所有输出及 ZIP。部署需要 FFmpeg、FFprobe 和相应输出编码器。
 
 - 2026-12-02：管理台语音合成的三个模型表使用等高数据行和跨页连续序号。分离模型与预训练底模的下载由 Windows Worker 执行，服务器通过 `tts_actions` 排队并记录实际下载字节。目录 `tools/tts_worker/model-download-catalog.json` 固定公开来源、校验值和必要的辅助文件，下载并校验后再发布至本地模型库。声音模型只列已登记项。当前流程无法提交的 Demucs 目录项保留说明，缺少公开来源的模型不显示下载操作。语音合成的「缓存」指服务端有期限的副本，清理不影响工作机原件。

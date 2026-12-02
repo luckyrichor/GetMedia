@@ -1,20 +1,9 @@
-/** 格式转换（5i）：上传一个音视频，挑多个目标格式，逐个或整包下载。
- *
- * 页面只负责"选文件、勾格式、看进度、保存"；真正的白名单、真实媒体类型、体积与
- * 超时限制都在服务端。这里不维护另一份扩展名清单——`capabilities` 给什么就显示什么，
- * 免得服务端加了格式而页面没跟上。
- *
- * 清理规则必须在界面上说清楚：**任何一个输出（或 ZIP）第一次确认保存成功**，服务器
- * 就会删掉这个任务的源文件和全部产物，其它下载链接立刻失效；没有确认则按服务器给的
- * `ttl_seconds` 到期（每个任务显示实际过期时刻）。
- */
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { messageFor } from '@shared/errors';
 import {
   ownerApi,
   type ConvertCapabilities,
   type ConvertJob,
-  type ConvertOutput,
 } from '../api';
 import {
   Empty, ErrorBox, fmtBytes, fmtDateTime, fmtDuration, Loading, PageHead,
@@ -36,8 +25,7 @@ const STATUS_TONE: Record<string, string> = {
 
 interface SavePending {
   job: ConvertJob;
-  kind: 'output' | 'bundle';
-  outputId?: number;
+  receipt: string;
   name: string;
   size: number;
   sha256: string;
@@ -56,20 +44,19 @@ type WindowWithPicker = Window & {
   showSaveFilePicker?: (opts: { suggestedName: string }) => Promise<FileHandleLike>;
 };
 
-/** 浏览器端 SHA-256，只用于核对服务器给的大小与摘要。 */
-async function sha256Hex(bytes: ArrayBuffer): Promise<string> {
-  const subtle = globalThis.crypto?.subtle;
-  if (!subtle) throw new Error('当前浏览器不支持 SHA-256 校验，已停止保存与确认。');
-  const digest = await subtle.digest('SHA-256', bytes);
-  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
-}
-
 function ttlText(seconds: number): string {
   if (seconds <= 0) return '—';
   if (seconds % 86400 === 0) return `${seconds / 86400} 天`;
   if (seconds % 3600 === 0) return `${seconds / 3600} 小时`;
   if (seconds % 60 === 0) return `${seconds / 60} 分钟`;
   return `${seconds} 秒`;
+}
+
+function jobFiles(job: ConvertJob) {
+  return [
+    ...job.sources.map((item) => ({ ...item, key: `s:${item.id}`, sourceId: item.id, label: '源文件' })),
+    ...job.outputs.map((item) => ({ ...item, key: `o:${item.id}`, sourceId: item.source_id, label: '转换结果' })),
+  ];
 }
 
 function guessMediaType(caps: ConvertCapabilities | null, name: string): 'audio' | 'video' | null {
@@ -86,15 +73,22 @@ export function FormatConvertPage() {
   const [phase, setPhase] = useState<'loading' | 'ok' | 'error'>('loading');
   const [err, setErr] = useState('');
   const [note, setNote] = useState('');
-  const [file, setFile] = useState<File | null>(null);
+  const [files, setFiles] = useState<File[]>([]);
+  const [selection, setSelection] = useState<{ id: number; files: string[] } | null>(null);
   const [formats, setFormats] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [downloading, setDownloading] = useState('');
   const [pending, setPending] = useState<SavePending | null>(null);
   const fileInput = useRef<HTMLInputElement | null>(null);
 
-  const mediaType = guessMediaType(caps, file?.name ?? '');
-  const targets = caps && mediaType ? caps.outputs[mediaType] : [];
+  const fileTypes = files.map((file) => guessMediaType(caps, file.name));
+  const validTypes = fileTypes.length > 0 && fileTypes.every(Boolean);
+  const mixed = fileTypes.includes('audio') && fileTypes.includes('video');
+  const targets = caps && validTypes ? caps.outputs[fileTypes.includes('audio') ? 'audio' : 'video'] : [];
+  const totalBytes = files.reduce((total, file) => total + file.size, 0);
+  const uploadLimit = caps ? `${caps.limits.max_input_bytes / 1_000_000} MB` : '—';
+  const canSubmit = !!caps && validTypes && files.length <= caps.limits.max_sources
+    && totalBytes <= caps.limits.max_input_bytes && formats.length > 0 && !busy;
 
   async function load(showSpinner = false) {
     if (showSpinner) setPhase('loading');
@@ -121,16 +115,19 @@ export function FormatConvertPage() {
     return () => window.clearInterval(id);
   }, [active]);
 
-  function pickFile(next: File | null) {
+  function pickFiles(next: File[]) {
     setErr('');
     setNote('');
-    setFile(next);
-    if (!next) {
-      setFormats([]);
-      return;
+    setFiles(next);
+    const types = next.map((file) => guessMediaType(caps, file.name));
+    if (caps && next.reduce((total, file) => total + file.size, 0) > caps.limits.max_input_bytes) {
+      setErr(`单次上传的文件总大小超过 ${uploadLimit}。`);
+    } else if (caps && next.length > caps.limits.max_sources) {
+      setErr(`单次最多选择 ${caps.limits.max_sources} 个源文件。`);
+    } else if (types.includes(null)) {
+      setErr('所选文件中有不支持的扩展名，请查看支持列表。');
     }
-    const kind = guessMediaType(caps, next.name);
-    setFormats(kind === 'video' ? ['mp4'] : kind === 'audio' ? ['mp3'] : []);
+    setFormats(!types.length || types.includes(null) ? [] : [types.includes('audio') ? 'mp3' : 'mp4']);
   }
 
   function toggleFormat(fmt: string) {
@@ -140,26 +137,14 @@ export function FormatConvertPage() {
   }
 
   async function submit() {
-    if (!file || !caps) return;
-    if (!mediaType) {
-      setErr('这个扩展名不在支持列表里，请先看页面上的输入扩展。');
-      return;
-    }
-    if (!formats.length) {
-      setErr('至少要选一个目标格式。');
-      return;
-    }
-    if (file.size > caps.limits.max_input_bytes) {
-      setErr(`文件超过 ${fmtBytes(caps.limits.max_input_bytes)} 的上限。`);
-      return;
-    }
+    if (!canSubmit) return;
     setBusy(true);
     setErr('');
     setNote('');
     try {
-      await ownerApi.convertCreate(file, formats);
-      setNote(`已上传「${file.name}」，正在按所选格式转换。`);
-      setFile(null);
+      await ownerApi.convertCreate(files, formats);
+      setNote(`已上传 ${files.length} 个文件，正在按同一组目标格式转换。`);
+      setFiles([]);
       setFormats([]);
       if (fileInput.current) fileInput.current.value = '';
       await load();
@@ -170,29 +155,27 @@ export function FormatConvertPage() {
     }
   }
 
-  async function saveArtifact(job: ConvertJob, kind: 'output' | 'bundle', output?: ConvertOutput) {
-    const key = `${job.id}:${kind}:${output?.id ?? 0}`;
-    if (downloading) return;
-    setDownloading(key);
+  async function saveArtifact(job: ConvertJob, keys: string[]) {
+    if (!keys.length || downloading || pending) return;
+    setDownloading(String(job.id));
     setErr('');
     setNote('');
-    setPending(null);
     let writable: WritableFile | undefined;
     try {
       const picker = (window as WindowWithPicker).showSaveFilePicker;
-      const suggested = output?.name ?? `${job.source_name.replace(/\.[^.]+$/, '')}-转换结果.zip`;
+      const suggested = keys.length === 1
+        ? jobFiles(job).find((file) => file.key === keys[0])!.name.replace(/[\\/:*?"<>|]/g, '_')
+        : `转换任务-${job.id}.zip`;
       const handle = typeof picker === 'function' ? await picker.call(window, { suggestedName: suggested }) : null;
-      const res = kind === 'output'
-        ? await ownerApi.convertDownload(job.id, output!.id)
-        : await ownerApi.convertBundle(job.id);
-      const expected = (output?.sha256 ?? res.headers.get('X-GetMedia-SHA256') ?? '').toLowerCase();
-      const expectedSize = output?.bytes ?? Number(res.headers.get('Content-Length'));
-      if (!Number.isSafeInteger(expectedSize) || expectedSize <= 0 || !/^[0-9a-f]{64}$/.test(expected)) {
+      const res = await ownerApi.convertDownload(job.id, keys);
+      const expected = res.headers.get('X-GetMedia-SHA256') ?? '';
+      const receipt = res.headers.get('X-GetMedia-Download-Receipt') ?? '';
+      const expectedSize = Number(res.headers.get('Content-Length'));
+      if (!Number.isSafeInteger(expectedSize) || expectedSize <= 0
+          || !/^[0-9a-f]{64}$/.test(expected) || !/^[0-9a-f]{64}$/.test(receipt)) {
         throw new Error('服务器未返回完整的文件信息，请重新下载。');
       }
-      const saved = {
-        job, kind, outputId: output?.id, name: suggested, size: expectedSize, sha256: expected,
-      };
+      const saved = { job, receipt, name: suggested, size: expectedSize, sha256: expected };
       if (handle) {
         writable = await handle.createWritable();
         if (!res.body) throw new Error('无法读取下载内容，请重新下载。');
@@ -215,17 +198,18 @@ export function FormatConvertPage() {
         writable = undefined;
         setPending(saved);
         await ownerApi.convertAck(job.id, {
-          kind, output_id: output?.id, size: expectedSize, sha256: expected,
+          receipt, size: expectedSize, sha256: expected,
         });
         setPending(null);
+        setSelection(null);
         setNote('已保存，服务器已删除这个任务的源文件与全部产物。');
         await load();
       } else {
-        const bytes = await res.arrayBuffer();
-        if (bytes.byteLength !== expectedSize || await sha256Hex(bytes) !== expected) {
-          throw new Error('下载内容校验失败，服务器文件已保留，请重新下载。');
+        const blob = await res.blob();
+        if (blob.size !== expectedSize) {
+          throw new Error('下载大小与服务器不一致，服务器文件已保留，请重新下载。');
         }
-        const url = URL.createObjectURL(new Blob([bytes], { type: 'application/octet-stream' }));
+        const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
         a.href = url;
         a.download = suggested;
@@ -235,7 +219,7 @@ export function FormatConvertPage() {
         a.click();
         a.remove();
         setPending({ ...saved, url });
-        setNote('下载内容已校验。浏览器保存成功后请点「确认已保存」，确认会删除本任务全部文件。');
+        setNote('文件已交给浏览器保存。保存成功后请点「确认已保存」，确认会删除本任务全部文件。');
       }
     } catch (e) {
       await writable?.abort().catch(() => undefined);
@@ -251,13 +235,13 @@ export function FormatConvertPage() {
     setErr('');
     try {
       await ownerApi.convertAck(pending.job.id, {
-        kind: pending.kind,
-        output_id: pending.outputId,
+        receipt: pending.receipt,
         size: pending.size,
         sha256: pending.sha256,
       });
       if (pending.url) URL.revokeObjectURL(pending.url);
       setPending(null);
+      setSelection(null);
       setNote('已确认保存，服务器已删除这个任务的源文件与全部产物。');
       await load();
     } catch (e) {
@@ -294,12 +278,12 @@ export function FormatConvertPage() {
     <>
       <PageHead
         title="格式转换"
-        sub="上传一个音视频，按真实媒体类型挑多个目标格式；结果可逐个下载或打包。"
+        sub="批量上传音视频，统一转换成所选格式。下载时可同时选取源文件和转换结果。"
       />
 
       <div class="alert warn">
         文件将在转换完成 <strong>{caps ? ttlText(caps.ttl_seconds) : '—'}</strong>后自动删除，请尽快下载。
-        首次确认保存成功后，服务器会立即删除源文件和全部转换结果。需要多个结果时，请选择「下载全部」。
+        首次确认保存成功后，服务器会立即删除该任务的所有源文件和转换结果。请在下载前一次选齐。
       </div>
 
       {err ? <div class="alert warn">{err}</div> : null}
@@ -314,6 +298,11 @@ export function FormatConvertPage() {
           <button type="button" class="btn" disabled={busy} onClick={() => void confirmSaved()}>
             确认已保存
           </button>
+          <button type="button" class="btn btn-ghost" disabled={busy} onClick={() => {
+            if (pending.url) URL.revokeObjectURL(pending.url);
+            setPending(null);
+            setNote('');
+          }}>暂不确认</button>
         </div>
       ) : null}
 
@@ -323,21 +312,22 @@ export function FormatConvertPage() {
           <input
             ref={fileInput}
             type="file"
+            multiple
             aria-label="选择要转换的音视频文件"
             accept={caps ? [...caps.inputs.audio, ...caps.inputs.video].map((e) => `.${e}`).join(',') : undefined}
-            onChange={(e) => pickFile((e.currentTarget as HTMLInputElement).files?.[0] ?? null)}
+            onChange={(e) => pickFiles(Array.from(e.currentTarget.files ?? []))}
           />
-          {file ? (
-            <span class="small muted">
-              {file.name} · {fmtBytes(file.size)} · 服务器会按实际音视频流判断类型
-            </span>
-          ) : <span class="small muted">还没有选择文件</span>}
+          <span class="small muted">
+            {files.length ? `已选 ${files.length} 个文件 · ${fmtBytes(totalBytes)}` : '还没有选择文件'}
+          </span>
         </div>
+        {files.length > 0 && <ul class="convert-selected small">{files.map((file, index) =>
+          <li key={index}>{file.name}</li>)}</ul>}
 
-        {file && mediaType ? (
+        {validTypes ? (
           <div class="convert-targets">
             <div class="small muted">
-              识别为{mediaType === 'audio' ? '音频' : '视频'}；可选目标（最多 {caps?.limits.max_formats} 个）：
+              {mixed ? '这批文件同时包含音频和视频，统一转为音频格式。' : '所有源文件共用以下目标格式。'}
             </div>
             <div class="convert-chips">
               {targets.map((fmt) => (
@@ -356,13 +346,13 @@ export function FormatConvertPage() {
         ) : null}
 
         <div class="convert-submit">
-          <button type="button" class="btn" disabled={!file || busy || !mediaType || !formats.length}
+          <button type="button" class="btn" disabled={!canSubmit}
                   onClick={() => void submit()}>
             {busy ? '正在上传…' : '开始转换'}
           </button>
           <span class="small muted">
-            单个文件 ≤ {caps ? fmtBytes(caps.limits.max_input_bytes) : '—'}，
-            时长 ≤ {caps ? fmtDuration(caps.limits.max_duration_seconds) : '—'}；
+            单次上传合计 ≤ {uploadLimit}，最多 {caps?.limits.max_sources ?? '—'} 个文件。
+            单个文件时长 ≤ {caps ? fmtDuration(caps.limits.max_duration_seconds) : '—'}；
             服务器一次只跑一个转换，其余排队。
           </span>
         </div>
@@ -400,16 +390,18 @@ export function FormatConvertPage() {
         <h2>转换任务</h2>
         {jobs.length === 0 ? <Empty>还没有转换任务。</Empty> : jobs.map((job) => {
           const cleaned = job.acked_at != null;
+          const choices = selection?.id === job.id ? selection.files : null;
+          const available = choices ? jobFiles(job) : [];
           const canDownload = job.status === 'done' && !cleaned && job.outputs.length > 0;
           const pct = job.total_count > 0 ? Math.round(job.done_count / job.total_count * 100) : 0;
           return (
-            <article class={`convert-job${cleaned ? ' cleaned' : ''}`}>
+            <article key={job.id} class={`convert-job${cleaned ? ' cleaned' : ''}`}>
               <div class="convert-job-head">
                 <div class="convert-job-title">
-                  <strong>{job.source_name}</strong>
+                  <strong>{job.source_name}{job.sources.length > 1 ? ` 等 ${job.sources.length} 个文件` : ''}</strong>
                   <span class={`tag ${STATUS_TONE[job.status] ?? 'st-new'}`}>{STATUS_LABEL[job.status] ?? job.status}</span>
                   <span class="small muted">
-                    {job.media_type === 'audio' ? '音频' : '视频'} · {fmtBytes(job.bytes)}
+                    {job.media_type === 'mixed' ? '音视频混合' : job.media_type === 'audio' ? '音频' : '视频'} · {fmtBytes(job.bytes)}
                     {job.duration_sec ? ` · ${fmtDuration(job.duration_sec)}` : ''}
                   </span>
                 </div>
@@ -435,30 +427,46 @@ export function FormatConvertPage() {
                 <div class="small muted convert-formats">目标：{job.formats.map((f) => `.${f}`).join(' ')}</div>
               ) : null}
 
-              {canDownload ? (
-                <div class="convert-outputs">
-                  {job.outputs.map((out) => (
-                    <div class="convert-output">
-                      <span>{out.name}</span>
-                      <span class="small muted">{fmtBytes(out.bytes)}</span>
-                      <button type="button" class="btn small btn-ghost"
-                              disabled={downloading !== ''}
-                              onClick={() => void saveArtifact(job, 'output', out)}>
-                        下载 .{out.format}
+              {canDownload && (
+                <div class="convert-download">
+                  <button type="button" class="btn small" aria-expanded={choices !== null}
+                          aria-controls={`convert-download-${job.id}`}
+                          disabled={!!downloading || !!pending}
+                          onClick={() => setSelection(choices ? null : { id: job.id, files: [] })}>
+                    下载
+                  </button>
+                  {choices !== null && (
+                    <fieldset id={`convert-download-${job.id}`} class="convert-picker">
+                      <legend>选择要下载的文件</legend>
+                      <p class="small">
+                        保存成功后立即删除本任务全部 {available.length} 个文件，包括未选的文件。
+                        选一个直接保存，选多个将打包为 ZIP。
+                      </p>
+                      <div class="convert-actions">
+                        <button type="button" class="btn small btn-ghost" disabled={!!downloading || !!pending}
+                                onClick={() => setSelection({ id: job.id, files: available.map((item) => item.key) })}>全选</button>
+                        <button type="button" class="btn small btn-ghost" disabled={!!downloading || !!pending}
+                                onClick={() => setSelection({ id: job.id, files: [] })}>清空</button>
+                      </div>
+                      <div class="convert-choices">
+                        {available.map((item) => (
+                          <label class="convert-choice" key={item.key}>
+                            <input type="checkbox" checked={choices.includes(item.key)} disabled={!!downloading || !!pending}
+                              onChange={() => setSelection({ id: job.id, files: choices.includes(item.key)
+                                ? choices.filter((key) => key !== item.key) : [...choices, item.key] })} />
+                            <span>{item.name}</span>
+                            <span class="small muted">{item.label}{job.sources.length > 1 ? ` #${item.sourceId}` : ''} · {fmtBytes(item.bytes)}</span>
+                          </label>
+                        ))}
+                      </div>
+                      <button type="button" class="btn small" disabled={!choices.length || !!downloading || !!pending}
+                              onClick={() => void saveArtifact(job, choices)}>
+                        {downloading ? '正在下载…' : `保存所选文件（${choices.length}）`}
                       </button>
-                    </div>
-                  ))}
-                  <div class="convert-output convert-output-all">
-                    <span>全部打包（ZIP）</span>
-                    <span class="small muted">{job.outputs.length} 个文件</span>
-                    <button type="button" class="btn small"
-                            disabled={downloading !== ''}
-                            onClick={() => void saveArtifact(job, 'bundle')}>
-                      下载全部
-                    </button>
-                  </div>
+                    </fieldset>
+                  )}
                 </div>
-              ) : null}
+              )}
 
               <div class="convert-job-foot">
                 <span class="small muted">

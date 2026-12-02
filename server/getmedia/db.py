@@ -640,6 +640,7 @@ MIGRATIONS: list[tuple[int, list[str]]] = [
         "CREATE INDEX IF NOT EXISTS idx_convert_jobs_user ON convert_jobs(user_id, id)",
         "CREATE INDEX IF NOT EXISTS idx_convert_jobs_status ON convert_jobs(status, expires_at)",
     ]),
+    (29, ["ALTER TABLE convert_jobs ADD COLUMN sources_json TEXT NOT NULL DEFAULT '[]'"]),
 ]
 
 

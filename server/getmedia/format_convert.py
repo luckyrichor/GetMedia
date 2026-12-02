@@ -48,9 +48,8 @@ OUTPUTS_BY_TYPE: dict[str, tuple[str, ...]] = {
 AUDIO_OUTPUT_SET = frozenset(AUDIO_OUTPUTS)
 VIDEO_OUTPUT_SET = frozenset(("mp4", "mkv", "webm"))
 
-# 输入上限 1000 MiB：nginx 的上传上限是 1024m，multipart 还有边界与头开销，
-# 取整 1 GiB 会在边缘先被挡成 413，文案就对不上了。
-MAX_INPUT_BYTES = 1000 * 1024**2
+# 单次上传的所有源文件合计最多 500 MB。
+MAX_INPUT_BYTES = 500_000_000
 MAX_OUTPUT_BYTES = 2 * 1024**3
 MAX_TOTAL_OUTPUT_BYTES = 3 * 1024**3
 MAX_DURATION_SECONDS = 3 * 3600

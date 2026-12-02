@@ -6,7 +6,8 @@ const CAPS = {
   inputs: { audio: ['mp3', 'm4a', 'flac'], video: ['mp4', 'mkv'] },
   outputs: { audio: ['m4a', 'mp3', 'flac', 'wav'], video: ['mp4', 'mkv', 'webm', 'm4a', 'mp3', 'flac', 'wav'] },
   limits: {
-    max_input_bytes: 1000 * 1024 ** 2,
+    max_input_bytes: 500_000_000,
+    max_sources: 1000,
     max_output_bytes: 2 * 1024 ** 3,
     max_total_output_bytes: 3 * 1024 ** 3,
     max_duration_seconds: 10800,
@@ -28,9 +29,10 @@ const JOB = {
   status: 'done',
   stage: '',
   formats: ['mp3', 'flac'],
+  sources: [{ id: 1, name: "示例歌曲.mp3", media_type: "audio", bytes: 2048 }],
   outputs: [
-    { id: 1, format: 'mp3', media_type: 'audio', name: '示例歌曲（mp3）.mp3', bytes: 1024, sha256: 'a'.repeat(64) },
-    { id: 2, format: 'flac', media_type: 'audio', name: '示例歌曲（flac）.flac', bytes: 2048, sha256: 'b'.repeat(64) },
+    { id: 1, source_id: 1, format: 'mp3', media_type: 'audio', name: '示例歌曲（mp3）.mp3', bytes: 1024, sha256: 'a'.repeat(64) },
+    { id: 2, source_id: 1, format: 'flac', media_type: 'audio', name: '示例歌曲（flac）.flac', bytes: 2048, sha256: 'b'.repeat(64) },
   ],
   done_count: 2,
   total_count: 2,
@@ -68,11 +70,15 @@ describe('格式转换页', () => {
     // TTL 由服务端秒数换算，不在前端写死"1 天"
     expect(text()).toContain('1 天');
     expect(text()).toContain('后自动删除，请尽快下载');
-    // 任务卡：两个可下载文件 + 打包入口 + 到期提示
-    expect(text()).toContain('示例歌曲.mp3');
-    expect(text()).toContain('下载 .mp3');
-    expect(text()).toContain('下载 .flac');
-    expect(text()).toContain('全部打包');
+    expect(text()).toContain('500 MB');
+    expect(document.querySelector<HTMLInputElement>('input[type=file]')?.multiple).toBe(true);
+    const buttons = [...document.querySelectorAll<HTMLButtonElement>('.convert-job button')];
+    expect(buttons.map((button) => button.textContent?.trim())).toEqual(['下载']);
+    buttons[0]!.click();
+    await until(() => text().includes('选择要下载的文件'));
+    expect(document.querySelectorAll('.convert-choice input')).toHaveLength(3);
+    expect(text()).toContain('源文件');
+    expect(text()).toContain('删除本任务全部 3 个文件');
     expect(text()).toContain('过期并删除源文件与全部产物');
     // 清理规则必须出现在页面上（第一次成功保存即删全部）
     expect(text()).toContain('首次确认保存成功后');

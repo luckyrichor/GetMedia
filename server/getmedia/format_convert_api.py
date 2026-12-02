@@ -1,28 +1,15 @@
-"""网页端格式转换的 HTTP 层与任务执行（schema v28）。
+"""网页端格式转换的 HTTP 层与任务执行（schema v29）。
 
-为什么单独做：批量提取的格式转换是"抓平台 → 转成勾选容器"的一部分，网页端需要的
-是"本地上传一个文件 → 选多个目标 → 下载结果"，不建曲库条目、不碰同步与配额账本。
-复用裁剪模块留下的两样东西：``trim_api`` 的异步任务 + 前端轮询模式，以及
-``GETMEDIA_FFMPEG`` / ``GETMEDIA_FFPROBE`` 配置。
-
-暂存目录独立于 ``MediaStore``：``<cache_dir>/format-convert/job-<id>/``。源文件与所有
-产物都只在这里，任务第一次被确认保存（ACK）时整目录删除；没确认则按服务器现有的
-``cache_ttl_seconds`` 到期清理。不把文件放进曲库，就不会出现"转换一次多出一条同步
-记录"的问题。
-
-三条用户明确要求的安全规则：
-
-1. **不能拿用户参数当命令或路径**：格式键走白名单，输入文件名只做展示，实际路径由
-   任务 id 生成。
-2. **不能读远程或任意本地文件**：输入扩展名白名单 + ffprobe 拒绝播放列表/拼接容器，
-   ffmpeg 带 ``-protocol_whitelist file``。
-3. **校验不匹配不能删**：ACK 必须带上大小与 SHA-256，服务端重新计算一致后才删；
-   失败、取消、超时都不清理（留给 TTL 到期或用户显式重试）。
+同一次上传的源文件共用一组目标格式。数据库保留任务和文件元数据，
+实际文件独立存放于 ``<cache_dir>/format-convert/job-<id>/``。
+首次确认保存时清理整批源文件和转换产物，未确认的任务按服务器配置的缓存期限清理。
+下载凭据绑定到任务、所有者及本次下载的字节大小和 SHA-256。
 """
 from __future__ import annotations
 
 import asyncio
 import hashlib
+import hmac
 import json
 import logging
 import re
@@ -33,11 +20,13 @@ import uuid
 import zipfile
 from pathlib import Path
 from typing import Annotated, Literal
+from urllib.parse import quote
 
 from fastapi import BackgroundTasks, Depends, File, Form, Query, UploadFile
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import text
+from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
 
 from . import format_convert as fc
@@ -49,6 +38,7 @@ log = logging.getLogger(__name__)
 # 每个账号同时最多几个未结束的任务；全局再留一个上限，防止队列无限长。
 _USER_ACTIVE_LIMIT = 3
 _GLOBAL_ACTIVE_LIMIT = 20
+_MAX_SOURCES = 1000  # Starlette multipart parser file-count limit
 # 暂存目录名与目录内文件名都是服务端生成的；这里只做一层防穿越校验（防库被手工改坏）。
 _NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$")
 _UNSAFE = re.compile(r'[\x00-\x1f\x7f/\\:*?"<>|]')
@@ -59,10 +49,24 @@ _TERMINAL = ("done", "failed", "cancelled", "expired")
 
 class AckBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    kind: Literal["output", "bundle"] = "output"
+    kind: Literal["output", "bundle", "selection"] = "output"
+    receipt: str | None = Field(default=None, min_length=64, max_length=64)
     output_id: int | None = Field(default=None, ge=1)
     size: int = Field(ge=0)
     sha256: str = Field(min_length=64, max_length=64)
+
+
+class ConvertSource(BaseModel):
+    id: int
+    name: str
+    media_type: str
+    bytes: int
+
+
+class DownloadSelection(BaseModel):
+    files: list[Annotated[str, Field(pattern=r"^[so]:[1-9][0-9]{0,5}$")]] = Field(
+        min_length=1, max_length=_MAX_SOURCES * (fc.MAX_FORMATS + 1)
+    )
 
 
 class ConvertOutput(BaseModel):
@@ -72,6 +76,7 @@ class ConvertOutput(BaseModel):
     name: str
     bytes: int
     sha256: str
+    source_id: int = 1
 
 
 class ConvertJobOut(BaseModel):
@@ -84,6 +89,7 @@ class ConvertJobOut(BaseModel):
     status: str
     stage: str = ""
     formats: list[str] = Field(default_factory=list)
+    sources: list[ConvertSource] = Field(default_factory=list)
     outputs: list[ConvertOutput] = Field(default_factory=list)
     done_count: int = 0
     total_count: int = 0
@@ -100,7 +106,7 @@ class ConvertJobOut(BaseModel):
 _COLS = (
     "id, user_id, source_name, input_ext, media_type, bytes, duration_sec, status, stage,"
     " formats_json, outputs_json, done_count, total_count, error_code, error_detail,"
-    " ttl_seconds, expires_at, cancelled, created_at, started_at, finished_at, acked_at"
+    " ttl_seconds, expires_at, cancelled, created_at, started_at, finished_at, acked_at, sources_json"
 )
 
 
@@ -114,7 +120,14 @@ def _row_to_dict(row) -> dict:
         outputs = json.loads(m["outputs_json"] or "[]")
     except ValueError:
         outputs = []
+    sources = json.loads(m["sources_json"])
+    if not sources:
+        sources = [{
+            "id": 1, "name": m["source_name"], "file": f"source.{m['input_ext']}",
+            "media_type": m["media_type"], "bytes": int(m["bytes"] or 0),
+        }]
     return {
+        "sources": sources,
         "id": m["id"],
         "user_id": m["user_id"],
         "source_name": m["source_name"],
@@ -151,16 +164,16 @@ class ConvertStore:
         self.engine, self.now = engine, clock
 
     def create(self, user_id: str, *, source_name: str, input_ext: str, media_type: str,
-               nbytes: int, duration: float, formats: list[str], ttl_seconds: int) -> dict:
+               nbytes: int, duration: float, formats: list[str], ttl_seconds: int, sources: list[dict]) -> dict:
         now = int(self.now())
         with self.engine.begin() as c:
             c.execute(text(
                 "INSERT INTO convert_jobs(user_id, source_name, input_ext, media_type, bytes,"
-                " duration_sec, status, stage, formats_json, total_count, ttl_seconds, created_at)"
-                " VALUES(:u,:n,:e,:m,:b,:d,'queued','',:f,:total,:ttl,:t)"),
+                " duration_sec, status, stage, formats_json, total_count, ttl_seconds, created_at, sources_json)"
+                " VALUES(:u,:n,:e,:m,:b,:d,'queued','',:f,:total,:ttl,:t,:sources)"),
                 {"u": user_id, "n": source_name, "e": input_ext, "m": media_type, "b": nbytes,
-                 "d": duration, "f": json.dumps(formats), "total": len(formats),
-                 "ttl": ttl_seconds, "t": now})
+                 "d": duration, "f": json.dumps(formats), "total": len(formats) * len(sources),
+                 "sources": json.dumps(sources, ensure_ascii=False), "ttl": ttl_seconds, "t": now})
             job_id = int(c.execute(text("SELECT last_insert_rowid()")).scalar_one())
             row = c.execute(text(f"SELECT {_COLS} FROM convert_jobs WHERE id=:i"),
                             {"i": job_id}).first()
@@ -303,49 +316,40 @@ def register(app, guard, engine, clock, *, settings):
             return
         store.update(job_id, status="running", started_at=int(clock()), stage="convert")
         job_dir = _job_dir(job_id)
-        src = job_dir / f"source.{job['input_ext']}"
-        if not src.is_file():
-            _fail(job_id, "source_missing", "源文件不在服务器上，可能已经被清理，请重新上传")
-            return
         outputs: list[dict] = []
         total = 0
+        deadline = time.monotonic() + fc.CONVERT_TIMEOUT if len(job["sources"]) > 1 else None
         try:
-            for index, fmt in enumerate(job["formats"]):
-                if store.is_cancelled(job_id):
-                    raise fc.ConvertError("cancelled", "已取消", 409)
-                out_id = index + 1
-                ext = fc.output_ext(fmt)
-                dest = job_dir / f"out-{out_id}.{ext}"
-                free = _free_bytes(root) - 64 * 1024**2
-                limit = min(fc.MAX_OUTPUT_BYTES, fc.MAX_TOTAL_OUTPUT_BYTES - total, free)
-                if limit <= 0:
-                    raise fc.ConvertError("insufficient_storage", "服务器缓存空间不足", 507)
-                fc.convert(src, dest, fmt, cancelled=lambda: store.is_cancelled(job_id),
-                           max_bytes=limit)
-                size = dest.stat().st_size
-                if size > fc.MAX_OUTPUT_BYTES:
-                    raise fc.ConvertError(
-                        "output_too_large",
-                        f"转成 {fmt.upper()} 后超过单文件上限 {fc.MAX_OUTPUT_BYTES // 1024**3} GiB",
-                        413)
-                total += size
-                if total > fc.MAX_TOTAL_OUTPUT_BYTES:
-                    raise fc.ConvertError(
-                        "output_too_large",
-                        f"全部输出超过总上限 {fc.MAX_TOTAL_OUTPUT_BYTES // 1024**3} GiB",
-                        413)
-                _size, digest = _sha256(dest)
-                outputs.append({
-                    "id": out_id,
-                    "format": fmt,
-                    "media_type": "audio" if fmt in fc.AUDIO_OUTPUT_SET else "video",
-                    "name": f"{_safe_stem(job['source_name'])}（{fmt}）.{ext}",
-                    "file": dest.name,
-                    "bytes": size,
-                    "sha256": digest,
-                })
-                store.update(job_id, done_count=out_id,
-                             stage=f"convert {out_id}/{len(job['formats'])}")
+            for source in job["sources"]:
+                src = _inside(job_dir, source["file"])
+                if not src.is_file():
+                    raise fc.ConvertError("source_missing", "源文件已经清理，请重新上传", 410)
+                for fmt in job["formats"]:
+                    if store.is_cancelled(job_id):
+                        raise fc.ConvertError("cancelled", "已取消", 409)
+                    out_id = len(outputs) + 1
+                    ext = fc.output_ext(fmt)
+                    dest = job_dir / f"out-{out_id}.{ext}"
+                    free = _free_bytes(root) - 64 * 1024**2
+                    limit = min(fc.MAX_OUTPUT_BYTES, fc.MAX_TOTAL_OUTPUT_BYTES - total, free)
+                    if limit <= 0:
+                        raise fc.ConvertError("insufficient_storage", "服务器缓存空间不足或已达输出总上限", 507)
+                    timeout = deadline - time.monotonic() if deadline is not None else fc.CONVERT_TIMEOUT
+                    if timeout <= 0:
+                        raise fc.ConvertError("convert_timeout", "整批转换超时，请减少文件或目标格式", 504)
+                    fc.convert(src, dest, fmt, cancelled=lambda: store.is_cancelled(job_id),
+                               timeout=timeout, max_bytes=limit)
+                    size, digest = _sha256(dest)
+                    total += size
+                    if size > limit:
+                        raise fc.ConvertError("output_too_large", "转换结果超过本次任务的缓存上限", 413)
+                    outputs.append({
+                        "id": out_id, "source_id": source["id"], "format": fmt,
+                        "media_type": "audio" if fmt in fc.AUDIO_OUTPUT_SET else "video",
+                        "name": f"{_safe_stem(source['name'])}（{fmt}）.{ext}",
+                        "file": dest.name, "bytes": size, "sha256": digest,
+                    })
+                    store.update(job_id, done_count=out_id, stage="convert")
             now = int(clock())
             store.update(job_id, status="done", stage="",
                          outputs_json=json.dumps(outputs, ensure_ascii=False),
@@ -453,6 +457,7 @@ def register(app, guard, engine, clock, *, settings):
             "outputs": {"audio": list(fc.AUDIO_OUTPUTS), "video": list(fc.VIDEO_OUTPUTS)},
             "limits": {
                 "max_input_bytes": fc.MAX_INPUT_BYTES,
+                "max_sources": _MAX_SOURCES,
                 "max_output_bytes": fc.MAX_OUTPUT_BYTES,
                 "max_total_output_bytes": fc.MAX_TOTAL_OUTPUT_BYTES,
                 "max_duration_seconds": fc.MAX_DURATION_SECONDS,
@@ -470,7 +475,8 @@ def register(app, guard, engine, clock, *, settings):
         return {"items": [ConvertJobOut(**_public(j)) for j in store.list(ctx.user_id, limit)]}
 
     @app.post("/v2/convert", response_model=ConvertJobOut, status_code=202)
-    async def create_convert(background: BackgroundTasks, file: UploadFile = File(...),
+    async def create_convert(background: BackgroundTasks, files: list[UploadFile] | None = File(None),
+                             file: UploadFile | None = File(None),
                              formats: str = Form(""), ctx: AuthCtx = Depends(guard)):
         if store.active_count(ctx.user_id) >= _USER_ACTIVE_LIMIT:
             raise ApiError(429, "too_many_convert_jobs",
@@ -478,53 +484,65 @@ def register(app, guard, engine, clock, *, settings):
         if store.active_count() >= _GLOBAL_ACTIVE_LIMIT:
             raise ApiError(429, "convert_queue_full", "服务器转换队列满了，请稍后再试")
 
-        name = file.filename or ""
-        ext = fc.ext_of(name)
-        if ext not in fc.SUPPORTED_INPUTS:
-            raise ApiError(400, "unsupported_input",
-                           "不支持这个文件类型；支持的扩展名见页面上的输入列表")
+        uploads = [*(files or []), *([file] if file is not None else [])]
+        if not uploads or len(uploads) > _MAX_SOURCES:
+            raise ApiError(400, "invalid_file_count", f"请选择 1 至 {_MAX_SOURCES} 个源文件")
+        if sum(upload.size or 0 for upload in uploads) > fc.MAX_INPUT_BYTES:
+            raise ApiError(413, "input_too_large", "单次上传的文件总大小超过 500 MB")
         root.mkdir(parents=True, exist_ok=True)
         tmpdir = root / f"tmp-{uuid.uuid4().hex}"
         tmpdir.mkdir()
         moved = False
+        sources: list[dict] = []
+        size = 0
         try:
-            src = tmpdir / f"source.{ext}"
-            size = 0
-            with open(src, "wb") as out:
-                while True:
-                    chunk = await file.read(1024 * 1024)
-                    if not chunk:
-                        break
-                    size += len(chunk)
-                    if size > fc.MAX_INPUT_BYTES:
-                        raise ApiError(413, "input_too_large",
-                                       f"文件超过 {fc.MAX_INPUT_BYTES // 1024**2} MiB 的上限")
-                    out.write(chunk)
-            if size <= 0:
-                raise ApiError(400, "empty_file", "上传的文件是空的")
+            for source_id, upload in enumerate(uploads, 1):
+                name = Path((upload.filename or "").replace(chr(92), "/")).name
+                ext = fc.ext_of(name)
+                if ext not in fc.SUPPORTED_INPUTS:
+                    raise ApiError(400, "unsupported_input", f"不支持源文件「{name}」的类型")
+                src = tmpdir / (f"source.{ext}" if len(uploads) == 1 else f"source-{source_id}.{ext}")
+                source_size = 0
+                with src.open("wb") as out:
+                    while chunk := await upload.read(1024 * 1024):
+                        size += len(chunk)
+                        source_size += len(chunk)
+                        if size > fc.MAX_INPUT_BYTES:
+                            raise ApiError(413, "input_too_large", "单次上传的文件总大小超过 500 MB")
+                        out.write(chunk)
+                if not source_size:
+                    raise ApiError(400, "empty_file", f"源文件「{name}」是空的")
+                try:
+                    info = await run_in_threadpool(fc.probe, src)
+                except fc.ConvertError as exc:
+                    raise ApiError(exc.status, exc.code, f"「{name}」：{exc.detail}") from None
+                if info["duration"] > fc.MAX_DURATION_SECONDS:
+                    raise ApiError(413, "input_too_long",
+                                   f"源文件「{name}」时长超过 {fc.MAX_DURATION_SECONDS // 3600} 小时")
+                sources.append({
+                    "id": source_id, "name": name, "file": src.name, "ext": ext,
+                    "media_type": info["media_type"], "duration": info["duration"], "bytes": source_size,
+                })
+            kinds = {source["media_type"] for source in sources}
+            common_type = "audio" if "audio" in kinds else "video"
             try:
-                info = await run_in_threadpool(fc.probe, src)
+                picked = fc.normalize_formats(formats, common_type)
+                estimate = sum(fc.estimate_output_bytes(picked, source["duration"]) for source in sources)
             except fc.ConvertError as exc:
                 raise ApiError(exc.status, exc.code, exc.detail) from None
-            if info["duration"] > fc.MAX_DURATION_SECONDS:
-                raise ApiError(413, "input_too_long",
-                               f"文件时长超过 {fc.MAX_DURATION_SECONDS // 3600} 小时的上限")
-            try:
-                picked = fc.normalize_formats(formats, info["media_type"])
-                estimate = fc.estimate_output_bytes(picked, info["duration"])
-            except fc.ConvertError as exc:
-                raise ApiError(exc.status, exc.code, exc.detail) from None
-            need = size + estimate + 64 * 1024**2
-            if _free_bytes(root) < need:
+            if estimate > fc.MAX_TOTAL_OUTPUT_BYTES:
+                raise ApiError(413, "output_too_large", "预计批量输出超过缓存上限，请减少文件或目标格式")
+            if _free_bytes(root) < estimate + 64 * 1024**2:
                 raise ApiError(507, "insufficient_storage", "服务器暂存空间不足，请稍后再试")
 
             with mutations:
                 if store.active_count(ctx.user_id) >= _USER_ACTIVE_LIMIT or store.active_count() >= _GLOBAL_ACTIVE_LIMIT:
                     raise ApiError(429, "convert_queue_full", "转换队列已满，请稍后重试")
-                job = store.create(ctx.user_id, source_name=name, input_ext=ext,
-                                   media_type=info["media_type"], nbytes=size,
-                                   duration=info["duration"], formats=picked,
-                                   ttl_seconds=ttl_seconds)
+                first = sources[0]
+                job = store.create(ctx.user_id, source_name=first["name"], input_ext=first["ext"],
+                                   media_type=common_type if len(kinds) == 1 else "mixed", nbytes=size,
+                                   duration=sum(source["duration"] for source in sources), formats=picked,
+                                   ttl_seconds=ttl_seconds, sources=sources)
                 try:
                     tmpdir.replace(_job_dir(job["id"]))
                 except OSError:
@@ -600,6 +618,79 @@ def register(app, guard, engine, clock, *, settings):
         return FileResponse(path, media_type="application/zip", filename=name,
                             headers={"X-GetMedia-SHA256": digest, "Cache-Control": "private, no-store"})
 
+    def _receipt(job: dict, size: int, digest: str) -> str:
+        message = json.dumps(["convert-download-v1", job["user_id"], job["id"], size, digest],
+                             separators=(",", ":")).encode()
+        return hmac.digest(settings.secret_key, message, "sha256").hex()
+
+    @app.post("/v2/convert/{job_id}/download")
+    def download_selection(job_id: int, body: DownloadSelection, ctx: AuthCtx = Depends(guard)):
+        with mutations:
+            job = store.get(ctx.user_id, job_id)
+            _require_downloadable(job)
+            available = {
+                f"{kind}:{item['id']}": item
+                for kind, files in (("s", job["sources"]), ("o", job["outputs"]))
+                for item in files
+            }
+            if len(set(body.files)) != len(body.files) or any(key not in available for key in body.files):
+                raise ApiError(400, "invalid_selection", "下载选择包含重复或不存在的文件")
+            job_dir = _job_dir(job_id)
+            selected = []
+            names: set[str] = set()
+            for key in body.files:
+                item = available[key]
+                path = _inside(job_dir, item["file"])
+                if not path.is_file():
+                    raise ApiError(410, "convert_file_missing", "选中的文件已经不在服务器上")
+                stem = _safe_stem(item["name"])
+                filename = stem + path.suffix
+                index = 2
+                while filename.casefold() in names:
+                    filename = f"{stem} ({index}){path.suffix}"
+                    index += 1
+                names.add(filename.casefold())
+                selected.append((path, filename))
+
+            if len(selected) == 1:
+                path, name = selected[0]
+                content_type = "application/octet-stream"
+                try:
+                    size, digest = _sha256(path)
+                    stream = path.open("rb")
+                except OSError:
+                    raise ApiError(503, "convert_download_failed", "无法读取文件，请稍后重试") from None
+            else:
+                name, content_type = f"转换任务-{job_id}.zip", "application/zip"
+                path = job_dir / f".download-{uuid.uuid4().hex}.zip"
+                try:
+                    if _free_bytes(root) < sum(file.stat().st_size for file, _ in selected) + 64 * 1024**2:
+                        raise ApiError(507, "insufficient_storage", "服务器缓存空间不足，无法打包")
+                    with zipfile.ZipFile(path, "x", compression=zipfile.ZIP_STORED, allowZip64=True) as bundle:
+                        for file, filename in selected:
+                            bundle.write(file, arcname=filename)
+                    size, digest = _sha256(path)
+                    stream = path.open("rb")
+                except OSError:
+                    raise ApiError(503, "convert_download_failed", "打包失败，请稍后重试") from None
+                finally:
+                    # Linux 已打开的文件可在解除链接后继续发送，下载结束即释放磁盘空间。
+                    path.unlink(missing_ok=True)
+
+        async def chunks():
+            with stream:
+                while block := await run_in_threadpool(stream.read, 1024 * 1024):
+                    yield block
+
+        return StreamingResponse(chunks(), media_type=content_type, background=BackgroundTask(stream.close),
+                                 headers={
+                                     "Content-Disposition": f"attachment; filename*=UTF-8''{quote(name, safe='')}",
+                                     "Content-Length": str(size),
+                                     "Cache-Control": "private, no-store",
+                                     "X-GetMedia-SHA256": digest,
+                                     "X-GetMedia-Download-Receipt": _receipt(job, size, digest),
+                                 })
+
     @app.post("/v2/convert/{job_id}/ack")
     def ack_convert(job_id: int, body: AckBody, ctx: AuthCtx = Depends(guard)):
         """确认浏览器已经完整保存；校验大小与 SHA-256 一致才删任务目录。"""
@@ -612,7 +703,13 @@ def register(app, guard, engine, clock, *, settings):
             return {"ok": True, "already": True}
         _require_downloadable(job)
         job_dir = _job_dir(job_id)
-        if body.kind == "bundle":
+        if body.kind == "selection":
+            if not body.receipt or not re.fullmatch(r"[0-9a-f]{64}", body.sha256) or not hmac.compare_digest(
+                body.receipt.encode(), _receipt(job, body.size, body.sha256).encode()
+            ):
+                raise ApiError(409, "checksum_mismatch", "下载凭据或校验值不匹配，服务器已保留文件")
+            size, digest = body.size, body.sha256
+        elif body.kind == "bundle":
             try:
                 path, size, digest = _ensure_bundle(job)
             except ApiError:

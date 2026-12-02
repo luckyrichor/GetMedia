@@ -58,6 +58,7 @@ export interface ConvertCapabilities {
   outputs: { audio: string[]; video: string[] };
   limits: {
     max_input_bytes: number;
+    max_sources: number;
     max_output_bytes: number;
     max_total_output_bytes: number;
     max_duration_seconds: number;
@@ -70,7 +71,15 @@ export interface ConvertCapabilities {
   ttl_seconds: number;
 }
 
+export interface ConvertSource {
+  id: number;
+  name: string;
+  media_type: MediaType;
+  bytes: number;
+}
+
 export interface ConvertOutput {
+  source_id: number;
   id: number;
   format: string;
   media_type: MediaType;
@@ -85,12 +94,13 @@ export interface ConvertJob {
   id: number;
   source_name: string;
   input_ext: string;
-  media_type: MediaType;
+  media_type: MediaType | 'mixed';
   bytes: number;
   duration_sec: number | null;
   status: ConvertStatus;
   stage: string;
   formats: string[];
+  sources: ConvertSource[];
   outputs: ConvertOutput[];
   done_count: number;
   total_count: number;
@@ -1103,19 +1113,20 @@ export const ownerApi = {
   convertCapabilities: () => api.request<ConvertCapabilities>('GET', '/v2/convert/capabilities'),
   convertList: (limit = 20) => api.request<{ items: ConvertJob[] }>('GET', `/v2/convert?limit=${limit}`),
   convertJob: (id: number) => api.request<ConvertJob>('GET', `/v2/convert/${id}`),
-  /** 一次上传一个文件；`formats` 是勾选的输出键（服务端会再按真实媒体类型校验）。 */
-  convertCreate: (file: File, formats: string[]) => {
+  convertCreate: (files: File[], formats: string[]) => {
     const form = new FormData();
-    form.append('file', file, file.name);
+    for (const file of files) form.append('files', file, file.name);
     form.append('formats', formats.join(','));
     return api.request<ConvertJob>('POST', '/v2/convert', form);
   },
-  /** 原始字节下载：调用方校验大小/SHA-256、落盘，再用 ack 确认清理。 */
-  convertDownload: (id: number, outputId: number) =>
-    rawRequest(`/v2/convert/${id}/outputs/${outputId}`),
-  convertBundle: (id: number) => rawRequest(`/v2/convert/${id}/bundle`),
-  convertAck: (id: number, b: { kind: 'output' | 'bundle'; output_id?: number; size: number; sha256: string }) =>
-    api.request<{ ok: boolean; deleted?: boolean; already?: boolean }>('POST', `/v2/convert/${id}/ack`, b),
+  convertDownload: (id: number, files: string[]) =>
+    rawRequest(`/v2/convert/${id}/download`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'X-GetMedia-CSRF': '1' },
+      body: JSON.stringify({ files }),
+    }),
+  convertAck: (id: number, b: { receipt: string; size: number; sha256: string }) =>
+    api.request<{ ok: boolean; deleted?: boolean; already?: boolean }>('POST', `/v2/convert/${id}/ack`,
+      { kind: 'selection', ...b }),
   cancelConvert: (id: number) =>
     api.request<{ ok: boolean; job: ConvertJob }>('POST', `/v2/convert/${id}/cancel`),
   retryConvert: (id: number) => api.request<ConvertJob>('POST', `/v2/convert/${id}/retry`),

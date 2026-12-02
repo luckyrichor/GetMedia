@@ -2959,10 +2959,18 @@ td.zero .bytes-u { color: inherit; }
 .convert-job-title strong { overflow-wrap: anywhere; }
 .convert-progress { margin: 8px 0; }
 .convert-formats { margin: 6px 0; overflow-wrap: anywhere; }
-.convert-outputs { display: grid; gap: 6px; margin: 10px 0 0; border-top: 1px dashed var(--line); padding-top: 8px; }
-.convert-output { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; justify-content: space-between; }
-.convert-output > span:first-child { flex: 1 1 220px; min-width: 0; overflow-wrap: anywhere; }
-.convert-output-all { background: var(--bg); border-radius: 8px; padding: 6px 8px; }
+.convert-selected { max-height: 9rem; overflow: auto; overflow-wrap: anywhere; }
+.convert-download { display: grid; justify-items: start; gap: 10px; margin-top: 12px; }
+.convert-picker { width: 100%; min-width: 0; border: 1px solid var(--line); border-radius: 8px; margin: 0; padding: 10px; }
+.convert-picker p { margin-top: 0; }
+.convert-choices { display: grid; max-height: 20rem; overflow: auto; margin-block: 8px; }
+.convert-choice { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 8px; align-items: center;
+                  padding: 7px 4px; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+.convert-choice input { accent-color: var(--accent); }
+@media (max-width: 480px) {
+  .convert-choice { grid-template-columns: auto minmax(0, 1fr); }
+  .convert-choice > :last-child { grid-column: 2; }
+}
 .convert-job-foot { display: flex; gap: 10px; justify-content: space-between; align-items: center; flex-wrap: wrap; margin-top: 8px; }
 .convert-actions { display: flex; gap: 6px; flex-wrap: wrap; }
 .tag.st-bad { color: #a4271c; border-color: currentColor; }

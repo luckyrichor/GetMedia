@@ -305,3 +305,88 @@ def test_format_whitelist_and_duration(env):
     assert submit(env, env.token, src, "mp4").status_code == 400
     assert submit(env, env.token, src, "exe").status_code == 400
     assert submit(env, env.token, src, "").status_code == 400
+
+
+def submit_batch(env, paths, formats, *, token=None):
+    return env.client.post("/v2/convert", headers=hdr(token or env.token),
+                           files=[("files", (p.name, p.read_bytes(), "application/octet-stream")) for p in paths],
+                           data={"formats": formats})
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize("selection", [["o:1"], ["s:1"], ["s:1", "s:2", "o:3"]])
+def test_batch_download_selection_cleans_entire_job(env, selection):
+    import io
+    import zipfile
+
+    first = make_audio(env.tmp / "song.mp3")
+    second_dir = env.tmp / "second"
+    second_dir.mkdir()
+    second = make_audio(second_dir / first.name, seconds=1)
+    response = submit_batch(env, [first, second], "mp3,flac")
+    assert response.status_code == 202, response.text
+    job = get_job(env, env.token, response.json()["id"])
+    assert job["status"] == "done", job
+    assert len(job["sources"]) == 2
+    assert [(o["source_id"], o["format"]) for o in job["outputs"]] == [
+        (1, "mp3"), (1, "flac"), (2, "mp3"), (2, "flac"),
+    ]
+    cache = job_dir(env, job["id"])
+    assert len(list(cache.iterdir())) == 6
+    path = f"/v2/convert/{job['id']}"
+    assert env.client.post(f"{path}/download", headers=hdr(env.other), json={"files": selection}).status_code == 404
+    assert env.client.post(f"{path}/download", headers=hdr(env.token), json={"files": ["o:99"]}).status_code == 400
+    response = env.client.post(f"{path}/download", headers=hdr(env.token), json={"files": selection})
+    assert response.status_code == 200, response.text if response.status_code != 200 else ""
+    payload = response.content
+    if len(selection) > 1:
+        with zipfile.ZipFile(io.BytesIO(payload)) as bundle:
+            assert bundle.namelist() == ["song.mp3", "song (2).mp3", "song（mp3）.mp3"]
+            assert bundle.read("song.mp3") == first.read_bytes()
+            assert bundle.read("song (2).mp3") == second.read_bytes()
+            assert sha256(bundle.read("song（mp3）.mp3")) == job["outputs"][2]["sha256"]
+    elif selection == ["s:1"]:
+        assert payload == first.read_bytes()
+    else:
+        assert sha256(payload) == job["outputs"][0]["sha256"]
+    assert len(list(cache.iterdir())) == 6
+    ack = {"kind": "selection", "size": len(payload), "sha256": sha256(payload),
+           "receipt": response.headers["X-GetMedia-Download-Receipt"]}
+    bad = env.client.post(f"{path}/ack", headers=hdr(env.token), json={**ack, "size": len(payload) + 1})
+    assert bad.status_code == 409 and cache.is_dir()
+    assert env.client.post(f"{path}/ack", headers=hdr(env.other), json=ack).status_code == 404
+    assert env.client.post(f"{path}/ack", headers=hdr(env.token), json=ack).status_code == 200
+    assert not cache.exists()
+    assert env.client.post(f"{path}/download", headers=hdr(env.token), json={"files": selection}).status_code == 410
+    assert env.client.post(f"{path}/ack", headers=hdr(env.token), json=ack).json()["already"] is True
+
+
+@needs_ffmpeg
+def test_batch_upload_aggregate_limit_and_common_formats(env, monkeypatch):
+    audio = make_audio(env.tmp / "song.mp3")
+    video = make_video(env.tmp / "movie.mp4")
+    assert fc.MAX_INPUT_BYTES == 500_000_000
+    assert submit_batch(env, [audio, video], "mp4").status_code == 400
+    response = submit_batch(env, [audio, video], "mp3")
+    assert response.status_code == 202
+    job = get_job(env, env.token, response.json()["id"])
+    assert job["media_type"] == "mixed"
+    assert job["status"] == "done"
+    assert [o["format"] for o in job["outputs"]] == ["mp3", "mp3"]
+    monkeypatch.setattr(fc, "MAX_INPUT_BYTES", max(audio.stat().st_size, video.stat().st_size))
+    assert submit_batch(env, [audio, video], "mp3").status_code == 413
+
+
+@needs_ffmpeg
+def test_legacy_task_can_select_original_file(env):
+    from sqlalchemy import text
+
+    src = make_audio(env.tmp / "old.mp3")
+    result = submit(env, env.token, src, "flac")
+    assert result.status_code == 202
+    job_id = result.json()["id"]
+    with env.app.state.engine.begin() as connection:
+        connection.execute(text("UPDATE convert_jobs SET sources_json='[]' WHERE id=:id"), {"id": job_id})
+    response = env.client.post(f"/v2/convert/{job_id}/download", headers=hdr(env.token), json={"files": ["s:1"]})
+    assert response.status_code == 200
+    assert response.content == src.read_bytes()

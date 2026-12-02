@@ -347,7 +347,7 @@ def create_app(settings: Settings, *, clock=time.time, alerts: AlertSink | None 
     register_trim_routes(app, require_tier(*FULL_TIERS), engine, clock,
                          store=media_store, items=creator_jobs, resolver=app.state.extractor)
 
-    # 网页端格式转换（schema v28）：本地上传 → 固定编码白名单 → 独立暂存目录。
+    # 网页端格式转换（schema v29）：本地上传 → 固定编码白名单 → 独立暂存目录。
     # 不建曲库条目、不碰配额账本；确认保存或 cache_ttl_seconds 到期即删。
     from .format_convert_api import register as register_convert_routes
     convert = register_convert_routes(app, require_tier(*FULL_TIERS), engine, clock,
