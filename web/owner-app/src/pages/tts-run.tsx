@@ -46,6 +46,7 @@ import {
   ALL_STEP_KINDS,
   toParamsPayload,
   defaultValues,
+  ttsErrorText,
   type Tone,
 } from './tts-shared';
 
@@ -318,7 +319,15 @@ export function RunCard({ run, files, caps, schema, online, onChanged, onNote, o
                     </span>
                   </div>
                   {line && <p class="tts-run-params" title={line}>{line}</p>}
-                  {s.error && <p class="tts-feedback tts-feedback-bad">{s.error}</p>}
+                  {s.error && (
+                    <>
+                      <p class="tts-feedback tts-feedback-bad">{ttsErrorText(s.error)}</p>
+                      <details class="tts-raw-error">
+                        <summary>原始错误</summary>
+                        <pre>{s.error}</pre>
+                      </details>
+                    </>
+                  )}
                   {s.kind === 'dataset_review' && isWaitingStatus(s.status) && (
                     <div class="tts-gate">
                       <DatasetReview clips={audio.map((file) => ({

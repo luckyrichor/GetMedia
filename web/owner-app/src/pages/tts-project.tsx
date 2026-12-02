@@ -5,8 +5,9 @@
  *  - 历史作业：旧的 separate / convert / train，保持原来的日志、取消、注册与下载/恢复，
  *    只换成只读的展示，不再提供旧的新建表单（本阶段只允许提交 cover 目标）。
  */
-import { audioLabel, TtsAudio } from './tts-audio';
+import { audioLabel, PreviewBody, PreviewButton, useFilePreview } from './tts-audio';
 import { useEffect, useRef, useState } from 'preact/hooks';
+import type { ComponentChildren } from 'preact';
 import { messageFor } from '@shared/errors';
 import {
   ownerApi,
@@ -18,16 +19,19 @@ import {
   type TtsRunBody,
   type TtsTask,
 } from '../api';
-import { ConfirmDialog, fmtBytes, fmtTime, Modal } from '../ui';
+import { ConfirmDialog, fmtBytes, fmtDateTime, Menu, Modal, relTime } from '../ui';
 import { RunCard } from './tts-run';
 import { TtsWizard, goalKinds, type WizardSubmit } from './tts-wizard';
 import {
   FileName,
+  FileTypeIcon,
+  fileOrder,
   GATE_STEP,
   GOAL_LABEL,
   goalOf,
   isActiveStatus,
   isAudio,
+  isRunActive,
   JOB_LABEL,
   JOB_STATE,
   newDraft,
@@ -38,8 +42,9 @@ import {
   stateTone,
   ALL_STEP_KINDS,
   defaultValues,
-  TASK_STATE,
   toParamsPayload,
+  ttsErrorText,
+  type Tone,
   type TtsDraft,
 } from './tts-shared';
 
@@ -67,6 +72,103 @@ interface FileHandleLike { createWritable(): Promise<WritableLike> }
 type SavePicker = (opts?: { suggestedName?: string }) => Promise<FileHandleLike>;
 type WindowWithPicker = Window & { showSaveFilePicker?: SavePicker };
 
+function IconAction({ label, disabled, onClick, children }: {
+  label: string;
+  disabled?: boolean;
+  onClick: () => void;
+  children: ComponentChildren;
+}) {
+  return (
+    <button
+      type="button"
+      class="tts-icon-btn"
+      aria-label={label}
+      title={label}
+      disabled={disabled}
+      onClick={onClick}
+    >
+      {children}
+      <span class="tts-sr-only">{label}</span>
+    </button>
+  );
+}
+
+function FileRow({ file, online, busy, downloading, onDownload, onRestore, onDelete, onChanged }: {
+  file: TtsFile;
+  online: boolean;
+  busy: boolean;
+  downloading: boolean;
+  onDownload: (file: TtsFile) => void;
+  onRestore: (file: TtsFile) => void;
+  onDelete: (file: TtsFile) => void;
+  onChanged: () => Promise<unknown>;
+}) {
+  const preview = useFilePreview(file, online, onChanged);
+  const canPreview = isAudio(file.name) && file.ready;
+  const canDownload = file.kind === 'output' && file.ready && file.staged;
+  const canRestore = (file.kind === 'output' && file.ready && !file.staged)
+    || (file.kind === 'input' && !file.ready && file.staged && Boolean(file.transfer_error));
+  const restoreLabel = file.ready ? '重新获取' : '重试';
+  const displayName = audioLabel(file.name);
+
+  return (
+    <li class="tts-file-row">
+      <FileTypeIcon name={file.name} />
+      <div class="tts-file-main">
+        <div class="tts-file-title">
+          <strong title={file.name}>{displayName === file.name ? <FileName name={file.name} /> : displayName}</strong>
+          <span class={`tts-file-kind tts-file-${file.kind}`}>{file.kind === 'output' ? '产物' : '素材'}</span>
+        </div>
+        <div class="tts-file-meta">
+          <span title={`${fmtBytes(file.size)}（${file.size.toLocaleString()} 字节）`}>{fmtBytes(file.size)}</span>
+          <Status tone={file.ready ? 'good' : 'waiting'}>{file.ready ? '就绪' : '处理中'}</Status>
+          {file.staged && <span class="tts-tag">已暂存</span>}
+          {file.windows_only && <span class="tts-tag">仅元数据</span>}
+        </div>
+        {file.transfer_error && (
+          <p class="tts-feedback tts-feedback-bad tts-file-error" title={file.transfer_error}>
+            {ttsErrorText(file.transfer_error)}
+          </p>
+        )}
+      </div>
+      <div class="tts-file-actions">
+        {canPreview && (
+          <PreviewButton
+            open={preview.open}
+            preparing={preview.preparing}
+            disabled={!preview.canPlay || busy}
+            onToggle={preview.toggle}
+          />
+        )}
+        {canDownload && (
+          <IconAction label="下载" disabled={busy || downloading} onClick={() => onDownload(file)}>
+            <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor"
+                 stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 4v11M7.5 10.5L12 15l4.5-4.5M5 19h14" />
+            </svg>
+          </IconAction>
+        )}
+        {canRestore && (
+          <IconAction label={restoreLabel} disabled={busy || !online} onClick={() => onRestore(file)}>
+            <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor"
+                 stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M20 11a8 8 0 1 0-2.3 6.3M20 5v6h-6" />
+            </svg>
+          </IconAction>
+        )}
+        <Menu
+          ariaLabel="更多文件操作"
+          variant="icon"
+          align="right"
+          disabled={busy}
+          items={[{ text: '删除文件', danger: true, onClick: () => onDelete(file) }]}
+        />
+      </div>
+      <PreviewBody file={file} open={preview.open} preparing={preview.preparing} error={preview.error} />
+    </li>
+  );
+}
+
 /** 历史作业行：日志按需轮询，正文不会被页面轮询冲掉。 */
 function LegacyJobRow({ job, busy, online, onCancel, onRegister }: {
   job: TtsJob;
@@ -80,6 +182,7 @@ function LegacyJobRow({ job, busy, online, onCancel, onRegister }: {
   const view = useRef<HTMLPreElement | null>(null);
   const active = isActiveStatus(job.status);
   const phase = phaseText(job);
+  const failed = job.status === 'failed' || job.status === 'interrupted';
 
   useEffect(() => {
     if (!open) return;
@@ -118,7 +221,7 @@ function LegacyJobRow({ job, busy, online, onCancel, onRegister }: {
       <div class="tts-job-meta">
         {typeof job.progress === 'number' && <span>{Math.round(job.progress)}%</span>}
         {phase && <span>{phase}</span>}
-        <span>{job.created_at ? fmtTime(job.created_at) : '—'}</span>
+        <span title={fmtDateTime(job.created_at)}>{job.created_at ? relTime(job.created_at) : '—'}</span>
         {job.cancel_requested && job.status !== 'cancelled' && <span>已请求取消</span>}
         {job.kind === 'train' && job.status === 'succeeded' && job.registered_at && (
           <Status tone="good">已登记</Status>
@@ -137,11 +240,28 @@ function LegacyJobRow({ job, busy, online, onCancel, onRegister }: {
           <button type="button" class="btn tts-primary" disabled={busy}
                   onClick={() => onRegister(job)}>注册模型</button>
         )}
+        {failed && (
+          // TODO: 服务端还没有历史作业的重试接口；接口补齐前只显示禁用占位，绝不伪造调用。
+          <button
+            type="button"
+            class="btn btn-ghost small"
+            disabled
+            title="历史作业没有重试接口；请用「开始新目标」重新发起。接口补齐后会接到这里。"
+          >
+            重试
+          </button>
+        )}
       </div>
       {job.error && (
-        <p class={`tts-feedback tts-job-error ${stateTone(job.status) === 'danger' ? 'tts-feedback-bad' : 'tts-feedback-notice'}`}>
-          {job.error}
-        </p>
+        <div class="tts-job-error-wrap">
+          <p class={`tts-feedback tts-job-error ${stateTone(job.status) === 'danger' ? 'tts-feedback-bad' : 'tts-feedback-notice'}`}>
+            {ttsErrorText(job.error)}
+          </p>
+          <details class="tts-raw-error">
+            <summary>原始错误</summary>
+            <pre>{job.error}</pre>
+          </details>
+        </div>
       )}
       {open && (
         <pre ref={view} class="pre tts-job-log" aria-label="任务日志" tabIndex={0}>
@@ -152,11 +272,13 @@ function LegacyJobRow({ job, busy, online, onCancel, onRegister }: {
   );
 }
 
-export function ProjectCard({ index, task, runs, archived, caps, schema, presets, online, open, hidden, onToggle, onChanged, onArchive }: {
-  index: number;
+export function ProjectCard({ shortId, task, runs, archived, category, badge, caps, schema, presets, online, open, hidden, onToggle, onChanged, onArchive }: {
+  shortId: string;
   task: TtsTask;
   runs: TtsRun[];
   archived: boolean;
+  category: 'active' | 'failed' | 'done' | 'draft' | 'archived';
+  badge: { text: string; tone: Tone };
   caps: TtsCapabilities;
   schema: TtsParamSchema;
   presets?: Record<string, unknown>;
@@ -197,6 +319,20 @@ export function ProjectCard({ index, task, runs, archived, caps, schema, presets
 
   const activeRuns = runs.filter((r) => r.status !== 'succeeded' && r.status !== 'failed'
     && r.status !== 'cancelled' && r.status !== 'interrupted');
+  const activeNow = runs.some(isRunActive) || task.jobs.some((job) => isActiveStatus(job.status));
+  const inputs = task.files.filter((file) => file.kind === 'input')
+    .sort((a, b) => fileOrder(a.name) - fileOrder(b.name) || a.name.localeCompare(b.name));
+  const outputs = task.files.filter((file) => file.kind === 'output')
+    .sort((a, b) => fileOrder(a.name) - fileOrder(b.name) || a.name.localeCompare(b.name));
+  const latestRun = [...runs].sort((a, b) => (b.updated_at || b.created_at) - (a.updated_at || a.created_at))[0];
+  const latestJob = [...task.jobs].sort((a, b) => (b.ended_at || b.started_at || b.created_at)
+    - (a.ended_at || a.started_at || a.created_at))[0];
+  const latestAt = Math.max(latestRun?.updated_at || 0, latestJob?.ended_at || latestJob?.started_at || latestJob?.created_at || 0);
+  const latestText = latestRun && (latestRun.updated_at || latestRun.created_at) >= (latestJob?.ended_at || latestJob?.started_at || latestJob?.created_at || 0)
+    ? `最近运行：${JOB_STATE[latestRun.status] ?? latestRun.status}`
+    : latestJob
+      ? `最近作业：${JOB_STATE[latestJob.status] ?? latestJob.status}`
+      : '暂无运行';
 
   async function upload(files: FileList | null) {
     if (!files || files.length === 0) return;
@@ -415,7 +551,7 @@ export function ProjectCard({ index, task, runs, archived, caps, schema, presets
     setErr('');
     try {
       await onArchive(task.id, !archived);
-      setNote(archived ? '已取消归档。' : '已归档，默认列表里会收起。');
+      setNote(archived ? '已取消归档。' : '已归档，可在「已归档」筛选中查看。');
     } catch (e) {
       setErr(showErr(e));
     } finally {
@@ -423,19 +559,49 @@ export function ProjectCard({ index, task, runs, archived, caps, schema, presets
     }
   }
 
+  function fileGroup(title: string, files: TtsFile[], empty: string) {
+    return (
+      <section class="tts-file-group">
+        <div class="tts-file-group-head">
+          <h5>{title}</h5>
+          <span>{files.length} 个</span>
+        </div>
+        {files.length === 0 ? (
+          <p class="tts-empty-line">{empty}</p>
+        ) : (
+          <ul class="tts-file-list">
+            {files.map((file) => (
+              <FileRow
+                key={file.id}
+                file={file}
+                online={online}
+                busy={busy}
+                downloading={downloading === file.id}
+                onDownload={(item) => void download(item)}
+                onRestore={(item) => void restore(item)}
+                onDelete={setConfirmFile}
+                onChanged={onChanged}
+              />
+            ))}
+          </ul>
+        )}
+      </section>
+    );
+  }
+
   return (
-    <li class={open ? 'job tts-task on' : 'job tts-task'} hidden={hidden}>
+    <li class={`job tts-task tts-task-cat-${category}${open ? ' on' : ''}`} hidden={hidden}>
       <header class="tts-task-head">
-        <span class="tts-task-no" aria-label={`第 ${index + 1} 个项目`}>{index + 1}</span>
         <div class="tts-task-title">
           <h3 id={`tts-title-${task.id}`} tabIndex={-1} title={task.name}>{task.name}</h3>
           <div class="tts-task-meta">
-            {task.files.length} 个文件 · {task.jobs.length} 个历史作业 · {runs.length} 次运行
-            {' · '}建于 {fmtTime(task.created_at)}
+            <code class="tts-short-id" title={`项目 ID：${task.id}`}>#{shortId}</code>
+            <span>{inputs.length} 个素材</span>
+            <span>{latestText}</span>
+            <span title={fmtDateTime(latestAt || task.created_at)}>{relTime(latestAt || task.created_at)}</span>
           </div>
         </div>
-        {archived && <span class="tts-archived">已归档</span>}
-        <Status tone={stateTone(task.status)}>{TASK_STATE[task.status] ?? task.status}</Status>
+        <Status tone={badge.tone}>{badge.text}</Status>
         <button type="button" class={`btn tts-toggle ${open ? 'tts-toggle-open' : 'tts-secondary'}`}
                 aria-expanded={open} aria-controls={open ? `tts-task-${task.id}` : undefined} onClick={onToggle}>
           {open ? '收起' : '展开'}<span class="tts-chevron" aria-hidden="true" />
@@ -466,7 +632,7 @@ export function ProjectCard({ index, task, runs, archived, caps, schema, presets
 
           <section class="tts-step">
             <div class="tts-step-head">
-              <div><h4>素材与产物</h4><span>上传音频、MP4 或训练数据；处理完成后在这里下载或恢复。</span></div>
+              <div><h4>素材与产物</h4><span>上传音频、MP4 或训练数据；处理完成后在这里试着听、下载或恢复。</span></div>
               <label class={`tts-upload btn tts-secondary tts-upload-accent${uploading || busy ? ' tts-upload-disabled' : ''}`}>
                 <input ref={fileRef} type="file" multiple disabled={uploading || busy}
                        aria-label="上传素材" onChange={(e) => void upload((e.target as HTMLInputElement).files)} />
@@ -474,51 +640,8 @@ export function ProjectCard({ index, task, runs, archived, caps, schema, presets
               </label>
             </div>
             {uploading && <span class="tts-muted" role="status">正在上传并校验…</span>}
-            {task.files.length === 0 ? (
-              <button type="button" class="tts-empty tts-empty-upload" disabled={uploading || busy}
-                      onClick={() => fileRef.current?.click()}>
-                <strong>暂无文件</strong>
-                <span>点击此处选择要上传的文件</span>
-              </button>
-            ) : (
-              <ul class="tts-file-list">
-                {task.files.map((f) => (
-                  <li class="tts-file-row" key={f.id}>
-                    <span class={`tts-file-kind tts-file-${f.kind}`}>{f.kind === 'output' ? '产物' : '素材'}</span>
-                    <div class="tts-file-main">
-                      <span title={f.name}><FileName name={audioLabel(f.name)} /></span>
-                      <div class="tts-file-meta">
-                        <span>{fmtBytes(f.size)}</span>
-                        <Status tone={f.ready ? 'good' : 'waiting'}>{f.ready ? '就绪' : '处理中'}</Status>
-                        {f.staged && <span>已暂存</span>}
-                      </div>
-                      {f.transfer_error && <p class="tts-feedback tts-feedback-bad tts-file-error">{f.transfer_error}</p>}
-                    </div>
-                    <div class="tts-file-actions">
-                      {isAudio(f.name) && <TtsAudio file={f} online={online} onChanged={onChanged} />}
-                      {f.kind === 'output' && f.ready && f.staged && (
-                        <button type="button" class="btn btn-ghost small"
-                                disabled={busy || downloading !== null}
-                                onClick={() => void download(f)}>
-                          {downloading === f.id ? '下载中…' : '下载'}
-                        </button>
-                      )}
-                      {((f.kind === 'output' && f.ready && !f.staged)
-                        || (f.kind === 'input' && !f.ready && f.staged && f.transfer_error)) && (
-                        <button type="button" class="btn btn-ghost small" disabled={busy || !online}
-                                onClick={() => void restore(f)}>
-                          {f.ready ? '重新获取' : '重试'}
-                        </button>
-                      )}
-                      <button type="button" class="btn tts-danger tts-file-delete" disabled={busy}
-                              onClick={() => setConfirmFile(f)}>
-                        删除
-                      </button>
-                    </div>
-                  </li>
-                ))}
-              </ul>
-            )}
+            {fileGroup('原始素材', inputs, '还没有原始素材，点「上传素材」添加。')}
+            {fileGroup('产物', outputs, '还没有产物，运行完成后会出现在这里。')}
           </section>
 
           <section class="tts-step">
@@ -531,10 +654,10 @@ export function ProjectCard({ index, task, runs, archived, caps, schema, presets
                     : '流水线按步骤推进；等待确认的关卡会停在这里。'}
                 </span>
               </div>
-              <button type="button" class={wizardOpen ? 'btn tts-secondary on' : 'btn tts-secondary'}
+              <button type="button" class={wizardOpen ? 'btn tts-secondary on' : 'btn tts-primary'}
                       aria-expanded={wizardOpen} disabled={busy}
                       onClick={() => setWizardOpen((v) => !v)}>
-                {wizardOpen ? '收起向导' : '＋ 开始新目标'}
+                {wizardOpen ? '收起向导' : '开始新目标'}
               </button>
             </div>
 
@@ -584,20 +707,18 @@ export function ProjectCard({ index, task, runs, archived, caps, schema, presets
             )}
 
             {runs.length === 0 && !wizardOpen && (
-              <div class="tts-empty">
-                <strong>还没有运行记录</strong>
-                <span>点「开始新目标」选一个目标；本阶段可用「用已有模型翻唱」。</span>
-              </div>
+              <p class="tts-empty-line">还没有运行记录。点「开始新目标」选一个目标；本阶段可用「用已有模型翻唱」。</p>
             )}
           </section>
 
-          <section class="tts-step">
-            <div class="tts-step-head">
-              <div><h4>历史作业</h4><span>旧版的分离、转换、训练作业；日志、取消与模型登记保持原样。</span></div>
+          <details class="tts-step tts-history-block">
+            <summary>
+              <span class="tts-subhead-title">历史作业</span>
               <span class="tts-count">{task.jobs.length} 条</span>
-            </div>
+              <span class="tts-history-hint">旧版分离、转换、训练；展开后仍可看日志、取消与登记模型。</span>
+            </summary>
             {task.jobs.length === 0 ? (
-              <div class="tts-empty"><strong>暂无历史作业</strong><span>新目标会在「运行记录」里显示。</span></div>
+              <p class="tts-empty-line">暂无历史作业；新目标会在「运行记录」里显示。</p>
             ) : (
               <ul class="tts-job-list">
                 {task.jobs.map((job) => (
@@ -610,15 +731,23 @@ export function ProjectCard({ index, task, runs, archived, caps, schema, presets
                 ))}
               </ul>
             )}
-          </section>
+          </details>
 
           <footer class="tts-task-footer">
-            <span class="tts-muted">有排队/执行中的任务时服务端会拒绝删除。</span>
+            <span class="tts-muted">
+              {activeNow ? '项目还在排队或执行中，删除已禁用；请先取消或等它结束。' : '归档只改变筛选归类，不会删除文件。'}
+            </span>
             <div class="tts-task-footer-actions">
               <button type="button" class="btn btn-ghost" disabled={busy} onClick={() => void toggleArchive()}>
                 {archived ? '取消归档' : '归档项目'}
               </button>
-              <button type="button" class="btn tts-danger" disabled={busy} onClick={() => setConfirmTask(true)}>
+              <button
+                type="button"
+                class="btn tts-danger"
+                disabled={busy || activeNow}
+                title={activeNow ? '项目还有排队或执行中的任务；完成或取消后才能删除。' : '删除整个项目'}
+                onClick={() => setConfirmTask(true)}
+              >
                 删除项目
               </button>
             </div>

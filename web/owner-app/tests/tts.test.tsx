@@ -18,6 +18,7 @@ import {
   ADMIN_ME,
   button,
   calls,
+  choose,
   cleanup,
   click,
   mount,
@@ -203,17 +204,19 @@ describe('状态栏与项目筛选', () => {
     expect(text()).toContain('Worker');
     expect(text()).toContain('RTX 4090');
     expect(text()).toContain('能力与模型库');
-    expect(text()).toContain('基础底模');
     expect(text()).toContain('运行 0 · 等待确认 0');
     expect(text()).toContain('共 2 个 · 当前显示 2 个');
+
+    await click(button('能力与模型库'));
+    await until(() => text().includes('基础底模'));
 
     const search = document.querySelector('input[aria-label="搜索项目名"]') as HTMLInputElement;
     await typeInto(search, 'episode');
     expect(visibleTaskNames()).toEqual(['Episode Intro']);
-    const numbers = () => Array.from(document.querySelectorAll('.tts-task-no'))
+    const ids = () => Array.from(document.querySelectorAll('.tts-short-id'))
       .filter((el) => !(el.closest('li.job') as HTMLElement)?.hidden)
       .map((el) => el.textContent?.trim());
-    expect(numbers()).toEqual(['2']);
+    expect(ids()).toEqual(['#t2']);
 
     await typeInto(search, '不存在');
     expect(visibleTaskNames()).toEqual([]);
@@ -294,17 +297,15 @@ describe('草稿与目标切换', () => {
     await click(document.querySelector('[data-goal="custom"]')!);
     await typeInto(document.querySelector('input[placeholder*="某个歌手"]') as HTMLInputElement, '草稿项目');
 
-    await click(button('下一步：设定'));
-    await until(() => text().includes('提取音轨'));
-    expect(button('提交并开始').disabled).toBe(true);
+    expect(button('下一步：流程与参数').disabled).toBe(true);
+    expect(text()).toContain('先选择至少一个要上传的素材文件');
+    await click(button('上一步'));
 
-    await click(button('返回重选'));
     await click(document.querySelector('[data-goal="cover"]')!);
     const nameInput = document.querySelector('input[placeholder*="某个歌手"]') as HTMLInputElement;
     expect(nameInput.value).toBe('草稿项目');
 
-    await click(button('下一步：设定'));
-    expect(button('提交并开始').disabled).toBe(true);
+    expect(button('下一步：流程与参数').disabled).toBe(true);
     expect(text()).toContain('先选择至少一个要上传的素材文件');
   });
 
@@ -342,7 +343,7 @@ describe('草稿与目标切换', () => {
     await click(button('刷新'));
     await until(() => text().includes('就绪'));
 
-    await click(button('下一步：设定'));
+    await click(button('下一步：流程与参数'));
     await click(button('提交并开始'));
     await until(() => calls.some((c) => c.path === '/v2/tts/tasks/t1/runs'));
 
@@ -430,6 +431,7 @@ describe('归档与缺失模型', () => {
     mount('/tts');
     await until(() => visibleTaskNames().length === 1);
     expect(visibleTaskNames()).toEqual(['在办项目']);
+    expect(text()).toContain('共 2 个 · 当前显示 1 个');
 
     await click(segButton('已归档'));
     await until(() => visibleTaskNames().length === 1 && visibleTaskNames()[0] === '归档项目');
@@ -437,6 +439,8 @@ describe('归档与缺失模型', () => {
 
     await expandVisible();
     await until(() => text().includes('历史作业'));
+    const history = document.querySelector('.tts-history-block') as HTMLDetailsElement;
+    await act(async () => { history.open = true; history.dispatchEvent(new Event('toggle')); });
     await click(button('取消归档'));
     await until(() => calls.some((c) => c.path === '/v2/tts/tasks/t2/archive'));
     expect(last('POST', '/v2/tts/tasks/t2/archive')!.body).toEqual({ archived: false });
@@ -444,19 +448,24 @@ describe('归档与缺失模型', () => {
 
   test('没有音色模型时明确提示并禁用提交；训练目标列出预训练底模', async () => {
     const caps: TtsCapabilities = { ...CAPS, voice: [] };
-    server(ttsRoutes({ [STATE]: { json: state([], caps) } }));
+    server(ttsRoutes({
+      [STATE]: { json: state([task({ files: [file({ id: 'f-in', name: 'clip.wav' })] })], caps) },
+      [PIPE]: { json: pipeline({ schema: PREVIEW_SCHEMA }) },
+    }));
 
     mount('/tts');
-    await until(() => text().includes('＋ 新建项目'));
-    await click(button('＋ 新建项目'));
+    await until(() => text().includes('旁白第一版'));
+    await expandVisible();
+    await click(button('开始新目标'));
     await click(document.querySelector('[data-goal="cover"]')!);
-    await click(button('下一步：设定'));
+    await choose('输入素材', 'clip.wav');
+    await click(button('下一步：流程与参数'));
     await until(() => text().includes('还没有可用的音色模型'));
-    expect(button('提交并开始').disabled).toBe(true);
+    expect(button('开始处理').disabled).toBe(true);
 
     await click(button('返回重选'));
     await click(document.querySelector('[data-goal="train"]')!);
-    await click(button('下一步：设定'));
+    await click(button('下一步：流程与参数'));
     await until(() => text().includes('预训练底模清单'));
     expect(text()).toContain('基础底模');
     expect(text()).toContain('44100 Hz');
@@ -498,9 +507,9 @@ test('上传保留未提交草稿，改选目标不新建项目，也不发运�
   });
   await until(() => text().includes('等待工作机同步'));
   expect(calls.filter((item) => item.method === 'POST' && item.path === '/v2/tts/tasks')).toHaveLength(1);
-  await click(button('下一步：设定'));
+  await click(button('下一步：流程与参数'));
   expect((button('提交并开始') as HTMLButtonElement).disabled).toBe(true);
-  await click(button('1 目标'));
+  await click(document.querySelectorAll<HTMLButtonElement>('.tts-stepper-btn')[0]!);
   const vocals = [...document.querySelectorAll('[role="radio"]')].find((el) => el.textContent?.includes('只处理人声'));
   await click(vocals!);
   expect(text()).toContain('clip.wav');
@@ -523,4 +532,210 @@ test('历史产物的下载校验失败时不确认服务器暂存', async () =>
   await until(() => text().includes('下载大小或 SHA-256 校验失败'));
   expect(text()).not.toContain('已交给浏览器保存');
   expect(calls.some((item) => item.path.endsWith('/ack'))).toBe(false);
+});
+
+describe('整体 UI 回归', () => {
+  test('状态栏两条真实进度条；能力面板按用途/原始名/速度列模型，不支持底模整行置灰', async () => {
+    const caps: TtsCapabilities = {
+      separation: [{
+        id: 'sep-1', label: 'UVR-MDX-NET-Inst_HQ_3.onnx', purpose: 'separation',
+        stems: ['vocals', 'instrumental'], architecture: 'MDX-Net',
+        usage_hint: '中等速度，显存视分段而定', size_bytes: 123_456_789,
+        files: [{ name: 'UVR-MDX-NET-Inst_HQ_3.onnx', bytes: 123_456_789, role: 'weight' }],
+      }],
+      voice: [{
+        id: 'v1', label: '测试音色', index: true, inference_bytes: 1_000_000,
+        training_bytes: 0, total_bytes: 1_000_000,
+      }],
+      pretrained: [
+        {
+          id: 'p1', label: 'HiFi-GAN f0 40k', sample_rate: 40000, architecture: 'HiFi-GAN',
+          f0: true, g_present: true, d_present: true, compatible: true,
+        },
+        {
+          id: 'p2', label: 'RefineGAN f0 24k', sample_rate: 24000, architecture: 'RefineGAN',
+          f0: true, g_present: true, d_present: false, compatible: false,
+        },
+      ],
+      f0_methods: ['rmvpe'],
+      formats: ['wav', 'mp3'],
+      model_library_bytes: 222_222_222,
+      disk_free_bytes: 3_333_333_333,
+      min_free_bytes: 1_000,
+    };
+    server(ttsRoutes({
+      [STATE]: {
+        json: {
+          worker: {
+            ...WORKER,
+            gpu: { name: 'RTX 4090', memory_used: 6 * 1024 ** 3, memory_total: 24 * 1024 ** 3 },
+            capabilities: caps,
+          },
+          tasks: [],
+          staging: { used: 10 * 1024 ** 2, limit: 100 * 1024 ** 2 },
+        },
+      },
+    }));
+
+    mount('/tts');
+    await until(() => text().includes('RTX 4090'));
+    expect(text()).toContain('6.0 GB / 24 GB');
+    expect(document.querySelectorAll('progress[aria-label="GPU 显存占用"]').length).toBe(1);
+    expect(document.querySelectorAll('progress[aria-label="暂存占用"]').length).toBe(1);
+
+    await click(button('能力与模型库'));
+    await until(() => text().includes('UVR-MDX-NET-Inst_HQ_3.onnx'));
+    expect(text()).toContain('输出格式：');
+    expect(text()).toContain('提人声');
+    expect(text()).toContain('MDX-Net');
+    expect(text()).toContain('中等速度');
+    expect(text()).toContain('测试音色');
+    expect(text()).toContain('暂不支持');
+    expect(document.querySelector('.tts-model-mono')?.textContent).toContain('UVR-MDX-NET');
+    expect(document.querySelector('.tts-model-row.is-muted')?.textContent).toContain('RefineGAN');
+  });
+
+  test('折叠态显示短 ID/素材数/最近结果/相对时间；六个筛选互斥且分项合计等于全部', async () => {
+    const failedJob = job({ id: 'j-fail', status: 'failed', created_at: 1_800_000_500 });
+    const doneJob = job({ id: 'j-done', status: 'succeeded', created_at: 1_800_000_400 });
+    server(ttsRoutes({
+      [STATE]: {
+        json: state([
+          task({ id: 't-arch', name: '归档项目', files: [], jobs: [], status: 'draft' }),
+          task({ id: 't-act', name: '进行项目', files: [], jobs: [job({ id: 'j-run', status: 'running' })], status: 'running' }),
+          task({ id: 't-fail', name: '失败项目', files: [], jobs: [failedJob], status: 'failed' }),
+          task({ id: 't-done', name: '完成项目', files: [], jobs: [doneJob], status: 'succeeded' }),
+          task({ id: 't-draft', name: '草稿项目', files: [], jobs: [], status: 'draft' }),
+        ]),
+      },
+      [PIPE]: { json: pipeline({ archived: ['t-arch'] }) },
+    }));
+
+    mount('/tts');
+    await until(() => text().includes('失败项目'));
+    expect(text()).toContain('全部5');
+    expect(text()).toContain('进行中1');
+    expect(text()).toContain('已完成1');
+    expect(text()).toContain('失败1');
+    expect(text()).toContain('草稿1');
+    expect(text()).toContain('已归档1');
+
+    const failCard = visibleCards().find((el) => el.textContent?.includes('失败项目'))!;
+    expect(failCard.querySelector('.tts-short-id')?.textContent).toBe('#t-fail');
+    expect(failCard.textContent).toContain('最近作业：失败');
+    expect(failCard.querySelector('.tts-task-meta span[title]')?.getAttribute('title')).toMatch(/^2027-/);
+
+    const archived = visibleCards().find((el) => el.textContent?.includes('归档项目'));
+    expect(archived).toBeUndefined();
+    expect(text()).toContain('共 5 个 · 当前显示 4 个');
+
+    await click(segButton('已归档'));
+    await until(() => visibleTaskNames().length === 1 && visibleTaskNames()[0] === '归档项目');
+    expect(visibleCards()[0]!.textContent).toContain('已归档');
+  });
+
+  test('素材/产物分组、人声伴奏相邻；试听行内展开并复用恢复接口；删除收进省略菜单', async () => {
+    let staged = false;
+    server(ttsRoutes({
+      [STATE]: () => ({
+        json: state([task({
+          files: [
+            file({ id: 'fi', name: 'vocals.wav', staged }),
+            file({ id: 'f2', name: 'instrumental.wav', staged: false }),
+            file({ id: 'fo', name: 'mix.wav', kind: 'output', staged: true }),
+          ],
+          jobs: [],
+        })]),
+      }),
+      'POST /v2/tts/files/fi/restore': () => {
+        staged = true;
+        return {};
+      },
+    }));
+
+    mount('/tts');
+    await until(() => text().includes('旁白第一版'));
+    await expandVisible();
+    await until(() => text().includes('原始素材'));
+
+    const groups = Array.from(document.querySelectorAll('.tts-file-group'));
+    expect(groups[0]!.textContent).toContain('原始素材');
+    expect(groups[0]!.querySelectorAll('.tts-file-row')[0]!.textContent).toContain('人声');
+    expect(groups[0]!.querySelectorAll('.tts-file-row')[1]!.textContent).toContain('伴奏');
+    expect(groups[1]!.textContent).toContain('产物');
+
+    const preview = groups[0]!.querySelector('button[aria-label="试听"]') as HTMLButtonElement;
+    await click(preview);
+    await until(() => calls.some((c) => c.path === '/v2/tts/files/fi/restore'));
+    await until(() => Boolean(document.querySelector('audio[aria-label="试听 人声"]')));
+    expect(document.querySelector('audio[aria-label="试听 人声"]')?.getAttribute('src'))
+      .toContain('/v2/tts/files/fi/preview');
+
+    const menu = document.querySelector('button[aria-label="更多文件操作"]') as HTMLButtonElement;
+    await click(menu);
+    await until(() => text().includes('删除文件'));
+    await click(Array.from(document.querySelectorAll('[role="menuitem"]'))
+      .find((el) => el.textContent === '删除文件') as HTMLElement);
+    await until(() => text().includes('删除「vocals.wav」？'));
+  });
+
+  test('历史作业默认折叠带计数；错误中文映射且原文在详情；缺失接口的重试是禁用占位', async () => {
+    server(ttsRoutes({
+      [STATE]: {
+        json: state([task({
+          files: [],
+          jobs: [job({ id: 'j-bad', status: 'failed', error: 'worker restarted before the job finished' })],
+        })]),
+      },
+    }));
+    mount('/tts');
+    await until(() => text().includes('旁白第一版'));
+    await expandVisible();
+    await until(() => text().includes('历史作业'));
+
+    expect(text()).toContain('历史作业');
+    const historyBlock = document.querySelector('.tts-history-block') as HTMLDetailsElement;
+    expect(historyBlock.open).toBe(false);
+    expect(historyBlock.querySelector('summary')?.textContent).toContain('1 条');
+    await act(async () => {
+      historyBlock.open = true;
+      historyBlock.dispatchEvent(new Event('toggle'));
+    });
+    await until(() => text().includes('分离音轨'));
+    expect(text()).toContain('工作机在任务完成前重启');
+    expect(text()).toContain('原始错误');
+    expect(text()).toContain('worker restarted before the job finished');
+    expect(button('重试').disabled).toBe(true);
+    expect(button('重试').getAttribute('title')).toContain('没有重试接口');
+  });
+
+  test('进行中的项目禁用删除并说明原因；归档项目取消归档仍可用', async () => {
+    server(ttsRoutes({
+      [STATE]: {
+        json: state([task({ id: 't-run', name: '正在跑', files: [], jobs: [job({ id: 'j-run', status: 'running' })] })]),
+      },
+    }));
+    mount('/tts');
+    await until(() => text().includes('正在跑'));
+    await expandVisible();
+    await until(() => text().includes('开始新目标'));
+    expect(button('删除项目').disabled).toBe(true);
+    expect(button('删除项目').getAttribute('title')).toContain('完成或取消');
+    expect(text()).toContain('项目还在排队或执行中，删除已禁用');
+  });
+
+  test('顶栏只在语音合成路由显示页名，其它栏目保持原样', async () => {
+    server(ttsRoutes({ [STATE]: { json: state([]) } }));
+    mount('/tts');
+    await until(() => text().includes('新建项目'));
+    expect(document.querySelector('.top-page')?.textContent).toBe('语音合成');
+    expect(document.querySelector('.top .tag.owner')).toBeNull();
+
+    cleanup();
+    server(ownerRoutes());
+    mount('/');
+    await until(() => text().includes('概览'));
+    expect(document.querySelector('.top-page')).toBeNull();
+    expect(document.querySelector('.top .tag.owner')?.textContent).toBe('管理台');
+  });
 });

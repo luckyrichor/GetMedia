@@ -25,22 +25,24 @@ import {
 } from '../api';
 import { ErrorBox, fmtBytes, Loading, PageHead, Segmented } from '../ui';
 import { ProjectCard } from './tts-project';
-import { TtsModels } from './tts-models';
+import { TtsModelPanel } from './tts-models';
 import { TtsWizard, goalKinds } from './tts-wizard';
 import {
   GATE_STEP,
-  gpuText,
   GOAL_LABEL,
   goalOf,
   GOAL_ORDER,
   isActiveStatus,
   isRunActive,
   isWaitingStatus,
+  JOB_STATE,
   JOB_LABEL,
   newDraft,
+  RUN_STATE,
   sha256Hex,
   SKIPPABLE,
   Status,
+  TASK_STATE,
   toParamsPayload,
   uploadKey,
   defaultValues,
@@ -60,7 +62,8 @@ function showErr(e: unknown): string {
   return messageFor(e);
 }
 
-type ProjectFilter = 'all' | 'active' | 'done' | 'archived';
+type ProjectCategory = 'active' | 'failed' | 'done' | 'draft' | 'archived';
+type ProjectFilter = 'all' | ProjectCategory;
 
 function runListOf(pipeline: TtsPipeline | null, taskId: string): TtsRun[] {
   return (pipeline?.runs ?? []).filter((r) => r.task_id === taskId);
@@ -70,15 +73,77 @@ function projectBusy(task: TtsTask, runs: TtsRun[]): boolean {
   return runs.some(isRunActive) || task.jobs.some((j) => isActiveStatus(j.status));
 }
 
-function projectDone(task: TtsTask, runs: TtsRun[]): boolean {
-  if (projectBusy(task, runs)) return false;
-  return runs.some((r) => r.status === 'succeeded')
-    || task.jobs.some((j) => j.status === 'succeeded');
+/** 最近一次 Run / 历史作业的「完成态」，用于折叠态结果与互斥分类。 */
+function latestActivity(task: TtsTask, runs: TtsRun[]): { at: number; status: string; kind: 'run' | 'job' } | null {
+  let best: { at: number; status: string; kind: 'run' | 'job' } | null = null;
+  for (const run of runs) {
+    const at = run.updated_at || run.created_at;
+    if (!best || at > best.at) best = { at, status: run.status, kind: 'run' };
+  }
+  for (const job of task.jobs) {
+    const at = job.ended_at || job.started_at || job.created_at;
+    if (!best || at > best.at) best = { at, status: job.status, kind: 'job' };
+  }
+  return best;
 }
 
-function projectFailed(task: TtsTask, runs: TtsRun[]): boolean {
-  return runs.some((r) => r.status === 'failed' || r.status === 'interrupted')
-    || task.jobs.some((j) => j.status === 'failed' || j.status === 'interrupted');
+/** 全部 / 进行中 / 已完成 / 失败 / 草稿 / 已归档：每个项目只落一格，分项合计等于全部。
+ *  已取消是「未完成」的一种，归入失败组，但徽标仍显示「已取消」，不混成没有执行记录的草稿。 */
+function projectCategory(task: TtsTask, runs: TtsRun[], archived: boolean): ProjectCategory {
+  if (archived) return 'archived';
+  if (projectBusy(task, runs) || isActiveStatus(task.status)) return 'active';
+  const latest = latestActivity(task, runs);
+  if (latest) {
+    if (latest.status === 'failed' || latest.status === 'interrupted' || latest.status === 'cancelled') return 'failed';
+    if (latest.status === 'succeeded' || latest.status === 'done') return 'done';
+  }
+  if (task.status === 'failed' || task.status === 'interrupted' || task.status === 'cancelled') return 'failed';
+  if (task.status === 'succeeded' || task.status === 'done') return 'done';
+  return 'draft';
+}
+
+function activeDetail(task: TtsTask, runs: TtsRun[]): string {
+  const run = runs.find(isRunActive);
+  if (run && isWaitingStatus(run.status)) return '等待确认';
+  if (run) return RUN_STATE[run.status] ?? run.status;
+  const job = task.jobs.find((item) => isActiveStatus(item.status));
+  if (!job) return TASK_STATE[task.status] ?? task.status;
+  if (isWaitingStatus(job.status)) return '等待确认';
+  return JOB_STATE[job.status] ?? job.status;
+}
+
+function projectBadge(task: TtsTask, runs: TtsRun[], category: ProjectCategory): { text: string; tone: 'good' | 'active' | 'waiting' | 'danger' | 'neutral' } {
+  if (category === 'archived') return { text: '已归档', tone: 'neutral' };
+  if (category === 'active') {
+    const text = activeDetail(task, runs);
+    return { text, tone: text === '等待确认' ? 'waiting' : text === '排队中' ? 'waiting' : 'active' };
+  }
+  if (category === 'failed') {
+    // 以最近一次结果为准：后面的成功不该被更早的失败盖住，取消也保留自己的文案。
+    const latest = latestActivity(task, runs);
+    const latestStatus = latest?.status ?? task.status;
+    if (latestStatus === 'cancelled') return { text: '已取消', tone: 'neutral' };
+    if (latestStatus === 'interrupted') return { text: '已中断', tone: 'danger' };
+    return { text: '失败', tone: 'danger' };
+  }
+  if (category === 'done') return { text: '已完成', tone: 'good' };
+  return { text: '草稿', tone: 'neutral' };
+}
+
+/** 短 ID：同名同分钟的项目靠它区分；至少 6 位，冲突时自动加长。 */
+function shortIds(tasks: TtsTask[]): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const task of tasks) {
+    for (let n = 6; n <= Math.min(12, task.id.length); n++) {
+      const prefix = task.id.slice(0, n);
+      if (tasks.filter((other) => other.id.slice(0, n) === prefix).length === 1) {
+        out.set(task.id, prefix);
+        break;
+      }
+    }
+    if (!out.has(task.id)) out.set(task.id, task.id.slice(0, 8));
+  }
+  return out;
 }
 
 export function TtsPage() {
@@ -93,6 +158,7 @@ export function TtsPage() {
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<ProjectFilter>('all');
   const [targetFilter, setTargetFilter] = useState<TtsGoal | 'all'>('all');
+  const [modelsOpen, setModelsOpen] = useState(false);
   const [draftOpen, setDraftOpen] = useState(false);
   const [draft, setDraft] = useState<TtsDraft>(() => newDraft({}));
   const [draftErr, setDraftErr] = useState('');
@@ -361,9 +427,6 @@ export function TtsPage() {
   const caps = worker?.capabilities ?? EMPTY_CAPS;
   const schema: TtsParamSchema = pipeline?.schema ?? {};
   const archivedSet = new Set(pipeline?.archived ?? []);
-  const used = state?.staging.used ?? 0;
-  const limit = state?.staging.limit ?? 0;
-  const pct = limit > 0 ? Math.min(100, Math.round((used / limit) * 100)) : 0;
   const needle = query.trim().toLocaleLowerCase();
   const allJobs = tasks.flatMap((t) => t.jobs);
   const activeJob = worker?.active_job ? allJobs.find((j) => j.id === worker.active_job) : undefined;
@@ -373,8 +436,33 @@ export function TtsPage() {
   ).length;
   const allRuns = pipeline?.runs ?? [];
   const activeRuns = allRuns.filter(isRunActive);
-  const waitingGates = allRuns.flatMap((r) => r.steps).filter((s) => s.kind === GATE_STEP && isWaitingStatus(s.status)).length;
+  // 等待确认按 Run 计：试听关卡、数据质检与检查点都算，且从「运行」里分出去。
+  const waitingRuns = allRuns.filter((r) => isWaitingStatus(r.status)
+    || r.steps.some((step) => isWaitingStatus(step.status)));
+  const waitingIds = new Set(waitingRuns.map((r) => r.id));
+  const runningRuns = activeRuns.filter((r) => !waitingIds.has(r.id));
+  const jobActive = Boolean(worker?.active_job) || runningJobs > 0;
+  const jobState = jobActive ? '执行中' : queuedJobs > 0 ? '排队中' : '空闲';
+  const jobTone = jobActive ? 'active' : queuedJobs > 0 ? 'waiting' : 'neutral';
 
+  const gpu = worker?.gpu ?? null;
+  const gpuName = typeof gpu?.name === 'string' ? gpu.name
+    : typeof gpu?.device === 'string' ? gpu.device : '';
+  const gpuUsed = typeof gpu?.memory_used === 'number' ? gpu.memory_used : null;
+  const gpuTotal = typeof gpu?.memory_total === 'number' ? gpu.memory_total : null;
+  // 缺上报时不拿 0 冒充：只有真有总量和已用量才画进度条。
+  const gpuPct = gpuUsed != null && gpuTotal != null && gpuTotal > 0
+    ? Math.min(100, Math.round((gpuUsed / gpuTotal) * 100)) : null;
+  const stagingUsed = typeof state?.staging?.used === 'number' ? state.staging.used : null;
+  const stagingLimit = typeof state?.staging?.limit === 'number' ? state.staging.limit : null;
+  const stagingPct = stagingUsed != null && stagingLimit != null && stagingLimit > 0
+    ? Math.min(100, Math.round((stagingUsed / stagingLimit) * 100)) : null;
+
+  const categoryOf = (task: TtsTask) => projectCategory(
+    task, runListOf(pipeline, task.id), archivedSet.has(task.id),
+  );
+  const categoryMap = new Map(tasks.map((task) => [task.id, categoryOf(task)]));
+  const shortIdMap = shortIds(tasks);
   const matches = (t: TtsTask, runs: TtsRun[]) => {
     if (needle && !t.name.toLocaleLowerCase().includes(needle)) return false;
     if (targetFilter !== 'all' && !runs.some((r) => goalOf(r.target) === targetFilter)) return false;
@@ -382,20 +470,19 @@ export function TtsPage() {
   };
   const visible = (t: TtsTask) => {
     const runs = runListOf(pipeline, t.id);
-    const isArchived = archivedSet.has(t.id);
-    if (filter === 'archived') return isArchived && matches(t, runs);
-    if (isArchived) return false;
     if (!matches(t, runs)) return false;
-    if (filter === 'active') return projectBusy(t, runs);
-    if (filter === 'done') return projectDone(t, runs);
-    return true;
+    // 归档默认隐藏；「全部」的计数仍含归档，用「共 X 个 · 当前显示 Y 个」表达差。
+    if (filter === 'all') return categoryMap.get(t.id) !== 'archived';
+    return categoryMap.get(t.id) === filter;
   };
 
   const counts = {
-    all: tasks.filter((t) => !archivedSet.has(t.id)).length,
-    active: tasks.filter((t) => !archivedSet.has(t.id) && projectBusy(t, runListOf(pipeline, t.id))).length,
-    done: tasks.filter((t) => !archivedSet.has(t.id) && projectDone(t, runListOf(pipeline, t.id))).length,
-    archived: tasks.filter((t) => archivedSet.has(t.id)).length,
+    all: tasks.length,
+    active: tasks.filter((t) => categoryMap.get(t.id) === 'active').length,
+    done: tasks.filter((t) => categoryMap.get(t.id) === 'done').length,
+    failed: tasks.filter((t) => categoryMap.get(t.id) === 'failed').length,
+    draft: tasks.filter((t) => categoryMap.get(t.id) === 'draft').length,
+    archived: tasks.filter((t) => categoryMap.get(t.id) === 'archived').length,
   };
   const shownCount = tasks.filter(visible).length;
   const targetOptions = GOAL_ORDER.filter((g) => allRuns.some((r) => goalOf(r.target) === g));
@@ -421,28 +508,59 @@ export function TtsPage() {
       {pipeWarn && <div class="alert warn small">{pipeWarn}</div>}
 
       <section class="tts-statusbar" aria-label="系统状态">
-        <div class="tts-sb">
-          <span class="tts-sb-k">Worker</span>
-          <Status tone={worker?.online ? 'good' : 'danger'}>{worker?.online ? '在线' : '离线'}</Status>
-          <span class="tts-sb-v">{gpuText(worker?.gpu ?? null)}</span>
+        <div class="tts-statusbar-row">
+          <div class="tts-sb">
+            <span class="tts-sb-k">Worker</span>
+            <span class="tts-sb-v"><Status tone={worker?.online ? 'good' : 'danger'}>{worker?.online ? '在线' : '离线'}</Status></span>
+          </div>
+          <div class="tts-sb" title={gpuName || '工作机尚未上报 GPU'}>
+            <span class="tts-sb-k">GPU</span>
+            <span class="tts-sb-v tts-truncate">{gpuName || '未上报'}</span>
+          </div>
+          <div class="tts-sb">
+            <span class="tts-sb-k">当前</span>
+            <span class="tts-sb-v">
+              <Status tone={jobTone}>
+                {jobState}
+              </Status>
+              <span class="tts-sb-sub">
+                {activeJob ? `${JOB_LABEL[activeJob.kind] ?? activeJob.kind} · ` : ''}排队 {queuedJobs} · 执行 {runningJobs}
+              </span>
+            </span>
+          </div>
+          <div class="tts-sb">
+            <span class="tts-sb-k">流水线</span>
+            <span class="tts-sb-v">运行 {runningRuns.length} · 等待确认 {waitingRuns.length}</span>
+          </div>
+          <div class="tts-sb tts-sb-meter" title={gpuUsed != null && gpuTotal != null
+            ? `GPU 显存 ${fmtBytes(gpuUsed)} / ${fmtBytes(gpuTotal)}` : '工作机尚未上报显存'}>
+            <span class="tts-sb-k">GPU 显存</span>
+            <span class="tts-sb-v">
+              {gpuUsed != null && gpuTotal != null ? `${fmtBytes(gpuUsed)} / ${fmtBytes(gpuTotal)}` : '未上报'}
+            </span>
+            {gpuPct != null && (
+              <progress class="tts-meter" aria-label="GPU 显存占用" value={gpuPct} max={100} />
+            )}
+          </div>
+          <div class="tts-sb tts-sb-meter" title={`暂存 ${stagingUsed != null ? fmtBytes(stagingUsed) : '未上报'} / ${stagingLimit != null && stagingLimit > 0 ? fmtBytes(stagingLimit) : '未限制'}`}>
+            <span class="tts-sb-k">暂存</span>
+            <span class="tts-sb-v">
+              {stagingUsed != null ? fmtBytes(stagingUsed) : '未上报'} / {stagingLimit != null && stagingLimit > 0 ? fmtBytes(stagingLimit) : '未限制'}
+            </span>
+            {stagingPct != null && <progress class="tts-meter" aria-label="暂存占用" value={stagingPct} max={100} />}
+          </div>
+          <button
+            type="button"
+            class={modelsOpen ? 'btn tts-secondary tts-models-btn on' : 'btn tts-secondary tts-models-btn'}
+            aria-expanded={modelsOpen}
+            aria-controls={modelsOpen ? 'tts-models-panel' : undefined}
+            onClick={() => setModelsOpen((value) => !value)}
+          >
+            能力与模型库
+            <span class={modelsOpen ? 'tts-chevron tts-chevron-up' : 'tts-chevron'} aria-hidden="true" />
+          </button>
         </div>
-        <div class="tts-sb">
-          <span class="tts-sb-k">当前</span>
-          <Status tone={worker?.active_job ? 'active' : 'neutral'}>
-            {worker?.active_job ? (activeJob ? JOB_LABEL[activeJob.kind] ?? activeJob.kind : '执行中') : '空闲'}
-          </Status>
-          <span class="tts-sb-v">排队 {queuedJobs} · 执行 {runningJobs}</span>
-        </div>
-        <div class="tts-sb">
-          <span class="tts-sb-k">流水线</span>
-          <span class="tts-sb-v">运行 {activeRuns.length} · 等待确认 {waitingGates}</span>
-        </div>
-        <div class="tts-sb tts-sb-staging">
-          <span class="tts-sb-k">暂存</span>
-          <span class="tts-sb-v">{fmtBytes(used)} / {limit > 0 ? fmtBytes(limit) : '未限制'}</span>
-          {limit > 0 && <progress class="tts-meter" aria-label="暂存占用" value={pct} max={100} />}
-        </div>
-        <TtsModels caps={caps} />
+        {modelsOpen && <TtsModelPanel caps={caps} />}
       </section>
 
       {!worker?.online && (
@@ -499,6 +617,8 @@ export function TtsPage() {
                 { key: 'all', label: '全部', n: counts.all },
                 { key: 'active', label: '进行中', n: counts.active },
                 { key: 'done', label: '已完成', n: counts.done },
+                { key: 'failed', label: '失败', n: counts.failed },
+                { key: 'draft', label: '草稿', n: counts.draft },
                 { key: 'archived', label: '已归档', n: counts.archived },
               ]}
               onChange={(k) => setFilter(k as ProjectFilter)}
@@ -514,7 +634,7 @@ export function TtsPage() {
               </label>
             )}
             {tasks.length > 1 && (
-              <button type="button" class="btn tts-secondary"
+              <button type="button" class="btn tts-secondary tts-collapse-all"
                       disabled={!tasks.some((task) => openIds.has(task.id))}
                       onClick={() => setOpenIds(new Set())}>全部收起</button>
             )}
@@ -529,24 +649,30 @@ export function TtsPage() {
         ) : (
           <>
             <ul class="tts-tasks">
-              {tasks.map((t, index) => (
-                <ProjectCard
-                  key={t.id}
-                  index={index}
-                  task={t}
-                  runs={runListOf(pipeline, t.id)}
-                  archived={archivedSet.has(t.id)}
-                  caps={caps}
-                  schema={schema}
-                  presets={pipeline?.presets}
-                  online={worker?.online ?? false}
-                  open={openIds.has(t.id)}
-                  hidden={!visible(t)}
-                  onToggle={() => toggleTask(t.id)}
-                  onChanged={() => load()}
-                  onArchive={archive}
-                />
-              ))}
+              {tasks.map((t) => {
+                const runs = runListOf(pipeline, t.id);
+                const category = categoryMap.get(t.id) ?? 'draft';
+                return (
+                  <ProjectCard
+                    key={t.id}
+                    shortId={shortIdMap.get(t.id) ?? t.id.slice(0, 6)}
+                    task={t}
+                    runs={runs}
+                    archived={archivedSet.has(t.id)}
+                    category={category}
+                    badge={projectBadge(t, runs, category)}
+                    caps={caps}
+                    schema={schema}
+                    presets={pipeline?.presets}
+                    online={worker?.online ?? false}
+                    open={openIds.has(t.id)}
+                    hidden={!visible(t)}
+                    onToggle={() => toggleTask(t.id)}
+                    onChanged={() => load()}
+                    onArchive={archive}
+                  />
+                );
+              })}
             </ul>
             {shownCount === 0 && (
               <div class="tts-empty">

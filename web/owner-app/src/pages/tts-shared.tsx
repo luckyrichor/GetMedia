@@ -95,36 +95,16 @@ export const JOB_LABEL: Record<string, string> = {
   mix: '混音',
 };
 
-export const JOB_STATE: Record<string, string> = {
-  queued: '排队中',
-  preparing: '准备中',
-  running: '运行中',
-  uploading_result: '回传产物',
-  succeeded: '已完成',
-  failed: '失败',
-  cancelled: '已取消',
-  interrupted: '已中断',
-};
-
-export const TASK_STATE: Record<string, string> = {
+/** 项目 / 运行 / 作业 / 步骤共用同一套状态词，避免同一件事在不同层级叫法不同。 */
+const STATE_TEXT: Record<string, string> = {
   draft: '草稿',
-  ready: '就绪',
-  queued: '排队中',
-  running: '进行中',
-  done: '已完成',
-  failed: '失败',
-  cancelled: '已取消',
   created: '已创建',
-  preparing: '准备中',
-  succeeded: '已完成',
-  interrupted: '已中断',
-};
-
-export const RUN_STATE: Record<string, string> = {
-  draft: '草稿',
+  ready: '就绪',
+  pending: '待开始',
   queued: '排队中',
   preparing: '准备中',
   running: '进行中',
+  uploading_result: '回传结果',
   waiting: '等待确认',
   waiting_user: '等待确认',
   awaiting: '等待确认',
@@ -132,27 +112,44 @@ export const RUN_STATE: Record<string, string> = {
   gate: '等待确认',
   paused: '已暂停',
   succeeded: '已完成',
+  done: '已完成',
   failed: '失败',
   cancelled: '已取消',
   interrupted: '已中断',
+  skipped: '已跳过',
 };
 
-export const STEP_STATE: Record<string, string> = {
-  pending: '待开始',
-  queued: '排队中',
-  preparing: '准备中',
-  running: '进行中',
-  waiting: '等待确认',
-  waiting_user: '等待确认',
-  awaiting: '等待确认',
-  awaiting_confirmation: '等待确认',
-  gate: '等待确认',
-  succeeded: '已完成',
-  failed: '失败',
-  skipped: '已跳过',
-  cancelled: '已取消',
-  interrupted: '已中断',
-};
+export const JOB_STATE = STATE_TEXT;
+export const TASK_STATE = STATE_TEXT;
+export const RUN_STATE = STATE_TEXT;
+export const STEP_STATE = STATE_TEXT;
+
+/** Worker / 任务返回的英文错误包一层中文；原文永远保留在详情里，不丢信息。 */
+export function ttsErrorText(raw: string | null | undefined): string {
+  const value = (raw ?? '').trim();
+  if (!value) return '';
+  const lower = value.toLowerCase();
+  if (lower.includes('worker restarted before the job finished')) {
+    return '工作机在任务完成前重启了，任务已中断。';
+  }
+  if (lower.includes('cancelled by user') || lower.includes('canceled by user')) {
+    return '任务已被取消。';
+  }
+  if (lower.includes('out of memory') || lower.includes('cuda oom')) {
+    return '显卡显存不足，任务已失败。';
+  }
+  if (lower.includes('no space left on device') || lower.includes('disk full')) {
+    return '工作机磁盘空间不足，任务已失败。';
+  }
+  if (lower.includes('file not found') || lower.includes('no such file')) {
+    return '工作机找不到任务需要的文件。';
+  }
+  if (lower.includes('connection reset') || lower.includes('timed out') || lower.includes('timeout')) {
+    return '与工作机通信超时，任务已中断。';
+  }
+  // 已经是中文的 detail 直接展示；纯英文才退回通用说明。
+  return /[\u4e00-\u9fff]/.test(value) ? value : '任务执行失败，原始错误见下方详情。';
+}
 
 export type Tone = 'good' | 'active' | 'waiting' | 'danger' | 'neutral';
 
@@ -183,6 +180,53 @@ export function isActiveStatus(status: string | null | undefined): boolean {
 
 export function isRunActive(run: TtsRun): boolean {
   return isActiveStatus(run.status);
+}
+
+/** 文件类型图标：只表达「音频 / 视频 / 压缩包 / 其他」，不做配色以外的装饰。 */
+export function FileTypeIcon({ name }: { name: string }) {
+  const lower = name.toLowerCase();
+  const kind = /\.(wav|flac|mp3|m4a|ogg|aac|opus|aiff|wma)$/.test(lower) ? 'audio'
+    : /\.(mp4|mkv|webm|mov)$/.test(lower) ? 'video'
+    : /\.zip$/.test(lower) ? 'archive' : 'other';
+  return (
+    <span class={`tts-file-ico tts-file-ico-${kind}`} aria-hidden="true">
+      <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor"
+           stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        {kind === 'audio' && (
+          <>
+            <path d="M4 13v-2M8 17V7M12 20V4M16 17V7M20 13v-2" />
+          </>
+        )}
+        {kind === 'video' && (
+          <>
+            <rect x="3" y="5" width="18" height="14" rx="2.5" />
+            <path d="M10 9.5l5 2.5-5 2.5z" />
+          </>
+        )}
+        {kind === 'archive' && (
+          <>
+            <path d="M4 8.5V19a1.5 1.5 0 0 0 1.5 1.5h13A1.5 1.5 0 0 0 20 19V8.5" />
+            <path d="M3 5h18v3.5H3zM10 12h4" />
+          </>
+        )}
+        {kind === 'other' && (
+          <>
+            <path d="M6 3.5h8l4 4V20a1.5 1.5 0 0 1-1.5 1.5h-10A1.5 1.5 0 0 1 5 20V5A1.5 1.5 0 0 1 6.5 3.5z" />
+            <path d="M14 3.5V8h4M8.5 13h7M8.5 16.5h7" />
+          </>
+        )}
+      </svg>
+    </span>
+  );
+}
+
+/** 素材与产物里把「人声 / 伴奏」排在一起，其他文件按名字稳定排序。 */
+export function fileOrder(name: string): number {
+  const lower = name.toLowerCase();
+  if (/^vocals?\b/.test(lower)) return 0;
+  if (/^instrumental\b/.test(lower)) return 1;
+  if (/^mix\b/.test(lower) || /^converted\b/.test(lower)) return 2;
+  return 10;
 }
 
 /** 中间省略文件名：末 12 个字符固定露出来，扩展名不会消失。 */

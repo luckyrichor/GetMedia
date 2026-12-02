@@ -171,7 +171,7 @@ function Failed({ message, retry }: { message: string; retry: () => void }) {
   );
 }
 
-function Header({ me }: { me: Me }) {
+function Header({ me, page }: { me: Me; page?: string }) {
   const [busy, setBusy] = useState(false);
   async function logout() {
     setBusy(true);
@@ -184,9 +184,17 @@ function Header({ me }: { me: Me }) {
     }
   }
   return (
-    <header class="top">
+    <header class={page ? 'top top-tts' : 'top'}>
       <div class="brand">
-        GetMedia <span class="tag owner">管理台</span>
+        <span class="brand-name">GetMedia</span>{' '}
+        {page ? (
+          <>
+            <span class="top-sep" aria-hidden="true">/</span>
+            <span class="top-page">{page}</span>
+          </>
+        ) : (
+          <span class="tag owner">管理台</span>
+        )}
       </div>
       <div class="who">
         {/* 只有管理员加绿色标识；免费版/完整版不加任何标签，免得把"有效期"之类的事混进页头 */}
@@ -250,7 +258,7 @@ function Shell({ cfg, me }: { cfg: OwnerConfig; me: Me }) {
     : path === '/' ? <Overview cfg={cfg} tier={me.tier} loginName={me.login_name} /> : Page ? <Page /> : section ? <Placeholder section={section} /> : <Missing />;
   return (
     <>
-      <Header me={me} />
+      <Header me={me} page={path === '/tts' ? '语音合成' : undefined} />
       <div class="layout">
         <Nav path={path} tier={me.tier} loginName={me.login_name} />
         <main class={COMPACT[path] ?? 'content'}>{body}</main>

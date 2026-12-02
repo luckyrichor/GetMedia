@@ -5,7 +5,7 @@
  * 能提交，其余目标可以配置、保存草稿，但提交键明确禁用。
  */
 import { TtsParameterPlans } from './tts-presets';
-import { useRef } from 'preact/hooks';
+import { useRef, useState } from 'preact/hooks';
 import { taskNameProblem } from '@shared/validate';
 import { MultiSelect, Select } from '../select';
 import type {
@@ -124,7 +124,14 @@ export function TtsWizard({ mode, draft, available, caps, schema, presets, onlin
   onCancel?: () => void;
 }) {
   const fileRef = useRef<HTMLInputElement | null>(null);
+  const [dragging, setDragging] = useState(false);
   const kinds = goalKinds(draft.goal);
+  const stepIndex = draft.step === 'target' ? 0 : draft.step === 'material' ? 1 : 2;
+  const steps = [
+    { key: 'target' as const, label: '选择目标' },
+    { key: 'material' as const, label: '素材' },
+    { key: 'settings' as const, label: '流程与参数' },
+  ];
   const processing = draft.goal === 'vocals' || draft.goal === 'custom';
   const selectedKinds = processing ? kinds.filter((kind) => draft.chosenSteps.includes(kind)) : kinds;
   const count = mode === 'draft' ? draft.uploads.length : draft.selectedIds.length;
@@ -201,6 +208,8 @@ export function TtsWizard({ mode, draft, available, caps, schema, presets, onlin
     || (training && !trainValues.name?.trim() ? '请输入登记后的模型名。' : '')
     || baseProblem || workflowIssue || modelIssue
     || (!online ? 'Worker 离线，暂时不能提交。' : '');
+  const nameBlocked = mode === 'draft' && !nameLocked && Boolean(nameIssue);
+  const nextReason = material || (nameBlocked ? nameIssue ?? '' : '');
 
   function addLocal(files: FileList | null) {
     if (!files) return;
@@ -221,20 +230,42 @@ export function TtsWizard({ mode, draft, available, caps, schema, presets, onlin
 
   return (
     <div class="tts-wizard">
-      <div class="tts-wizard-steps" aria-label="向导进度">
-        <button type="button" class="text-btn" aria-current={draft.step === 'target' ? 'step' : undefined}
-                disabled={busy} onClick={() => onChange({ step: 'target' })}>1 目标</button>
-        <button type="button" class="text-btn" aria-current={draft.step === 'material' ? 'step' : undefined}
-                disabled={busy || draft.step === 'target'} onClick={() => onChange({ step: 'material' })}>2 素材</button>
-        <span aria-current={draft.step === 'settings' ? 'step' : undefined}>3 流程与参数</span>
-      </div>
+      <ol class="tts-stepper" aria-label="向导进度">
+        {steps.map((item, index) => {
+          const state = index < stepIndex ? 'done' : index === stepIndex ? 'current' : 'todo';
+          const reachable = index < stepIndex;
+          return (
+            <li class={`tts-stepper-item tts-stepper-${state}`} key={item.key}>
+              <button
+                type="button"
+                class="tts-stepper-btn"
+                aria-current={state === 'current' ? 'step' : undefined}
+                disabled={busy || !reachable}
+                onClick={() => {
+                  if (reachable) onChange({ step: item.key });
+                }}
+              >
+                <span class="tts-stepper-dot" aria-hidden="true">
+                  {state === 'done' ? '✓' : index + 1}
+                </span>
+                <span class="tts-stepper-label">{item.label}</span>
+              </button>
+            </li>
+          );
+        })}
+      </ol>
 
       {err && <div class="tts-feedback tts-feedback-bad" role="alert">{err}</div>}
 
       {draft.step === 'target' ? (
         <div class="tts-wizard-body">
           <GoalPicker goal={draft.goal} onChange={(goal) => onChange({ goal, step: 'material' })} />
-          {onCancel && <button type="button" class="btn btn-ghost" disabled={busy} onClick={onCancel}>取消</button>}
+          <div class="tts-wizard-foot">
+            <div class="tts-wizard-left">
+              {onCancel && <button type="button" class="text-btn" disabled={busy} onClick={onCancel}>取消</button>}
+              <span class="tts-muted">选择目标后自动进入素材。</span>
+            </div>
+          </div>
         </div>
       ) : draft.step === 'material' ? (
         <div class="tts-wizard-body">
@@ -274,22 +305,37 @@ export function TtsWizard({ mode, draft, available, caps, schema, presets, onlin
 
             {mode === 'draft' ? (
               <>
-                <label class={`tts-upload btn tts-secondary tts-upload-accent${busy ? ' tts-upload-disabled' : ''}`}>
+                <label
+                  class={`tts-upload tts-dropzone${dragging ? ' on' : ''}${busy ? ' tts-upload-disabled' : ''}`}
+                  onDragOver={(event) => {
+                    event.preventDefault();
+                    if (!busy) setDragging(true);
+                  }}
+                  onDragLeave={() => setDragging(false)}
+                  onDrop={(event) => {
+                    event.preventDefault();
+                    setDragging(false);
+                    if (!busy) addLocal(event.dataTransfer?.files ?? null);
+                  }}
+                >
                   <input ref={fileRef} type="file" multiple disabled={busy}
                          aria-label="选择素材文件" onChange={(e) => addLocal((e.target as HTMLInputElement).files)} />
-                  <span aria-hidden="true">＋ 选择素材</span>
+                  <span class="tts-dropzone-icon" aria-hidden="true">＋</span>
+                  <strong>拖拽文件到这里，或点击选择</strong>
+                  <small>音频或带音轨的 MP4，可多选，最多 16 个。</small>
                 </label>
                 {draft.uploads.length === 0 ? (
-                  <div class="tts-empty">
-                    <strong>还没有选素材</strong>
-                    <span>选好文件并且项目名有效后才会创建项目；不会因此开始处理或占用 GPU。</span>
-                  </div>
+                  <p class="tts-empty-line">还没有选素材；选好文件并且项目名有效后才会创建项目。</p>
                 ) : (
                   <ul class="tts-local-files">
                     {draft.uploads.map((u) => (
                       <li key={u.key}>
-                        <span class="tts-file-name" title={u.file.name}>{u.file.name}</span>
-                        <span class="small muted">{fmtBytes(u.file.size)}</span>
+                        <div class="tts-local-file-main">
+                          <span class="tts-file-name" title={u.file.name}>{u.file.name}</span>
+                          <span class="small muted" title={`${fmtBytes(u.file.size)}（${u.file.size.toLocaleString()} 字节）`}>
+                            {fmtBytes(u.file.size)}
+                          </span>
+                        </div>
                         <span class={`tts-upload-state tts-upload-${u.status}`} role="status">
                           {uploadText(u)}
                         </span>
@@ -298,6 +344,7 @@ export function TtsWizard({ mode, draft, available, caps, schema, presets, onlin
                                   onClick={() => onRetryUpload?.(u.key)}>重试上传</button>
                         )}
                         <button type="button" class="text-btn" disabled={busy || u.status === 'uploading'}
+                                aria-label={`移除 ${u.file.name}`}
                                 onClick={() => onRemoveUpload?.(u.key)}>移除</button>
                         {u.error && <small class="field-err" role="alert">{u.error}</small>}
                       </li>
@@ -351,16 +398,23 @@ export function TtsWizard({ mode, draft, available, caps, schema, presets, onlin
           </div>
 
           <div class="tts-wizard-foot">
-            <span class="tts-muted">{material || (mode === 'draft' && nameProblem) || ''}</span>
-            <div class="tts-wizard-acts">
-              <button type="button" class="btn btn-ghost" disabled={busy}
-                      onClick={() => onChange({ step: 'target' })}>上一步</button>
+            <div class="tts-wizard-left">
               {onCancel && (
-                <button type="button" class="btn btn-ghost" disabled={busy} onClick={onCancel}>取消</button>
+                <button type="button" class="text-btn" disabled={busy} onClick={onCancel}>取消</button>
               )}
-              <button type="button" class="btn tts-primary" disabled={busy}
-                      onClick={() => onChange({ step: 'settings' })}>
-                下一步：设定
+              <span class="tts-muted">{nextReason || ''}</span>
+            </div>
+            <div class="tts-wizard-acts">
+              <button type="button" class="btn tts-secondary" disabled={busy}
+                      onClick={() => onChange({ step: 'target' })}>上一步</button>
+              <button
+                type="button"
+                class="btn tts-primary"
+                disabled={busy || Boolean(nextReason)}
+                title={nextReason || '进入流程与参数'}
+                onClick={() => onChange({ step: 'settings' })}
+              >
+                下一步：流程与参数
               </button>
             </div>
           </div>
@@ -480,12 +534,18 @@ export function TtsWizard({ mode, draft, available, caps, schema, presets, onlin
           )}
 
           <div class="tts-wizard-foot">
-            <span class="tts-muted">{submitReason}</span>
+            <div class="tts-wizard-left">
+              {onCancel && (
+                <button type="button" class="text-btn" disabled={busy} onClick={onCancel}>取消</button>
+              )}
+              <span class="tts-muted">{submitReason}</span>
+            </div>
             <div class="tts-wizard-acts">
-              <button type="button" class="btn btn-ghost" disabled={busy}
+              <button type="button" class="btn tts-secondary" disabled={busy}
                       onClick={() => onChange({ step: 'material' })}>上一步</button>
               <button type="button" class="btn tts-primary"
                       disabled={busy || Boolean(submitReason)}
+                      title={submitReason || (mode === 'draft' ? '提交并开始' : '开始处理')}
                       onClick={() => onSubmit({ draft, inputIds: mode === 'project' ? draft.selectedIds : [] })}>
                 {busy ? '提交中…' : mode === 'draft' ? '提交并开始' : '开始处理'}
               </button>
