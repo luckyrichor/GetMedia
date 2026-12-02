@@ -749,6 +749,41 @@ export interface TtsCapabilities {
   model_library_bytes?: number | null;
   disk_free_bytes?: number | null;
   min_free_bytes?: number;
+  /** 新工作机明确上报；旧工作机没有这个字段，按不支持处理。 */
+  model_downloads?: boolean;
+  model_catalog_version?: number | null;
+}
+
+export interface TtsDownloadCatalogEntry {
+  key: string;
+  kind: 'separation' | 'pretrained';
+  label: string;
+  architecture?: string | null;
+  sample_rate?: number | null;
+  supported: boolean;
+  reason?: string | null;
+}
+
+export interface TtsDownloadItem {
+  id: string;
+  kind: 'separation' | 'pretrained';
+  catalog_key: string;
+  label: string;
+  status: 'queued' | 'downloading' | 'validating' | 'done' | 'error' | string;
+  downloaded_bytes: number;
+  total_bytes: number | null;
+  error: string | null;
+  attempts: number;
+  created_at: number;
+  updated_at: number;
+  done_at: number | null;
+}
+
+export interface TtsDownloads {
+  supported: boolean;
+  worker_catalog_version?: number | null;
+  items: TtsDownloadItem[];
+  catalog: TtsDownloadCatalogEntry[];
 }
 
 export interface TtsWorker {
@@ -1161,6 +1196,9 @@ export const ownerApi = {
   // 其余接口未配置时统一 503，页面据此显示「未开通」而不是当成故障。
   ttsAccess: () => api.request<void>('GET', '/v2/tts/access'),
   ttsState: () => api.request<TtsState>('GET', '/v2/tts/state'),
+  ttsDownloads: () => api.request<TtsDownloads>('GET', '/v2/tts/downloads'),
+  ttsCreateDownload: (kind: 'separation' | 'pretrained', key: string) =>
+    api.request<TtsDownloadItem>('POST', '/v2/tts/downloads', { kind, key }),
   ttsCreateTask: (name: string) =>
     api.request<TtsTask>('POST', '/v2/tts/tasks', { name }),
   ttsCreateJob: (taskId: string, body: TtsJobBody) =>

@@ -8,6 +8,7 @@ models directory and re-validated on use.
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import shutil
 import re
@@ -140,6 +141,18 @@ class ModelRegistry:
         return resolve_under(self.models_dir, *pure.parts)
 
     # ---- discovery ---------------------------------------------------------
+    @staticmethod
+    def _download_meta(directory: Path) -> dict[str, Any]:
+        """Metadata written by the catalogue downloader, if present."""
+        path = directory / "download.json"
+        try:
+            if not path.is_file() or is_reparse_point(path):
+                return {}
+            raw = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        return raw if isinstance(raw, dict) else {}
+
     def refresh(self) -> dict[str, dict[str, Any]]:
         self.ensure_layout()
         entries = self._load()
@@ -150,6 +163,17 @@ class ModelRegistry:
             assert_chain_safe(self.models_dir, directory)
             if directory.is_dir():
                 files.extend(directory.iterdir())
+        # Catalogue downloads publish a whole unit (weight + sidecars) in its own
+        # directory; scan one level so audio-separator still finds the sidecar
+        # next to the weight file.
+        units_dir = self.separation_dir / "units"
+        assert_chain_safe(self.models_dir, units_dir)
+        if units_dir.is_dir():
+            for unit in sorted(units_dir.iterdir()):
+                if unit.name.startswith(".") or is_reparse_point(unit) or not unit.is_dir():
+                    continue
+                assert_chain_safe(self.models_dir, unit)
+                files.extend(unit.iterdir())
         for path in sorted(files):
             if is_reparse_point(path) or not path.is_file():
                 continue
@@ -157,6 +181,7 @@ class ModelRegistry:
                 continue
             assert_chain_safe(self.models_dir, path)
             rel = path.relative_to(self.models_dir).as_posix()
+            meta = self._download_meta(path.parent)
             stems = self._infer_stems(path.name)
             purpose = self._infer_purpose(path.name, stems)
             existing = next((e for e in entries.values() if e.get("path") == rel), None)
@@ -164,20 +189,25 @@ class ModelRegistry:
                 existing.update(self._file_metadata(path, existing))
                 existing["kind"] = "separation"
                 existing.setdefault("label", path.stem)
+                if meta.get("label"):
+                    existing["label"] = str(meta["label"])
                 existing.setdefault("stems", stems)
                 existing["purpose"] = purpose
                 existing["purposes"] = self._infer_purposes(purpose)
+                if meta.get("architecture"):
+                    existing["architecture"] = str(meta["architecture"])
                 continue
             model_id = _hash_id("sep", rel)
             entries[model_id] = {
                 "id": model_id,
                 "kind": "separation",
-                "label": path.stem,
+                "label": str(meta.get("label") or path.stem),
                 "path": rel,
                 "stems": stems,
                 "purpose": purpose,
                 "purposes": self._infer_purposes(purpose),
                 "created_at": int(time.time()),
+                **({"architecture": str(meta["architecture"])} if meta.get("architecture") else {}),
                 **self._file_metadata(path),
             }
 
@@ -215,7 +245,7 @@ class ModelRegistry:
         # with only one side still shows up so the page can name the missing
         # file; it is never reported as selectable.
         for directory in sorted(self.pretrained_dir.iterdir()):
-            if is_reparse_point(directory) or not directory.is_dir():
+            if directory.name.startswith(".") or is_reparse_point(directory) or not directory.is_dir():
                 continue
             g_file = directory / "g.pth"
             d_file = directory / "d.pth"
@@ -232,6 +262,7 @@ class ModelRegistry:
                 None,
             )
             meta_file = g_file if g_exists else d_file
+            meta = self._download_meta(directory)
             fields = {
                 "kind": "pretrained",
                 "path": g_rel if g_exists else d_rel,
@@ -239,8 +270,13 @@ class ModelRegistry:
                 "d_path": d_rel,
                 "g_present": g_exists and g_file.stat().st_size > 0,
                 "d_present": d_exists and d_file.stat().st_size > 0,
-                "sample_rate": (existing or {}).get("sample_rate") or _infer_sample_rate(directory.name),
+                "sample_rate": (meta.get("sample_rate") if type(meta.get("sample_rate")) is int
+                                else (existing or {}).get("sample_rate")
+                                or _infer_sample_rate(directory.name)),
+                "label": str(meta.get("label") or (existing or {}).get("label") or directory.name),
             }
+            if meta.get("architecture"):
+                fields["architecture"] = str(meta["architecture"])
             if existing is not None:
                 existing.update(self._file_metadata(meta_file, existing))
                 existing.update(fields)
@@ -248,7 +284,6 @@ class ModelRegistry:
             model_id = self._claim_id(entries, directory.name, g_rel)
             entries[model_id] = {
                 "id": model_id,
-                "label": directory.name,
                 "created_at": int(time.time()),
                 **fields,
                 **self._file_metadata(meta_file),
@@ -461,6 +496,8 @@ class ModelRegistry:
                 purpose = str(entry.get("purpose") or self._infer_purpose(filename, stems))
                 purposes = list(entry.get("purposes") or self._infer_purposes(purpose))
                 architecture, usage_hint = self._separation_architecture(filename)
+                if entry.get("architecture"):
+                    architecture = str(entry["architecture"])
                 asset = self._model_asset(entry["path"], "weight")
                 inventory_assets.append(asset)
                 separation.append(

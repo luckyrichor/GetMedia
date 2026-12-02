@@ -217,6 +217,8 @@ python3 tools/scan_forbidden.py heavy android/app/src/main android/app/src/free 
 
 ## 更新日志
 
+- 2026-12-02：管理台语音合成的三个模型表使用等高数据行和跨页连续序号。分离模型与预训练底模的下载由 Windows Worker 执行，服务器通过 `tts_actions` 排队并记录实际下载字节。目录 `tools/tts_worker/model-download-catalog.json` 固定公开来源、校验值和必要的辅助文件，下载并校验后再发布至本地模型库。声音模型只列已登记项。当前流程无法提交的 Demucs 目录项保留说明，缺少公开来源的模型不显示下载操作。语音合成的「缓存」指服务端有期限的副本，清理不影响工作机原件。
+
 - 2026-12-01：**失败上报保留期 7 天 + 管理台拆包 + APK 0.1.66**。①上报记录与日志文件统一
   `diagnostics_retention_days`（默认 7，可 `GETMEDIA_DIAGNOSTICS_RETENTION_DAYS` 调），
   `RETENTION_TARGETS` 与 `prune_logs` 同一个 cut，不会出现「有记录点开日志 404」。②管理台把

@@ -19,6 +19,7 @@ from uuid import uuid4
 import wave
 
 from .config import load_config
+from .downloads import DownloadCancelled, DownloadError, ModelDownloader
 from .engine_tasks import JobCancelled, run_engine
 from .manifest import ManifestError, TaskStore, default_file_path, now_epoch
 from .models import ModelRegistry
@@ -107,6 +108,7 @@ class Worker:
         self.models = ModelRegistry(config.models_dir,
                                     applio_root=config.applio_root,
                                     root=config.root)
+        self.downloader = ModelDownloader(config, self.models, config.model_catalog)
         self.cancel = threading.Event()
         self.stop = threading.Event()
         self.active = threading.Event()
@@ -157,6 +159,8 @@ class Worker:
         caps = self.models.capabilities()
         caps["formats"] = [fmt.lower() for fmt in caps["formats"]]
         caps["min_free_bytes"] = self.config.min_free_bytes
+        caps["model_downloads"] = bool(self.downloader.available)
+        caps["model_catalog_version"] = self.downloader.version
         with self.caps_lock:
             self.caps = caps
         self.last_model_scan = time.monotonic()
@@ -335,11 +339,42 @@ class Worker:
                               progress=100 if status == "succeeded" else None, outputs=outputs, **metrics)
         return {"status": status, "error": error, "outputs": outputs, **metrics}
 
+    def download_model(self, action, key):
+        if not self.downloader.available:
+            raise ValueError("工作机没有可用的模型下载目录")
+        last_report = [0.0]
+
+        def progress(done, total, phase):
+            now = time.monotonic()
+            if phase == "downloading" and now - last_report[0] < 1:
+                return
+            last_report[0] = now
+            try:
+                self.report(action, status=phase, downloaded_bytes=int(done),
+                            total_bytes=None if total is None else int(total),
+                            phase="校验模型文件" if phase == "validating" else "下载模型文件")
+            except (OSError, TransportError, ValueError):
+                pass
+
+        try:
+            result = self.downloader.download(key, progress, self.cancel)
+        except DownloadCancelled:
+            raise JobCancelled("下载已取消") from None
+        except DownloadError as exc:
+            raise ValueError(str(exc)) from None
+        downloaded = int(result.get("downloaded_bytes") or 0)
+        total = result.get("total_bytes")
+        self.refresh()
+        return {"status": "succeeded", "downloaded_bytes": downloaded,
+                "total_bytes": None if total is None else int(total)}
+
     def dispatch(self, action):
-        task = action["task"]
-        tid = task["id"]
         kind = action["type"]
         aid = action["id"]
+        if kind == "model_download":
+            return self.download_model(aid, action.get("name"))
+        task = action["task"]
+        tid = task["id"]
         local = self.store.load(tid)
         if local is None and kind in {"task", "upload"}:
             local = self.store.create_task(tid, task["name"])

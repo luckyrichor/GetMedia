@@ -69,6 +69,12 @@ class ControlBody(BaseModel):
     params: dict | None = None
 
 
+class DownloadBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    kind: str = Field(min_length=1, max_length=16)
+    key: str = Field(min_length=1, max_length=300)
+
+
 def register(app, guard, clock) -> TtsService:
     settings = app.state.settings
     engine = make_tts_engine(settings) if settings.tts_enabled else None
@@ -102,6 +108,21 @@ def register(app, guard, clock) -> TtsService:
     def state(_ctx=Depends(configured)):
         try:
             return service.state()
+        except TtsError as exc:
+            _err(exc)
+
+    # ---------- 模型下载队列 ----------
+    @app.get("/v2/tts/downloads")
+    def downloads(_ctx=Depends(configured)):
+        try:
+            return service.list_downloads()
+        except TtsError as exc:
+            _err(exc)
+
+    @app.post("/v2/tts/downloads", status_code=201)
+    def create_download(body: DownloadBody, _ctx=Depends(configured)):
+        try:
+            return service.create_download(body.kind, body.key)
         except TtsError as exc:
             _err(exc)
 
@@ -249,4 +270,4 @@ def register(app, guard, clock) -> TtsService:
 
 
 __all__ = ["register", "TaskBody", "JobBody", "RegisterBody", "AckBody",
-           "RunBody", "ArchiveBody", "ControlBody"]
+           "RunBody", "ArchiveBody", "ControlBody", "DownloadBody"]

@@ -162,7 +162,7 @@ export interface TrainingArtifact {
   group?: TrainingArtifactGroup | string;
   /** 相对训练目录的路径，只用于展示与审计，组件不拼接也不读写。 */
   path?: string;
-  /** 仅登记 Windows 元数据（例如完整状态超过暂存上限），不上传。 */
+  /** 仅登记 Windows 元数据（例如完整状态超过缓存上限），不上传。 */
   metadataOnly?: boolean;
 }
 
@@ -364,7 +364,7 @@ export function CheckpointReview({
       </figure>
 
       <p class="small muted">
-        所有试听使用同一参考音频、同一参数，按检查点并排列出；试听不消费暂存。
+        所有试听使用同一参考音频、同一参数，按检查点并排列出；试听不消费缓存。
       </p>
 
       {checkpoints.length === 0 ? (
@@ -741,7 +741,7 @@ const DEFAULT_STAGING_LIMIT = 100 * 1024 ** 2;
 export interface TrainingResultsCardProps {
   artifacts: readonly TrainingArtifact[];
   title?: string;
-  /** 服务端单文件暂存上限；默认 100 MiB（与现有暂存规则一致）。 */
+  /** 服务端单文件缓存上限；默认 100 MiB（与现有缓存规则一致）。 */
   stagingLimitBytes?: number | null;
   /** Windows 报告的训练目录所在磁盘剩余；不传就不显示。 */
   diskFreeBytes?: number | null;
@@ -831,8 +831,8 @@ export function TrainingResultsCard({
                         {artifact.metadataOnly
                           ? '仅登记元数据'
                           : over
-                            ? '超过暂存上限'
-                            : '上传 / 暂存'}
+                            ? '超过缓存上限'
+                            : '上传 / 缓存'}
                       </td>
                     </tr>
                   );
@@ -852,8 +852,8 @@ export function TrainingResultsCard({
 
       {oversized.length > 0 && (
         <div class="tts-context small" role="alert">
-          <strong>有 {oversized.length} 个文件超过服务端单文件暂存上限（{fmtBytes(limit)}）。</strong>{' '}
-          这些文件不能上传，应只登记工作机元数据；服务端不会因此判训练失败，也不能绕开上传或暂存限额。
+          <strong>有 {oversized.length} 个文件超过服务端单文件缓存上限（{fmtBytes(limit)}）。</strong>{' '}
+          这些文件不能上传，应只登记工作机元数据；服务端不会因此判训练失败，也不能绕开上传或缓存限额。
         </div>
       )}
     </section>

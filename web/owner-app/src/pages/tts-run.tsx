@@ -399,7 +399,7 @@ export function RunCard({ run, files, caps, schema, online, onChanged, onNote, o
                     <div class="tts-gate">
                       <div class="tts-gate-head">
                         <Status tone="waiting">关卡等待确认</Status>
-                        <span>试听不会消费暂存；确认后才继续转换整首。</span>
+                        <span>试听不会消费缓存；确认后才继续转换整首。</span>
                       </div>
                       <div class="tts-gate-branches">
                         <button type="button" class="btn tts-primary" disabled={busy || !online}

@@ -1,6 +1,14 @@
 import { useEffect, useState } from 'preact/hooks';
 import type { ComponentChildren } from 'preact';
-import type { TtsCapabilities, TtsModelFile, TtsSeparation } from '../api';
+import { messageFor } from '@shared/errors';
+import {
+  ownerApi,
+  type TtsCapabilities,
+  type TtsDownloadItem,
+  type TtsDownloads,
+  type TtsModelFile,
+  type TtsSeparation,
+} from '../api';
 import { fmtBytes, Pager } from '../ui';
 import separationCatalog from './tts-separation-catalog.json';
 import pretrainedCatalog from './tts-pretrained-catalog.json';
@@ -39,20 +47,27 @@ interface Cell {
   value: ComponentChildren;
   title?: string;
   mono?: boolean;
+  controls?: boolean;
 }
 
-function ModelTable({ label, head, rows }: {
+function ModelTable({ label, head, rows, startIndex = 0 }: {
   label: string;
   head: string[];
   rows: { key: string; cells: Cell[]; muted?: boolean }[];
+  startIndex?: number;
 }) {
+  // 序号由表格统一加：调用方只维护业务列，页码偏移在 PagedModelTable 里算。
+  const columns = ['序号', ...head];
   return (
-    <div class="tts-model-table" role="table" aria-label={label} data-cols={head.length}>
+    <div class="tts-model-table" role="table" aria-label={label} data-cols={columns.length}>
       <div class="tts-model-row tts-model-head" role="row">
-        {head.map((text) => <div role="columnheader" key={text}>{text}</div>)}
+        {columns.map((text) => <div role="columnheader" key={text}>{text}</div>)}
       </div>
-      {rows.map((row) => (
+      {rows.map((row, rowIndex) => (
         <div class={`tts-model-row${row.muted ? ' is-muted' : ''}`} role="row" key={row.key}>
+          <div role="cell" data-label="序号" class="tts-model-num">
+            {startIndex + rowIndex + 1}
+          </div>
           {row.cells.map((cell, i) => (
             <div
               role="cell"
@@ -60,8 +75,10 @@ function ModelTable({ label, head, rows }: {
               data-label={head[i]}
               class={cell.mono ? 'tts-model-mono' : undefined}
               title={cell.title}
+              data-full={cell.title || undefined}
+              tabIndex={cell.title ? 0 : undefined}
             >
-              {cell.value}
+              <span class={cell.controls ? undefined : 'tts-model-clamp'}>{cell.value}</span>
             </div>
           ))}
         </div>
@@ -73,7 +90,8 @@ function ModelTable({ label, head, rows }: {
 /** 分离 / 声音 / 预训练三组共用批量提取那套 Pager：每页 5 / 10 / 20，默认 10。
  *
  *  页码只跟当前行的数量与页大小走；3 秒轮询拿到同样的模型清单时页码不动，
- *  模型数量变少时把页码夹回有效范围，不会停在一个空页。
+ *  模型数量变少时把页码夹回有效范围，不会停在一个空页。行高固定，同一页大小下
+ *  5/10/20 条的表体高度只由行数决定，不会因名字长短抖动。
  */
 function PagedModelTable({ label, head, rows, empty }: {
   label: string;
@@ -91,25 +109,28 @@ function PagedModelTable({ label, head, rows, empty }: {
   }, [pages]);
 
   if (rows.length === 0) return <p class="tts-empty-line">{empty}</p>;
-  const visible = rows.slice((safePage - 1) * pageSize, safePage * pageSize);
+  const startIndex = (safePage - 1) * pageSize;
+  const visible = rows.slice(startIndex, startIndex + pageSize);
   return (
     <>
-      <ModelTable label={label} head={head} rows={visible} />
+      <ModelTable label={label} head={head} rows={visible} startIndex={startIndex} />
       {rows.length > PAGE_SIZES[0] && (
-        <Pager
-          page={safePage}
-          pages={pages}
-          total={rows.length}
-          unit="个"
-          label={`${label}分页`}
-          pageSize={pageSize}
-          sizeOptions={PAGE_SIZES}
-          onPage={setPage}
-          onPageSize={(size) => {
-            setPageSize(size);
-            setPage(1);
-          }}
-        />
+        <div class="tts-model-pager">
+          <Pager
+            page={safePage}
+            pages={pages}
+            total={rows.length}
+            unit="个"
+            label={`${label}分页`}
+            pageSize={pageSize}
+            sizeOptions={PAGE_SIZES}
+            onPage={setPage}
+            onPageSize={(size) => {
+              setPageSize(size);
+              setPage(1);
+            }}
+          />
+        </div>
       )}
     </>
   );
@@ -199,7 +220,140 @@ function missingText(model: TtsCapabilities['pretrained'][number]): string {
   return parts.length ? `缺 ${parts.join(' · ')}` : '';
 }
 
+const DOWNLOAD_ACTIVE = new Set(['queued', 'downloading', 'validating']);
+
+function showErr(error: unknown): string {
+  if (error instanceof Error && error.message) return error.message;
+  return messageFor(error);
+}
+
+/** 百分比只在真的拿到服务器总字节时才算；未知就是未知，不做假进度。 */
+function downloadPercent(item: TtsDownloadItem): number | null {
+  if (!item.total_bytes || item.total_bytes <= 0) return null;
+  return Math.max(0, Math.min(100, Math.floor((item.downloaded_bytes / item.total_bytes) * 100)));
+}
+
+function DownloadProgress({ item }: { item: TtsDownloadItem }) {
+  const pct = downloadPercent(item);
+  if (item.status === 'queued') {
+    return <span class="tts-dl tts-dl-queued">排队中</span>;
+  }
+  if (item.status === 'downloading') {
+    return (
+      <span class="tts-dl tts-dl-downloading">
+        <span>
+          下载中 {fmtBytes(item.downloaded_bytes)}
+          {item.total_bytes ? ` / ${fmtBytes(item.total_bytes)}` : ''}
+          {pct != null ? ` · ${pct}%` : ''}
+        </span>
+        {pct != null
+          ? <progress class="tts-dl-bar" aria-label={`${item.label}下载进度`} value={pct} max={100} />
+          : <progress class="tts-dl-bar" aria-label={`${item.label}下载进度`} />}
+      </span>
+    );
+  }
+  if (item.status === 'validating') {
+    return (
+      <span class="tts-dl tts-dl-validating">
+        <span>校验中…</span>
+        <progress class="tts-dl-bar" aria-label={`${item.label}校验进度`} />
+      </span>
+    );
+  }
+  if (item.status === 'done') {
+    return <span class="tts-dl tts-dl-done">已完成 · {fmtBytes(item.downloaded_bytes)}</span>;
+  }
+  return <span class="tts-dl tts-dl-error">失败：{item.error || '下载失败'}</span>;
+}
+
 export function TtsModelPanel({ caps }: { caps: TtsCapabilities }) {
+  const supported = caps.model_downloads === true;
+  const [downloads, setDownloads] = useState<TtsDownloads | null>(null);
+  const [downloadError, setDownloadError] = useState('');
+  const [starting, setStarting] = useState<string | null>(null);
+
+  // 只有工作机明确上报支持时才访问下载接口：旧工作机不会产生额外请求。
+  useEffect(() => {
+    if (!supported) {
+      setDownloads(null);
+      setDownloadError('');
+      return;
+    }
+    let alive = true;
+    let timer: number | null = null;
+    async function pull() {
+      try {
+        const data = await ownerApi.ttsDownloads();
+        if (!alive) return;
+        setDownloads(data);
+        setDownloadError('');
+        const active = data.items.some((item) => DOWNLOAD_ACTIVE.has(item.status));
+        timer = window.setTimeout(pull, active ? 1500 : 5000);
+      } catch (error) {
+        if (!alive) return;
+        setDownloadError(showErr(error));
+        timer = window.setTimeout(pull, 5000);
+      }
+    }
+    void pull();
+    return () => {
+      alive = false;
+      if (timer !== null) window.clearTimeout(timer);
+    };
+  }, [supported]);
+
+  async function startDownload(kind: 'separation' | 'pretrained', key: string) {
+    setStarting(key);
+    setDownloadError('');
+    try {
+      const item = await ownerApi.ttsCreateDownload(kind, key);
+      setDownloads((prev) => prev
+        ? { ...prev, items: [item, ...prev.items.filter((row) => row.id !== item.id)] }
+        : prev);
+    } catch (error) {
+      setDownloadError(showErr(error));
+    } finally {
+      setStarting(null);
+    }
+  }
+
+  const catalog = new Map((downloads?.catalog ?? []).map((entry) => [entry.key, entry]));
+  const items = new Map((downloads?.items ?? []).map((item) => [item.catalog_key, item]));
+  const activeDownloads = (downloads?.items ?? []).filter((item) => DOWNLOAD_ACTIVE.has(item.status)).length;
+
+  function downloadCell(kind: 'separation' | 'pretrained', key: string): Cell {
+    const item = items.get(key);
+    if (item) {
+      return {
+        controls: true,
+        value: (
+          <span class="tts-dl-cell">
+            <DownloadProgress item={item} />
+            {item.status === 'error' && (
+              <button type="button" class="btn btn-ghost small" disabled={starting === key}
+                      onClick={() => void startDownload(kind, key)}>
+                {starting === key ? '提交中…' : '重试'}
+              </button>
+            )}
+          </span>
+        ),
+      };
+    }
+    if (!supported) return { value: '工作机不支持下载' };
+    const entry = catalog.get(key);
+    if (!entry) return { value: '无下载源', title: '固定下载目录里没有这一项' };
+    if (!entry.supported) return { value: '暂不支持', title: entry.reason || '当前流程暂不支持该模型' };
+    return {
+      controls: true,
+      value: (
+        <button type="button" class="btn btn-ghost small tts-dl-start" disabled={starting === key}
+                onClick={() => void startDownload(kind, key)}>
+          {starting === key ? '提交中…' : '下载'}
+        </button>
+      ),
+    };
+  }
+
   const diskLow = caps.disk_free_bytes != null && caps.min_free_bytes != null
     && caps.disk_free_bytes < caps.min_free_bytes;
   const separation = mergeSeparation(caps.separation ?? []);
@@ -220,6 +374,38 @@ export function TtsModelPanel({ caps }: { caps: TtsCapabilities }) {
       {diskLow && (
         <p class="tts-feedback tts-feedback-bad" role="status">
           工作机磁盘空间低于 {fmtBytes(caps.min_free_bytes)}，新训练可能无法保存检查点。
+        </p>
+      )}
+
+      {supported ? (
+        <div class="tts-model-section tts-downloads-panel">
+          <div class="tts-model-section-head">
+            <h4>模型下载</h4>
+            <span>
+              {activeDownloads ? `${activeDownloads} 个进行中` : '只在点击下载时获取'}
+              {downloads?.worker_catalog_version ? ` · 目录版本 ${downloads.worker_catalog_version}` : ''}
+            </span>
+          </div>
+          {downloadError && <p class="tts-feedback tts-feedback-bad" role="status">{downloadError}</p>}
+          {downloads && downloads.items.length > 0 ? (
+            <ul class="tts-download-list" aria-label="模型下载队列">
+              {downloads.items.slice(0, 8).map((item) => (
+                <li key={item.id}>
+                  <span class="tts-download-name">
+                    {item.label}
+                    <small>{item.kind === 'separation' ? '分离' : '预训练'}</small>
+                  </span>
+                  <DownloadProgress item={item} />
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p class="small muted">还没有下载任务。目录项从这里明确发起下载，不会自动获取。</p>
+          )}
+        </div>
+      ) : (
+        <p class="tts-context small">
+          当前工作机没有上报模型下载能力（旧版本或未配置下载目录），目录项只列出清单，不提供下载按钮。
         </p>
       )}
 
@@ -257,7 +443,7 @@ export function TtsModelPanel({ caps }: { caps: TtsCapabilities }) {
                   },
                   { value: row.architecture },
                   { value: '—', title: '目录项尚未下载，大小未知' },
-                  { value: '待下载并验证' },
+                  downloadCell('separation', `separation:${row.file}`),
                 ],
               };
             }
@@ -291,7 +477,7 @@ export function TtsModelPanel({ caps }: { caps: TtsCapabilities }) {
           <span>{caps.voice.length} 个</span>
         </div>
         <p class="small muted">
-          只列出工作机上已登记的 RVC 声音模型；没有可列出的通用清单，新增声音模型要先训练或登记。
+          只列出工作机上已登记的 RVC 声音模型；没有可列出的通用清单，也没有通用下载源，新增声音模型要先训练或登记。
         </p>
         <PagedModelTable
           label="声音模型"
@@ -348,7 +534,7 @@ export function TtsModelPanel({ caps }: { caps: TtsCapabilities }) {
                       {missingPair && <span class="tts-tag">{model.g_present || model.d_present ? '需要补齐' : '未下载'}</span>}
                     </>
                   ),
-                  title: unsupported ? '当前训练流程暂不支持这个底模' : undefined,
+                  title: unsupported ? `${model.label}（当前训练流程暂不支持）` : model.label,
                 },
                 { value: model.architecture ?? '未上报' },
                 { value: model.sample_rate ? `${model.sample_rate / 1000} kHz` : '未上报' },
@@ -357,13 +543,13 @@ export function TtsModelPanel({ caps }: { caps: TtsCapabilities }) {
                   title: model.f0 == null ? '工作机没有上报 f0 状态' : undefined,
                 },
                 {
-                  value: (
+                  ...(missingPair && !unsupported ? downloadCell('pretrained', `pretrained:${model.label}:${model.sample_rate}`) : { value: (
                     <>
                       {gdText(model)}
                       {missing && <span class="tts-model-missing">{missing}</span>}
                     </>
                   ),
-                  title: model.g_present == null || model.d_present == null ? '工作机没有上报 G/D 完整性' : undefined,
+                  title: model.g_present == null || model.d_present == null ? '工作机没有上报 G/D 完整性' : undefined }),
                 },
               ],
             };
@@ -371,11 +557,11 @@ export function TtsModelPanel({ caps }: { caps: TtsCapabilities }) {
             key: `catalog:${entry.label}:${entry.sample_rate}`,
             muted: true,
             cells: [
-              { value: <>{entry.label}<span class="tts-tag">未下载</span></> },
+              { value: <>{entry.label}<span class="tts-tag">未下载</span></>, title: entry.label },
               { value: '自定义' },
               { value: `${entry.sample_rate / 1000} kHz` },
               { value: '未标明' },
-              { value: '需要下载 G/D', title: `G：${entry.files.g}\nD：${entry.files.d}` },
+              downloadCell('pretrained', `pretrained:${entry.label}:${entry.sample_rate}`),
             ],
           }))]}
         />

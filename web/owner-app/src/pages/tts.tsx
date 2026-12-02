@@ -1,7 +1,7 @@
 /** 语音合成（Windows TTS worker）+ 目标流水线。
  *
  * 页面分三层：
- *  1. 细状态栏：Worker、当前作业、队列、暂存、流水线、模型能力；
+ *  1. 细状态栏：Worker、当前作业、队列、缓存、流水线、模型能力；
  *  2. 新项目草稿：只有真的选了素材并提交时才创建 task，名字写一半不会在服务器留下东西；
  *  3. 项目列表：每个项目里区分「运行记录（Run）」与「历史作业」，旧作业继续能看日志、
  *     取消、注册模型，文件继续能下载/恢复。
@@ -565,12 +565,12 @@ export function TtsPage() {
               <progress class="tts-meter" aria-label="GPU 显存占用" value={gpuPct} max={100} />
             )}
           </div>
-          <div class="tts-sb tts-sb-meter" title={`暂存 ${stagingUsed != null ? fmtBytes(stagingUsed) : '未上报'} / ${stagingLimit != null && stagingLimit > 0 ? fmtBytes(stagingLimit) : '未限制'}`}>
-            <span class="tts-sb-k">暂存</span>
+          <div class="tts-sb tts-sb-meter" title={`缓存 ${stagingUsed != null ? fmtBytes(stagingUsed) : '未上报'} / ${stagingLimit != null && stagingLimit > 0 ? fmtBytes(stagingLimit) : '未限制'}`}>
+            <span class="tts-sb-k">缓存</span>
             <span class="tts-sb-v">
               {stagingUsed != null ? fmtBytes(stagingUsed) : '未上报'} / {stagingLimit != null && stagingLimit > 0 ? fmtBytes(stagingLimit) : '未限制'}
             </span>
-            {stagingPct != null && <progress class="tts-meter" aria-label="暂存占用" value={stagingPct} max={100} />}
+            {stagingPct != null && <progress class="tts-meter" aria-label="缓存占用" value={stagingPct} max={100} />}
           </div>
         </div>
         {modelsOpen && <TtsModelPanel caps={caps} />}

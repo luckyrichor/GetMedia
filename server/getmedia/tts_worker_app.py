@@ -61,6 +61,9 @@ class EventBody(BaseModel):
     log: str | None = None
     outputs: list[EventOutput] = Field(default_factory=list)
     error: str | None = None
+    # 模型下载：工作机实测字节数；total 缺失表示服务器没有给 Content-Length。
+    downloaded_bytes: int | None = Field(default=None, ge=0, le=1 << 52)
+    total_bytes: int | None = Field(default=None, ge=0, le=1 << 52)
 
 
 class FinishBody(BaseModel):
@@ -71,6 +74,8 @@ class FinishBody(BaseModel):
     disk_bytes: int | None = Field(default=None, ge=0, le=1 << 52)
     outputs: list[EventOutput] = Field(default_factory=list)
     path: str | None = None
+    downloaded_bytes: int | None = Field(default=None, ge=0, le=1 << 52)
+    total_bytes: int | None = Field(default=None, ge=0, le=1 << 52)
 
 
 class InventoryBody(BaseModel):

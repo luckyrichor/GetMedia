@@ -75,6 +75,25 @@ _SCHEMA = (
     "CREATE INDEX IF NOT EXISTS idx_tts_actions_boot ON tts_actions(boot_id, status)",
     "CREATE INDEX IF NOT EXISTS idx_tts_actions_job ON tts_actions(job_id, status)",
     "CREATE INDEX IF NOT EXISTS idx_tts_actions_file ON tts_actions(file_id, status)",
+    # 模型下载队列：catalog_key 唯一，重复请求复用同一行；状态 queued/downloading/
+    # validating/done/error。字节数只由工作机回报，服务端不估算。
+    """CREATE TABLE IF NOT EXISTS tts_downloads(
+        id TEXT PRIMARY KEY,
+        kind TEXT NOT NULL,
+        catalog_key TEXT NOT NULL UNIQUE,
+        label TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'queued',
+        downloaded_bytes INTEGER NOT NULL DEFAULT 0,
+        total_bytes INTEGER,
+        error TEXT,
+        attempts INTEGER NOT NULL DEFAULT 0,
+        action_id TEXT,
+        worker_boot TEXT,
+        lease_until INTEGER,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        done_at INTEGER)""",
+    "CREATE INDEX IF NOT EXISTS idx_tts_downloads_status ON tts_downloads(status, created_at)",
     # 同一类型+同一对象只允许一个待领取动作（restore/register/delete 去重）
     """CREATE UNIQUE INDEX IF NOT EXISTS uq_tts_actions_pending
         ON tts_actions(type, IFNULL(task_id,''), IFNULL(file_id,''), IFNULL(job_id,''))

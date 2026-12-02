@@ -29,13 +29,18 @@ from sqlalchemy.engine import Engine
 
 from .config import Settings
 from . import tts_training as training
+from .tts_catalog import CatalogError, load_catalog, summary as catalog_summary
 
 # ---------- 常量 ----------
 
 JOB_ACTIVE = ("queued", "preparing", "running", "uploading_result")
 JOB_TERMINAL = ("succeeded", "failed", "cancelled", "interrupted")
 JOB_STATUSES = frozenset(JOB_ACTIVE + JOB_TERMINAL)
-ACTION_TYPES = frozenset({"task", "upload", "job", "restore", "register", "delete_file", "delete_task"})
+ACTION_TYPES = frozenset({"task", "upload", "job", "restore", "register", "delete_file",
+                          "delete_task", "model_download"})
+DOWNLOAD_ACTIVE = frozenset({"queued", "downloading", "validating"})
+DOWNLOAD_TERMINAL = frozenset({"done", "error"})
+DOWNLOAD_MAX_ATTEMPTS = 5
 FILE_KINDS = frozenset({"input", "output"})
 TERMINAL_FINISH = frozenset({"succeeded", "failed", "cancelled", "interrupted"})
 EVENT_STATUSES = frozenset({"preparing", "running", "uploading_result"})
@@ -948,6 +953,119 @@ class TtsService:
         self._ensure_ready()
         with self.engine.begin() as c:
             return self._job_json(self._job_by_id(c, job_id), include_log=True)
+
+    # ================= 模型下载（服务端队列） =================
+
+    def _catalog(self) -> dict:
+        return load_catalog(self.s.tts_model_catalog_path)
+
+    @staticmethod
+    def _download_json(row) -> dict:
+        m = row._mapping
+        return {
+            "id": m["id"], "kind": m["kind"], "catalog_key": m["catalog_key"],
+            "label": m["label"], "status": m["status"],
+            "downloaded_bytes": int(m["downloaded_bytes"] or 0),
+            "total_bytes": None if m["total_bytes"] is None else int(m["total_bytes"]),
+            "error": m["error"], "attempts": int(m["attempts"] or 0),
+            "created_at": m["created_at"], "updated_at": m["updated_at"],
+            "done_at": m["done_at"],
+        }
+
+    def _worker_download_state(self, c) -> tuple[bool, int | None]:
+        row = c.execute(text(
+            "SELECT capabilities_json, last_seen_at FROM tts_workers ORDER BY last_seen_at DESC LIMIT 1")).first()
+        if row is None:
+            return False, None
+        try:
+            caps = json.loads(row._mapping["capabilities_json"] or "{}")
+        except (TypeError, ValueError):
+            return False, None
+        if not isinstance(caps, dict):
+            return False, None
+        version = caps.get("model_catalog_version")
+        version = int(version) if type(version) is int else None
+        online = self.now() - int(row._mapping["last_seen_at"]) <= self.s.tts_online_seconds
+        return online and caps.get("model_downloads") is True, version
+
+    def list_downloads(self) -> dict:
+        self._ensure_ready()
+        try:
+            catalog = self._catalog()
+        except CatalogError as exc:
+            raise TtsError(503, "catalog_unavailable", str(exc)) from None
+        now = self.now()
+        with self.engine.begin() as c:
+            self._expire_leases(c, now)
+            rows = c.execute(text(
+                "SELECT * FROM tts_downloads ORDER BY created_at DESC, rowid DESC LIMIT 500")).all()
+            supported, version = self._worker_download_state(c)
+            return {
+                "supported": supported,
+                "worker_catalog_version": version,
+                "items": [self._download_json(row) for row in rows],
+                "catalog": catalog_summary(catalog),
+            }
+
+    def create_download(self, kind: str, key: str) -> dict:
+        self._ensure_ready()
+        if kind not in ("separation", "pretrained"):
+            raise TtsError(422, "invalid_kind", "下载类型不正确")
+        if not isinstance(key, str) or not key or len(key) > 300:
+            raise TtsError(422, "invalid_key", "下载目录编号不正确")
+        try:
+            catalog = self._catalog()
+        except CatalogError as exc:
+            raise TtsError(503, "catalog_unavailable", str(exc)) from None
+        entry = catalog.get(key)
+        if entry is None or entry["kind"] != kind:
+            raise TtsError(404, "unknown_catalog_key", "模型下载目录里没有这一项")
+        if not entry["supported"]:
+            raise TtsError(422, "unsupported_model", entry.get("reason") or "当前流程暂不支持该模型")
+        now = self.now()
+        with self.engine.begin() as c:
+            supported, _ = self._worker_download_state(c)
+            if not supported:
+                raise TtsError(409, "worker_unsupported",
+                               "当前工作机版本不支持模型下载，请先升级工作机")
+            row = c.execute(text("SELECT * FROM tts_downloads WHERE catalog_key=:k"),
+                            {"k": key}).first()
+            if row is None:
+                c.execute(text(
+                    "INSERT INTO tts_downloads(id,kind,catalog_key,label,status,downloaded_bytes,"
+                    "total_bytes,attempts,created_at,updated_at)"
+                    " VALUES(:i,:k,:c,:l,'queued',0,NULL,0,:n,:n)"),
+                    {"i": new_id(), "k": kind, "c": key, "l": entry["label"], "n": now})
+            else:
+                m = row._mapping
+                if m["status"] in DOWNLOAD_ACTIVE or m["status"] == "done":
+                    return self._download_json(row)
+                # 上次失败：显式重试，从 0 开始并重新排队。
+                c.execute(text(
+                    "UPDATE tts_downloads SET status='queued', downloaded_bytes=0, total_bytes=NULL,"
+                    " error=NULL, attempts=0, action_id=NULL, worker_boot=NULL, lease_until=NULL,"
+                    " done_at=NULL, updated_at=:n WHERE id=:i"), {"n": now, "i": m["id"]})
+            self._enqueue_next_download(c, now)
+            row = c.execute(text("SELECT * FROM tts_downloads WHERE catalog_key=:k"),
+                            {"k": key}).first()
+            return self._download_json(row)
+
+    def _enqueue_next_download(self, c, now: int) -> str | None:
+        active = c.execute(text(
+            "SELECT 1 FROM tts_actions WHERE type='model_download'"
+            " AND status IN ('pending','claimed') LIMIT 1")).first()
+        if active is not None:
+            return None
+        row = c.execute(text(
+            "SELECT * FROM tts_downloads WHERE status='queued'"
+            " ORDER BY created_at, rowid LIMIT 1")).first()
+        if row is None:
+            return None
+        m = row._mapping
+        aid = self._enqueue(c, "model_download", name=m["catalog_key"], now=now)
+        c.execute(text("UPDATE tts_downloads SET action_id=:a, updated_at=:n WHERE id=:i"),
+                  {"a": aid, "n": now, "i": m["id"]})
+        return aid
 
     def create_task(self, name: str) -> dict:
         self._ensure_ready()
@@ -2526,6 +2644,7 @@ class TtsService:
             self._touch_worker(c, boot_id, gpu, capabilities, now)
             self._ack_run_snapshots(c, run_acks, now)
             self._reconcile(c, boot_id, now)
+            can_download = isinstance(capabilities, dict) and capabilities.get("model_downloads") is True
             row = c.execute(text(
                 "SELECT * FROM tts_actions WHERE boot_id=:b AND status='claimed'"
                 " ORDER BY created_at, rowid LIMIT 1"), {"b": boot_id}).first()
@@ -2533,7 +2652,9 @@ class TtsService:
                 return self._poll_payload(c, self._action_json(c, row))
             for _ in range(20):
                 cand = c.execute(text(
-                    "SELECT * FROM tts_actions WHERE status='pending' ORDER BY created_at, rowid LIMIT 1")).first()
+                    "SELECT * FROM tts_actions WHERE status='pending'"
+                    " AND (type<>'model_download' OR :downloads=1)"
+                    " ORDER BY created_at, rowid LIMIT 1"), {"downloads": int(can_download)}).first()
                 if cand is None:
                     return self._poll_payload(c, None)
                 a = cand._mapping
@@ -2554,6 +2675,19 @@ class TtsService:
                                    " phase=COALESCE(phase,'准备中'), updated_at=:n WHERE id=:j"),
                               {"n": now, "j": a["job_id"]})
                     self._mark_run_running(c, a["job_id"], now)
+                elif a["type"] == "model_download":
+                    download = c.execute(text(
+                        "SELECT * FROM tts_downloads WHERE catalog_key=:k"),
+                        {"k": a["name"] or ""}).first()
+                    if download is None or download._mapping["status"] not in DOWNLOAD_ACTIVE:
+                        c.execute(text("UPDATE tts_actions SET status='cancelled', done_at=:n, updated_at=:n"
+                                       " WHERE id=:a"), {"n": now, "a": a["id"]})
+                        continue
+                    c.execute(text(
+                        "UPDATE tts_downloads SET status='downloading', action_id=:a, worker_boot=:b,"
+                        " lease_until=:l, attempts=attempts+1, updated_at=:n WHERE id=:i"),
+                        {"a": a["id"], "b": boot_id, "l": now + self.s.tts_lease_seconds,
+                         "n": now, "i": download._mapping["id"]})
                 c.execute(text("UPDATE tts_actions SET status='claimed', boot_id=:b, lease_until=:l,"
                                " attempts=attempts+1, updated_at=:n WHERE id=:a"),
                           {"b": boot_id, "l": now + self.s.tts_lease_seconds, "n": now, "a": a["id"]})
@@ -2576,6 +2710,12 @@ class TtsService:
                 m = r._mapping
                 c.execute(text("UPDATE tts_actions SET lease_until=:l, updated_at=:n WHERE id=:a"),
                           {"l": now + self.s.tts_lease_seconds, "n": now, "a": m["id"]})
+                if m["type"] == "model_download" and m["name"]:
+                    c.execute(text(
+                        "UPDATE tts_downloads SET lease_until=:l, worker_boot=:b, updated_at=:n"
+                        " WHERE catalog_key=:k AND status IN ('queued','downloading','validating')"),
+                        {"l": now + self.s.tts_lease_seconds, "b": boot_id, "n": now,
+                         "k": m["name"]})
                 if m["type"] == "job" and m["job_id"]:
                     j = c.execute(text("SELECT cancel_requested,status FROM tts_jobs WHERE id=:j"),
                                   {"j": m["job_id"]}).first()
@@ -2707,6 +2847,8 @@ class TtsService:
         with self.engine.begin() as c:
             action = self._claim_owned(c, action_id, boot_id, now)
             a = action._mapping
+            if a["type"] == "model_download":
+                return self._download_event(c, a, body, now)
             if a["type"] != "job" or not a["job_id"]:
                 raise TtsError(409, "invalid_action", "该动作不接受作业事件")
             job = self._job_by_id(c, a["job_id"])
@@ -2768,6 +2910,29 @@ class TtsService:
                                   {"f": deleted, "t": jm["task_id"]})
                         self._staging_path(jm["task_id"], deleted).unlink(missing_ok=True)
                 self._finish_job(c, job, status, error, now)
+            elif a["type"] == "model_download":
+                row = c.execute(text("SELECT * FROM tts_downloads WHERE action_id=:a"),
+                                {"a": action_id}).first()
+                if row is not None:
+                    downloaded = body.get("downloaded_bytes")
+                    total = body.get("total_bytes")
+                    if type(downloaded) is not int or downloaded < 0:
+                        downloaded = int(row._mapping["downloaded_bytes"] or 0)
+                    if type(total) is not int or total <= 0:
+                        total = row._mapping["total_bytes"]
+                    if status == "succeeded":
+                        c.execute(text(
+                            "UPDATE tts_downloads SET status='done', downloaded_bytes=:d,"
+                            " total_bytes=COALESCE(:t,total_bytes), error=NULL, done_at=:n,"
+                            " updated_at=:n WHERE id=:i"),
+                            {"d": downloaded, "t": total, "n": now, "i": row._mapping["id"]})
+                    else:
+                        c.execute(text(
+                            "UPDATE tts_downloads SET status='error', downloaded_bytes=:d,"
+                            " total_bytes=COALESCE(:t,total_bytes), error=:e, done_at=:n,"
+                            " updated_at=:n WHERE id=:i"),
+                            {"d": downloaded, "t": total, "e": error or "模型下载失败",
+                             "n": now, "i": row._mapping["id"]})
             elif a["type"] == "task" and status != "succeeded":
                 c.execute(text("UPDATE tts_tasks SET error=:e, updated_at=:n WHERE id=:t"),
                           {"e": error or "Windows 任务目录创建失败", "n": now, "t": a["task_id"]})
@@ -2825,6 +2990,9 @@ class TtsService:
                               {"e": error or "Windows 端删除失败", "n": now, "t": a["task_id"]})
             c.execute(text("UPDATE tts_actions SET status='done', done_at=:n, updated_at=:n, error=:e"
                            " WHERE id=:a"), {"n": now, "e": error, "a": action_id})
+            if a["type"] == "model_download":
+                # 当前动作落库为 done 之后再派发下一个，避免唯一索引把它当成仍在排队。
+                self._enqueue_next_download(c, now)
             return {"ok": True}
 
     def inventory(self, boot_id: str, tasks) -> dict:
@@ -2959,6 +3127,34 @@ class TtsService:
             out["name"] = m["name"]
         return out
 
+    def _download_event(self, c, action, body: dict, now: int) -> dict:
+        """模型下载的字节进度；只接受工作机实测数字，不推算百分比。"""
+        row = c.execute(text("SELECT * FROM tts_downloads WHERE action_id=:a"),
+                        {"a": action["id"]}).first()
+        if row is None:
+            raise TtsError(409, "invalid_action", "下载队列里没有这个动作")
+        status = body.get("status")
+        if status is not None:
+            if status not in ("downloading", "validating"):
+                raise TtsError(422, "invalid_status", "下载事件状态不合法")
+            c.execute(text("UPDATE tts_downloads SET status=:s, updated_at=:n WHERE id=:i"),
+                      {"s": status, "n": now, "i": row._mapping["id"]})
+        downloaded = body.get("downloaded_bytes")
+        total = body.get("total_bytes")
+        if downloaded is not None:
+            if type(downloaded) is not int or downloaded < 0:
+                raise TtsError(422, "invalid_progress", "下载字节数不合法")
+            c.execute(text("UPDATE tts_downloads SET downloaded_bytes=:d, updated_at=:n WHERE id=:i"),
+                      {"d": downloaded, "n": now, "i": row._mapping["id"]})
+        if total is not None:
+            if type(total) is not int or total <= 0:
+                raise TtsError(422, "invalid_progress", "总字节数不合法")
+            if downloaded is not None and type(downloaded) is int and downloaded > total:
+                raise TtsError(422, "invalid_progress", "已下载字节数超过总大小")
+            c.execute(text("UPDATE tts_downloads SET total_bytes=:t, updated_at=:n WHERE id=:i"),
+                      {"t": total, "n": now, "i": row._mapping["id"]})
+        return {"ok": True}
+
     def _claim_owned(self, c, action_id: str, boot_id: str, now: int):
         row = c.execute(text("SELECT * FROM tts_actions WHERE id=:a"), {"a": action_id}).first()
         if row is None:
@@ -2992,6 +3188,25 @@ class TtsService:
             self._expire_action(c, m, now)
 
     def _expire_action(self, c, m, now: int) -> None:
+        if m["type"] == "model_download":
+            row = c.execute(text("SELECT * FROM tts_downloads WHERE action_id=:a"),
+                            {"a": m["id"]}).first()
+            if row is not None:
+                if int(m["attempts"] or 0) >= DOWNLOAD_MAX_ATTEMPTS:
+                    message = "下载多次中断，已停止自动重试；可在模型库里重新点击下载"
+                    c.execute(text(
+                        "UPDATE tts_downloads SET status='error', error=:e, done_at=:n,"
+                        " action_id=NULL, worker_boot=NULL, lease_until=NULL, updated_at=:n"
+                        " WHERE id=:i"), {"e": message, "n": now, "i": row._mapping["id"]})
+                    c.execute(text("UPDATE tts_actions SET status='done', done_at=:n, updated_at=:n,"
+                                   " error=:e WHERE id=:a"),
+                              {"n": now, "e": message, "a": m["id"]})
+                    self._enqueue_next_download(c, now)
+                    return
+                c.execute(text(
+                    "UPDATE tts_downloads SET status='queued', action_id=NULL, worker_boot=NULL,"
+                    " lease_until=NULL, updated_at=:n WHERE id=:i"),
+                    {"n": now, "i": row._mapping["id"]})
         if m["type"] == "job" and m["job_id"]:
             job = c.execute(text("SELECT status FROM tts_jobs WHERE id=:j"), {"j": m["job_id"]}).first()
             if job is not None and job._mapping["status"] in JOB_ACTIVE:
@@ -3050,7 +3265,7 @@ class TtsService:
         if em["job_id"] != jm["id"]:
             raise TtsError(409, "output_conflict", "产物编号已被其他作业占用")
         if em["staged"] and (int(em["size"] or 0) != size or em["sha256"] != sha or em["path"] != path):
-            raise TtsError(409, "output_conflict", "已暂存的产物不能被覆盖")
+            raise TtsError(409, "output_conflict", "已缓存的产物不能被覆盖")
         c.execute(text("UPDATE tts_files SET name=:n, path=:p, size=:s, sha256=:h, ready=:r, updated_at=:u, duration_seconds=COALESCE(:d,duration_seconds)"
                        " WHERE id=:f"),
                   {"n": name, "p": path, "s": size, "h": sha, "r": 1 if ready else 0,

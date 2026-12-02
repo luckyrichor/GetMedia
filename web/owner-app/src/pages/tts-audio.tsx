@@ -35,7 +35,7 @@ export function useFilePreview(file: TtsFile, online: boolean, onChanged: () => 
   /** 同一个文件只发一次恢复请求：收起再展开不会重复排队。 */
   const requested = useRef(false);
 
-  // 已暂存或已经拿到传输错误时，旧的「正在准备」必须退场，别盖住结果。
+  // 已缓存或已经拿到传输错误时，旧的「正在准备」必须退场，别盖住结果。
   useEffect(() => {
     if (file.staged || file.transfer_error) setPreparing(false);
   }, [file.staged, file.transfer_error]);
@@ -72,7 +72,7 @@ export function useFilePreview(file: TtsFile, online: boolean, onChanged: () => 
     toggle,
     preparing,
     error,
-    // 已经暂存在服务器上的文件不依赖 Worker 在线，仍可直接播放。
+    // 已经缓存在服务器上的文件不依赖 Worker 在线，仍可直接播放。
     canPlay: file.ready && (file.staged || online),
   };
 }

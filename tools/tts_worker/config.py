@@ -60,6 +60,11 @@ class WorkerConfig:
     upload_timeout: float = 600.0
     finish_retries: int = 5
 
+    # Model catalogue downloads (explicit admin action only).  The flag is
+    # advertised in capabilities so older workers are visible as unsupported.
+    model_downloads: bool = True
+    model_catalog: Path | None = None
+
     # Engine defaults (the values used by the existing Windows pipeline)
     gpu: str = "0"
     cpu_cores: int = 4
@@ -421,6 +426,9 @@ def load_config(env: Mapping[str, str] | None = None) -> WorkerConfig:
             else None
         ),
         allow_external_tools=os.name != "nt" and source.get("GETMEDIA_TTS_ALLOW_EXTERNAL_TOOLS") == "1",
+        model_downloads=source.get("GETMEDIA_TTS_MODEL_DOWNLOADS", "1") not in {"0", "false", "False"},
+        model_catalog=(Path(source["GETMEDIA_TTS_MODEL_CATALOG"])
+                       if source.get("GETMEDIA_TTS_MODEL_CATALOG") else None),
         dir_overrides=dir_overrides,
     )
     config.check_layout()

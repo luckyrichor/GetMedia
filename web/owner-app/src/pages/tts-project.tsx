@@ -109,9 +109,9 @@ function FileRow({ file, online, busy, downloading, onDownload, onRestore, onDel
 }) {
   const preview = useFilePreview(file, online, onChanged);
   const canPreview = isAudio(file.name) && file.ready;
-  // 暂存在服务器上的任何就绪文件都能下载；产物和原始素材（MP4/WAV/ZIP）同一条路径。
+  // 缓存在服务器上的任何就绪文件都能下载；产物和原始素材（MP4/WAV/ZIP）同一条路径。
   const canDownload = file.ready && file.staged && !file.windows_only;
-  // 就绪但没暂存的可以请工作机重新回传；未就绪但已在服务器暂存的输入可以重试上传。
+  // 就绪但没缓存的可以请工作机重新回传；未就绪但已在服务器缓存的输入可以重试上传。
   // 超过单文件上限的只有工作机元数据，既不显示下载也不显示取回，避免伪造一个必然 413 的入口。
   const canRestore = !file.windows_only && (
     (file.ready && !file.staged)
@@ -131,9 +131,9 @@ function FileRow({ file, online, busy, downloading, onDownload, onRestore, onDel
         <div class="tts-file-meta">
           <span title={`${fmtBytes(file.size)}（${file.size.toLocaleString()} 字节）`}>{fmtBytes(file.size)}</span>
           <Status tone={file.ready ? 'good' : 'waiting'}>{file.ready ? '就绪' : '处理中'}</Status>
-          {file.staged && <span class="tts-tag">已暂存</span>}
+          {file.staged && <span class="tts-tag">已缓存</span>}
           {file.windows_only && (
-            <span class="tts-tag" title="文件超过服务器单文件暂存上限，只登记在工作机上，不能下载或取回">仅元数据</span>
+            <span class="tts-tag" title="文件超过服务器单文件缓存上限，只登记在工作机上，不能下载或取回">仅元数据</span>
           )}
         </div>
         {file.transfer_error && (
@@ -449,7 +449,7 @@ export function ProjectCard({ shortId, task, runs, archived, category, badge, ca
       const bytes = await response.arrayBuffer();
       const digest = await sha256Hex(bytes);
       if (bytes.byteLength !== file.size || digest.toLowerCase() !== file.sha256.toLowerCase()) {
-        throw new Error('下载大小或 SHA-256 校验失败，服务器暂存已保留。');
+        throw new Error('下载大小或 SHA-256 校验失败，服务器缓存已保留。');
       }
       if (handle) {
         writable = await handle.createWritable();
@@ -458,9 +458,9 @@ export function ProjectCard({ shortId, task, runs, archived, category, badge, ca
         writable = undefined;
         try {
           await ack(file, bytes.byteLength, digest);
-          flash.show(`已保存「${file.name}」并清理服务器暂存。`);
+          flash.show(`已保存「${file.name}」并清理服务器缓存。`);
         } catch (e) {
-          setErr(`文件已保存，清理服务器暂存失败：${showErr(e)}`);
+          setErr(`文件已保存，清理服务器缓存失败：${showErr(e)}`);
         }
       } else {
         const url = URL.createObjectURL(new Blob([bytes], { type: 'application/octet-stream' }));
@@ -473,7 +473,7 @@ export function ProjectCard({ shortId, task, runs, archived, category, badge, ca
         a.click();
         a.remove();
         setPending({ file, size: bytes.byteLength, sha256: digest, url });
-        flash.show('下载内容已校验。浏览器保存成功后，可确认清理服务器暂存。', 'warn');
+        flash.show('下载内容已校验。浏览器保存成功后，可确认清理服务器缓存。', 'warn');
       }
     } catch (e) {
       await writable?.abort().catch(() => undefined);
@@ -491,7 +491,7 @@ export function ProjectCard({ shortId, task, runs, archived, category, badge, ca
       await ack(pending.file, pending.size, pending.sha256);
       URL.revokeObjectURL(pending.url);
       setPending(null);
-      flash.show('已确认保存，服务器暂存已清理。');
+      flash.show('已确认保存，服务器缓存已清理。');
     } catch (e) {
       setErr(`文件已保存，但通知服务器失败：${showErr(e)}`);
     } finally {
@@ -503,7 +503,7 @@ export function ProjectCard({ shortId, task, runs, archived, category, badge, ca
     if (!pending) return;
     URL.revokeObjectURL(pending.url);
     setPending(null);
-    flash.show('未确认保存：服务器暂存保留，可以稍后重新下载。', 'warn');
+    flash.show('未确认保存：服务器缓存保留，可以稍后重新下载。', 'warn');
   }
 
   async function register() {
@@ -630,11 +630,11 @@ export function ProjectCard({ shortId, task, runs, archived, category, badge, ca
               <strong>已交给浏览器保存：{pending.file.name}（{fmtBytes(pending.size)}）</strong>
               <p class="small" style="margin:6px 0 0">
                 sha256 已核对。请确认浏览器已经把文件保存到本机；只有你点「确认已保存」后，
-                服务器才会删除这份暂存。
+                服务器才会删除这份缓存。
               </p>
               <div class="row-actions">
                 <button type="button" class="btn small" disabled={busy} onClick={() => void confirmSaved()}>
-                  确认已保存，清理服务器暂存
+                  确认已保存，清理服务器缓存
                 </button>
                 <button type="button" class="btn btn-ghost small" disabled={busy} onClick={dismissPending}>
                   还没保存，先别删
@@ -796,7 +796,7 @@ export function ProjectCard({ shortId, task, runs, archived, category, badge, ca
               onConfirm={() => void deleteFile()}
               onCancel={() => setConfirmFile(null)}
             >
-              <p>会删除服务器暂存与工作机上的这份文件；有排队/执行中的任务引用它时服务端会拒绝。</p>
+              <p>会删除服务器缓存与工作机上的这份文件；有排队/执行中的任务引用它时服务端会拒绝。</p>
               <p class="small muted">这一步不可撤销。</p>
             </ConfirmDialog>
           )}

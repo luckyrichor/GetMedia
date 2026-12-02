@@ -195,6 +195,9 @@ class Settings:
     # 令牌只从环境读取，repr 不含值。
     tts_worker_token: str = field(default="", repr=False)
     tts_worker_hosts: tuple = ()
+    # 模型下载目录：为空时按「模块同目录 → 仓库 tools/tts_worker」顺序查找固定的
+    # model-download-catalog.json；浏览器永远拿不到其中的 URL，只有工作机自己解析。
+    tts_model_catalog_path: "Path | None" = None
     # 运维
     deletion_cooldown_days: int = 7
     retention_days: int = 30          # 审计 / 限流 / 活跃明细
@@ -319,6 +322,8 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
         tts_log_tail_chars=_int_env(env, "GETMEDIA_TTS_LOG_CHARS", 16000, 1000, 200000),
         tts_worker_token=env.get("GETMEDIA_TTS_WORKER_TOKEN", ""),
         tts_worker_hosts=tuple(h.strip() for h in env.get("GETMEDIA_TTS_WORKER_HOSTS", "").split(",") if h.strip()),
+        tts_model_catalog_path=(Path(env["GETMEDIA_TTS_MODEL_CATALOG"])
+                                if env.get("GETMEDIA_TTS_MODEL_CATALOG") else None),
         douyin_browser_headless=_bool_env(env, "GETMEDIA_DOUYIN_BROWSER_HEADLESS", True),
         douyin_browser_channel=env.get("GETMEDIA_DOUYIN_BROWSER_CHANNEL", ""),
         mail=load_mail(env),

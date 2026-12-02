@@ -204,7 +204,7 @@ afterEach(() => {
 });
 
 describe('状态栏与项目筛选', () => {
-  test('细状态栏保留 Worker/GPU/队列/暂存/能力；搜索与序号不因隐藏而改变', async () => {
+  test('细状态栏保留 Worker/GPU/队列/缓存/能力；搜索与序号不因隐藏而改变', async () => {
     server(ttsRoutes({
       [STATE]: {
         json: state([
@@ -289,7 +289,7 @@ describe('历史作业', () => {
     await click(rowButton('result.wav', '下载'));
     await until(() => text().includes('已交给浏览器保存：result.wav'));
     expect(calls.some((c) => c.path.endsWith('/ack'))).toBe(false);
-    await click(button('确认已保存，清理服务器暂存'));
+    await click(button('确认已保存，清理服务器缓存'));
     await until(() => calls.some((c) => c.path === '/v2/tts/files/f-out/ack'));
     expect(last('POST', '/v2/tts/files/f-out/ack')!.body).toEqual({ size: 5, sha256: HELLO_SHA });
 
@@ -536,7 +536,7 @@ test('上传保留未提交草稿，改选目标不新建项目，也不发运�
   expect(text()).not.toContain('新建项目草稿');
 });
 
-test('历史产物的下载校验失败时不确认服务器暂存', async () => {
+test('历史产物的下载校验失败时不确认服务器缓存', async () => {
   server(ttsRoutes({
     [STATE]: { json: state([task({ files: [file({ id: 'o1', name: 'out.wav', kind: 'output', size: 8 })] })]) },
     'GET /v2/tts/files/o1/download': { raw: 'tampered' },
@@ -551,7 +551,7 @@ test('历史产物的下载校验失败时不确认服务器暂存', async () =>
   expect(calls.some((item) => item.path.endsWith('/ack'))).toBe(false);
 });
 
-test('ready+staged 的素材与产物都能下载；ready 未暂存取回、未就绪重试；仅元数据不伪造入口', async () => {
+test('ready+staged 的素材与产物都能下载；ready 未缓存取回、未就绪重试；仅元数据不伪造入口', async () => {
   server(ttsRoutes({
     [STATE]: {
       json: state([task({
@@ -600,7 +600,7 @@ test('ready+staged 的素材与产物都能下载；ready 未暂存取回、未�
 
   await click(rowButton('source.mp4', '下载'));
   await until(() => text().includes('已交给浏览器保存：source.mp4'));
-  await click(button('确认已保存，清理服务器暂存'));
+  await click(button('确认已保存，清理服务器缓存'));
   await until(() => calls.some((c) => c.path === '/v2/tts/files/in-staged/ack'));
   expect(last('POST', '/v2/tts/files/in-staged/ack')!.body).toEqual({ size: 5, sha256: HELLO_SHA });
 
@@ -669,6 +669,110 @@ test('模型库三组共用分页：默认 10、下一页与每页 5，刷新后
   await until(() => firstRow().includes('Sep 1') && rows().length === 5);
 });
 
+test('三张模型表都有序号，翻页后从页码偏移继续', async () => {
+  const separation = Array.from({ length: 12 }, (_, i) => ({
+    id: `s${i}`, label: `Sep ${i + 1}`, stems: ['vocals'], architecture: 'VR',
+    files: [{ name: `sep-${i}.onnx`, bytes: 1, role: 'weight' }],
+  }));
+  const voice = Array.from({ length: 12 }, (_, i) => ({ id: `v${i}`, label: `Voice ${i + 1}`, index: true }));
+  const pretrained = Array.from({ length: 12 }, (_, i) => ({
+    id: `p${i}`, label: `Base ${i + 1}`, sample_rate: 40000, architecture: 'HiFi-GAN',
+    g_present: true, d_present: true, compatible: true,
+  }));
+  server(ttsRoutes({
+    [STATE]: { json: state([], { ...CAPS, separation, voice, pretrained }) },
+  }));
+  mount('/tts');
+  await until(() => text().includes('RTX 4090'));
+  await click(button('能力与模型库'));
+  await until(() => text().includes('Sep 10'));
+
+  const tables = document.querySelectorAll<HTMLElement>('.tts-model-table');
+  const serials = (index: number) => Array.from(
+    tables[index].querySelectorAll('.tts-model-row:not(.tts-model-head)'),
+  ).map((row) => row.querySelector('[data-label="序号"]')?.textContent?.trim() ?? '');
+
+  expect(serials(0)).toEqual(['1', '2', '3', '4', '5', '6', '7', '8', '9', '10']);
+  expect(serials(1)[0]).toBe('1');
+  expect(serials(2)[0]).toBe('1');
+
+  await click(button('下一页'));
+  await until(() => text().includes('Sep 11'));
+  expect(serials(0).slice(0, 2)).toEqual(['11', '12']);
+  expect(serials(0)).toHaveLength(10);
+});
+
+test('模型下载：真实字节与百分比、校验中无假进度、只提交 kind/key', async () => {
+  const caps: TtsCapabilities = { ...CAPS, model_downloads: true, separation: [], voice: [], pretrained: [] };
+  const key = 'separation:MDX23C-8KFFT-InstVoc_HQ_2.ckpt';
+  const pairKey = 'pretrained:Beatz Forge:32000';
+  const downloads = {
+    supported: true, worker_catalog_version: 3,
+    items: [
+      {
+        id: 'd1', kind: 'separation', catalog_key: 'separation:UVR-DeNoise.pth',
+        label: 'UVR DeNoise', status: 'downloading',
+        downloaded_bytes: 5 * 1024 ** 2, total_bytes: 20 * 1024 ** 2,
+        error: null, attempts: 1, created_at: 1, updated_at: 1, done_at: null,
+      },
+      {
+        id: 'd2', kind: 'pretrained', catalog_key: pairKey, label: 'Beatz Forge',
+        status: 'validating', downloaded_bytes: 2 * 1024 ** 2, total_bytes: null,
+        error: null, attempts: 1, created_at: 2, updated_at: 2, done_at: null,
+      },
+    ],
+    catalog: [
+      { key, kind: 'separation', label: 'MDX23C', supported: true },
+      { key: pairKey, kind: 'pretrained', label: 'Beatz Forge', sample_rate: 32000, supported: true },
+    ],
+  };
+  server(ttsRoutes({
+    [STATE]: { json: state([], caps) },
+    'GET /v2/tts/downloads': { json: downloads },
+    'POST /v2/tts/downloads': () => {
+      const body = last('POST', '/v2/tts/downloads')?.body as { kind: string; key: string };
+      return {
+        json: {
+          id: 'd3', kind: body.kind, catalog_key: body.key, label: 'MDX23C',
+          status: 'downloading', downloaded_bytes: 1024 ** 2, total_bytes: 4 * 1024 ** 2,
+          error: null, attempts: 1, created_at: 3, updated_at: 3, done_at: null,
+        },
+      };
+    },
+  }));
+  mount('/tts');
+  await until(() => text().includes('RTX 4090'));
+  await click(button('能力与模型库'));
+  await until(() => text().includes('5.0 MB / 20 MB · 25%'));
+
+  expect(text()).toContain('校验中…');
+  // 未知总大小用 indeterminate，不把已下载字节伪装成百分比。
+  const bars = Array.from(document.querySelectorAll('progress.tts-dl-bar')) as HTMLProgressElement[];
+  expect(bars.some((bar) => !bar.hasAttribute('value'))).toBe(true);
+
+  const row = Array.from(document.querySelectorAll('.tts-model-row'))
+    .find((item) => item.textContent?.includes('MDX23C-InstVoc HQ 2'));
+  const buttonEl = Array.from(row?.querySelectorAll('button') ?? [])
+    .find((el) => el.textContent?.trim() === '下载');
+  expect(buttonEl).toBeTruthy();
+  await click(buttonEl!);
+  await until(() => Boolean(last('POST', '/v2/tts/downloads')));
+  expect(last('POST', '/v2/tts/downloads')?.body).toEqual({ kind: 'separation', key });
+  await until(() => text().includes('下载中 1.0 MB / 4.0 MB · 25%'));
+});
+
+test('旧工作机不请求下载接口，也不显示下载按钮', async () => {
+  server(ttsRoutes({ [STATE]: { json: state([], CAPS) } }));
+  mount('/tts');
+  await until(() => text().includes('RTX 4090'));
+  await click(button('能力与模型库'));
+  await until(() => text().includes('MDX23C-InstVoc HQ 2'));
+
+  expect(text()).toContain('当前工作机没有上报模型下载能力');
+  expect(document.querySelectorAll('.tts-dl-start')).toHaveLength(0);
+  expect(calls.some((call) => call.path === '/v2/tts/downloads')).toBe(false);
+});
+
 describe('整体 UI 回归', () => {
   test('状态栏两条真实进度条；能力面板按用途/原始名/速度列模型，不支持底模整行置灰', async () => {
     const caps: TtsCapabilities = {
@@ -716,7 +820,7 @@ describe('整体 UI 回归', () => {
     await until(() => text().includes('RTX 4090'));
     expect(text()).toContain('6.0 GB / 24 GB');
     expect(document.querySelectorAll('progress[aria-label="GPU 显存占用"]').length).toBe(1);
-    expect(document.querySelectorAll('progress[aria-label="暂存占用"]').length).toBe(1);
+    expect(document.querySelectorAll('progress[aria-label="缓存占用"]').length).toBe(1);
 
     await click(button('能力与模型库'));
     await until(() => text().includes('UVR-MDX-NET-Inst_HQ_3.onnx'));

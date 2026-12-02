@@ -323,7 +323,7 @@ describe('预训练底模', () => {
 });
 
 describe('训练结果卡', () => {
-  test('按组小计与总盘占；超过暂存上限只登记元数据', async () => {
+  test('按组小计与总盘占；超过缓存上限只登记元数据', async () => {
     const artifacts: TrainingArtifact[] = [
       artifact('g1', 'model-G.pth', 'g', 1024 ** 2),
       artifact('d1', 'model-D.pth', 'd', 2 * 1024 ** 2),
@@ -348,7 +348,7 @@ describe('训练结果卡', () => {
     expect(text()).toContain('总盘占 135 MB');
     expect(text()).toContain('磁盘剩余 8.0 GB');
     expect(text()).toContain('仅登记元数据');
-    expect(text()).toContain('超过服务端单文件暂存上限（100 MB）');
+    expect(text()).toContain('超过服务端单文件缓存上限（100 MB）');
     expect(text()).toContain('只登记工作机元数据');
     expect(text()).toContain('不会因此判训练失败');
   });
