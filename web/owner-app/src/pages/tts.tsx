@@ -44,7 +44,9 @@ import {
   Status,
   TASK_STATE,
   toParamsPayload,
+  TtsFlash,
   uploadKey,
+  useTtsFlash,
   defaultValues,
   type TtsDraft,
   type TtsDraftUpload,
@@ -152,8 +154,6 @@ export function TtsPage() {
   const [pipeline, setPipeline] = useState<TtsPipeline | null>(null);
   const [pipeWarn, setPipeWarn] = useState('');
   const [err, setErr] = useState('');
-  const [note, setNote] = useState('');
-  const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState(false);
   const [openIds, setOpenIds] = useState<Set<string>>(new Set());
   const [query, setQuery] = useState('');
@@ -170,24 +170,8 @@ export function TtsPage() {
   const manual = useRef(false);
   const uploadingDraft = useRef(false);
   const seq = useRef(0);
-  const noticeTimer = useRef<number | null>(null);
-
-  function showNotice(message: string) {
-    setNotice(message);
-    if (noticeTimer.current !== null) window.clearTimeout(noticeTimer.current);
-    noticeTimer.current = window.setTimeout(() => {
-      noticeTimer.current = null;
-      setNotice('');
-    }, 5000);
-  }
-
-  function dismissNotice() {
-    if (noticeTimer.current !== null) {
-      window.clearTimeout(noticeTimer.current);
-      noticeTimer.current = null;
-    }
-    setNotice('');
-  }
+  const pageFlash = useTtsFlash();
+  const draftFlash = useTtsFlash();
 
   async function load(initial = false, manualLoad = false): Promise<boolean> {
     const mine = ++seq.current;
@@ -238,7 +222,6 @@ export function TtsPage() {
     return () => {
       alive.current = false;
       if (timer.current !== null) window.clearInterval(timer.current);
-      if (noticeTimer.current !== null) window.clearTimeout(noticeTimer.current);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -268,7 +251,8 @@ export function TtsPage() {
     setDraft(newDraft(pipeline?.schema ?? {}));
     setDraftErr('');
     setErr('');
-    setNote('');
+    pageFlash.dismiss();
+    draftFlash.dismiss();
     setDraftOpen(true);
   }
 
@@ -346,7 +330,7 @@ export function TtsPage() {
         if (original.has(kind) && draft.values[kind]) next.values[kind] = draft.values[kind];
       }
       const removed = Object.keys(draft.values).filter((kind) => !kinds.some((k) => k === kind));
-      if (removed.length) showNotice('目标已更改，原目标专用步骤的设置已重置。素材和共有步骤设置已保留。');
+      if (removed.length) draftFlash.show('目标已更改，原目标专用步骤的设置已重置。素材和共有步骤设置已保留。', 'warn');
     }
     setDraft(next);
     if (patch.name) void stageDraft(next);
@@ -374,13 +358,13 @@ export function TtsPage() {
     if (busy || !d.taskId) return;
     const ids = d.uploads.flatMap((upload) => upload.status === 'ready' && upload.fileId ? [upload.fileId] : []);
     if (!ids.length || ids.length !== d.uploads.length || (['cover', 'vocals', 'custom'].includes(d.goal) && ids.length !== 1)) {
-      setDraftErr('请选择当前目标所需且已同步到 Windows 的素材。');
+      setDraftErr('请选择当前目标所需且已同步到工作机的素材。');
       return;
     }
     setBusy(true);
     setDraftErr('');
     setErr('');
-    setNote('');
+    draftFlash.dismiss();
     const taskId = d.taskId;
     try {
       const body: TtsRunBody = {
@@ -405,7 +389,7 @@ export function TtsPage() {
       setQuery('');
       setFilter('all');
       setTargetFilter('all');
-      setNote(`已加入「${GOAL_LABEL[d.goal]}」运行。`);
+      pageFlash.show(`已加入「${GOAL_LABEL[d.goal]}」运行。`);
       await load();
     } catch (error) {
       setDraftErr(showErr(error));
@@ -435,7 +419,7 @@ export function TtsPage() {
     return (
       <>
         <PageHead title="语音合成" />
-        <div class="alert warn">
+        <div class="tts-context">
           <strong>语音合成当前不可用。</strong> {err || '服务端还没有配置 TTS。'}
           <p class="small muted" style="margin:6px 0 0">
             未配置时 `/v2/tts/state` 统一返回 503；这不是页面故障，也不会影响其他栏目。
@@ -529,16 +513,9 @@ export function TtsPage() {
         }
       />
 
-      {notice && (
-        <div class="tts-feedback tts-feedback-notice tts-notice" role="status">
-          <span>{notice}</span>
-          <button type="button" class="tts-notice-close" aria-label="关闭提示"
-                  onClick={dismissNotice}>×</button>
-        </div>
-      )}
-      {note && <div class="tts-feedback tts-feedback-ok" role="status">{note}</div>}
+      {pageFlash.flash && <TtsFlash flash={pageFlash.flash} onClose={pageFlash.dismiss} />}
       {err && <div class="tts-feedback tts-feedback-bad" role="alert">{err}</div>}
-      {pipeWarn && <div class="alert warn small">{pipeWarn}</div>}
+      {pipeWarn && <div class="tts-context small">{pipeWarn}</div>}
 
       <section class="tts-statusbar" aria-label="系统状态">
         <div class="tts-statusbar-head">
@@ -600,8 +577,8 @@ export function TtsPage() {
       </section>
 
       {!worker?.online && (
-        <div class="alert warn small">
-          worker 没有心跳；能力列表可能停在最后一次上报。项目仍可创建与上传，但会停在队列里，等 worker 上线后再执行。
+        <div class="tts-context small">
+          工作机没有心跳；能力列表可能停在最后一次上报。项目仍可创建与上传，但会停在队列里，等工作机上线后再执行。
         </div>
       )}
 
@@ -613,6 +590,7 @@ export function TtsPage() {
             <button type="button" class="tts-draft-close" aria-label="关闭新建项目草稿" title="关闭"
                     disabled={busy} onClick={closeDraft}>×</button>
           </div>
+          {draftFlash.flash && <TtsFlash flash={draftFlash.flash} onClose={draftFlash.dismiss} />}
           <TtsWizard
             mode="draft"
             draft={displayDraft}

@@ -44,6 +44,8 @@ import {
   defaultValues,
   toParamsPayload,
   ttsErrorText,
+  TtsFlash,
+  useTtsFlash,
   type Tone,
   type TtsDraft,
 } from './tts-shared';
@@ -79,17 +81,19 @@ function IconAction({ label, disabled, onClick, children }: {
   children: ComponentChildren;
 }) {
   return (
-    <button
-      type="button"
-      class="tts-icon-btn"
-      aria-label={label}
-      title={label}
-      disabled={disabled}
-      onClick={onClick}
-    >
-      {children}
-      <span class="tts-sr-only">{label}</span>
-    </button>
+    <span class="tts-tip">
+      <button
+        type="button"
+        class="tts-icon-btn"
+        aria-label={label}
+        disabled={disabled}
+        onClick={onClick}
+      >
+        {children}
+        <span class="tts-sr-only">{label}</span>
+      </button>
+      <span class="tts-tip-bubble" role="tooltip">{label}</span>
+    </span>
   );
 }
 
@@ -105,9 +109,14 @@ function FileRow({ file, online, busy, downloading, onDownload, onRestore, onDel
 }) {
   const preview = useFilePreview(file, online, onChanged);
   const canPreview = isAudio(file.name) && file.ready;
-  const canDownload = file.kind === 'output' && file.ready && file.staged;
-  const canRestore = (file.kind === 'output' && file.ready && !file.staged)
-    || (file.kind === 'input' && !file.ready && file.staged && Boolean(file.transfer_error));
+  // 暂存在服务器上的任何就绪文件都能下载；产物和原始素材（MP4/WAV/ZIP）同一条路径。
+  const canDownload = file.ready && file.staged && !file.windows_only;
+  // 就绪但没暂存的可以请工作机重新回传；未就绪但已在服务器暂存的输入可以重试上传。
+  // 超过单文件上限的只有工作机元数据，既不显示下载也不显示取回，避免伪造一个必然 413 的入口。
+  const canRestore = !file.windows_only && (
+    (file.ready && !file.staged)
+    || (file.kind === 'input' && !file.ready && file.staged && Boolean(file.transfer_error))
+  );
   const restoreLabel = file.ready ? '重新获取' : '重试';
   const displayName = audioLabel(file.name);
 
@@ -123,7 +132,9 @@ function FileRow({ file, online, busy, downloading, onDownload, onRestore, onDel
           <span title={`${fmtBytes(file.size)}（${file.size.toLocaleString()} 字节）`}>{fmtBytes(file.size)}</span>
           <Status tone={file.ready ? 'good' : 'waiting'}>{file.ready ? '就绪' : '处理中'}</Status>
           {file.staged && <span class="tts-tag">已暂存</span>}
-          {file.windows_only && <span class="tts-tag">仅元数据</span>}
+          {file.windows_only && (
+            <span class="tts-tag" title="文件超过服务器单文件暂存上限，只登记在工作机上，不能下载或取回">仅元数据</span>
+          )}
         </div>
         {file.transfer_error && (
           <p class="tts-feedback tts-feedback-bad tts-file-error" title={file.transfer_error}>
@@ -254,7 +265,7 @@ function LegacyJobRow({ job, busy, online, onCancel, onRegister }: {
       </div>
       {job.error && (
         <div class="tts-job-error-wrap">
-          <p class={`tts-feedback tts-job-error ${stateTone(job.status) === 'danger' ? 'tts-feedback-bad' : 'tts-feedback-notice'}`}>
+          <p class={`tts-feedback tts-job-error ${stateTone(job.status) === 'danger' ? 'tts-feedback-bad' : 'tts-context'}`}>
             {ttsErrorText(job.error)}
           </p>
           <details class="tts-raw-error">
@@ -293,7 +304,7 @@ export function ProjectCard({ shortId, task, runs, archived, category, badge, ca
   const [busy, setBusy] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [err, setErr] = useState('');
-  const [note, setNote] = useState('');
+  const flash = useTtsFlash();
   const [wizardOpen, setWizardOpen] = useState(false);
   const [draft, setDraft] = useState<TtsDraft>(() => newDraft(schema));
   const [registerFor, setRegisterFor] = useState<TtsJob | null>(null);
@@ -338,7 +349,7 @@ export function ProjectCard({ shortId, task, runs, archived, category, badge, ca
     if (!files || files.length === 0) return;
     setUploading(true);
     setErr('');
-    setNote('');
+    flash.dismiss();
     try {
       for (const f of Array.from(files)) {
         const local = await sha256Hex(await f.arrayBuffer());
@@ -348,7 +359,7 @@ export function ProjectCard({ shortId, task, runs, archived, category, badge, ca
             `「${f.name}」上传后 sha256 不一致（本地 ${local.slice(0, 12)}… / 服务器 ${out.sha256.slice(0, 12)}…），请重新上传。`,
           );
         }
-        setNote(`已上传「${f.name}」（${fmtBytes(out.size ?? f.size)}，sha256 已核对）。等 worker 处理完即可用于任务。`);
+        flash.show(`已上传「${f.name}」（${fmtBytes(out.size ?? f.size)}，sha256 已核对）。等工作机处理完即可用于任务。`);
       }
       await onChanged();
     } catch (e) {
@@ -363,7 +374,7 @@ export function ProjectCard({ shortId, task, runs, archived, category, badge, ca
     if (busy) return;
     setBusy(true);
     setErr('');
-    setNote('');
+    flash.dismiss();
     try {
       const body: TtsRunBody = {
         target: d.goal,
@@ -381,7 +392,7 @@ export function ProjectCard({ shortId, task, runs, archived, category, badge, ca
       await ownerApi.ttsCreateRun(task.id, body);
       setWizardOpen(false);
       setDraft(newDraft(schema));
-      setNote(`已按「${d.gate ? '带试听关卡' : '无试听关卡'}」把「${GOAL_LABEL[d.goal]}」加入队列。`);
+      flash.show(`已按「${d.gate ? '带试听关卡' : '无试听关卡'}」把「${GOAL_LABEL[d.goal]}」加入队列。`);
       await onChanged();
     } catch (e) {
       setErr(showErr(e));
@@ -395,7 +406,7 @@ export function ProjectCard({ shortId, task, runs, archived, category, badge, ca
     setErr('');
     try {
       await ownerApi.ttsCancelJob(job.id);
-      setNote('已请求取消；worker 会在安全点停下。');
+      flash.show('已请求取消；工作机会在安全点停下。');
       await onChanged();
     } catch (e) {
       setErr(showErr(e));
@@ -409,7 +420,9 @@ export function ProjectCard({ shortId, task, runs, archived, category, badge, ca
     setErr('');
     try {
       await ownerApi.ttsRestore(file.id);
-      setNote(file.ready ? `已请求从 Windows 取回「${file.name}」。` : `已重新排队传输「${file.name}」。`);
+      flash.show(file.ready
+        ? `已请求取回「${file.name}」。`
+        : `已重新请求传送「${file.name}」。`);
       await onChanged();
     } catch (e) {
       setErr(showErr(e));
@@ -427,7 +440,7 @@ export function ProjectCard({ shortId, task, runs, archived, category, badge, ca
     if (downloading) return;
     setDownloading(file.id);
     setErr('');
-    setNote('');
+    flash.dismiss();
     let writable: WritableLike | undefined;
     try {
       const picker = (window as WindowWithPicker).showSaveFilePicker;
@@ -445,7 +458,7 @@ export function ProjectCard({ shortId, task, runs, archived, category, badge, ca
         writable = undefined;
         try {
           await ack(file, bytes.byteLength, digest);
-          setNote(`已保存「${file.name}」并清理服务器暂存。`);
+          flash.show(`已保存「${file.name}」并清理服务器暂存。`);
         } catch (e) {
           setErr(`文件已保存，清理服务器暂存失败：${showErr(e)}`);
         }
@@ -460,7 +473,7 @@ export function ProjectCard({ shortId, task, runs, archived, category, badge, ca
         a.click();
         a.remove();
         setPending({ file, size: bytes.byteLength, sha256: digest, url });
-        setNote('下载内容已校验。浏览器保存成功后，可确认清理服务器暂存。');
+        flash.show('下载内容已校验。浏览器保存成功后，可确认清理服务器暂存。', 'warn');
       }
     } catch (e) {
       await writable?.abort().catch(() => undefined);
@@ -478,7 +491,7 @@ export function ProjectCard({ shortId, task, runs, archived, category, badge, ca
       await ack(pending.file, pending.size, pending.sha256);
       URL.revokeObjectURL(pending.url);
       setPending(null);
-      setNote('已确认保存，服务器暂存已清理。');
+      flash.show('已确认保存，服务器暂存已清理。');
     } catch (e) {
       setErr(`文件已保存，但通知服务器失败：${showErr(e)}`);
     } finally {
@@ -490,7 +503,7 @@ export function ProjectCard({ shortId, task, runs, archived, category, badge, ca
     if (!pending) return;
     URL.revokeObjectURL(pending.url);
     setPending(null);
-    setNote('未确认保存：服务器暂存保留，可以稍后重新下载。');
+    flash.show('未确认保存：服务器暂存保留，可以稍后重新下载。', 'warn');
   }
 
   async function register() {
@@ -506,7 +519,7 @@ export function ProjectCard({ shortId, task, runs, archived, category, badge, ca
       await ownerApi.ttsRegister(registerFor.id, n);
       setRegisterFor(null);
       setRegisterName('');
-      setNote(`已排队注册模型「${n}」；元数据由 worker 补齐。`);
+      flash.show(`已排队注册模型「${n}」；元数据由工作机补齐。`);
       await onChanged();
     } catch (e) {
       setErr(showErr(e));
@@ -521,7 +534,7 @@ export function ProjectCard({ shortId, task, runs, archived, category, badge, ca
     setErr('');
     try {
       await ownerApi.ttsDeleteFile(confirmFile.id);
-      setNote(`已排队删除「${confirmFile.name}」；真正删除由 worker 执行。`);
+      flash.show(`已排队删除「${confirmFile.name}」；真正删除由工作机执行。`);
       setConfirmFile(null);
       await onChanged();
     } catch (e) {
@@ -551,7 +564,7 @@ export function ProjectCard({ shortId, task, runs, archived, category, badge, ca
     setErr('');
     try {
       await onArchive(task.id, !archived);
-      setNote(archived ? '已取消归档。' : '已归档，可在「已归档」筛选中查看。');
+      flash.show(archived ? '已取消归档。' : '已归档，可在「已归档」筛选中查看。');
     } catch (e) {
       setErr(showErr(e));
     } finally {
@@ -610,7 +623,7 @@ export function ProjectCard({ shortId, task, runs, archived, category, badge, ca
 
       {open && (
         <div class="tts-task-body" id={`tts-task-${task.id}`}>
-          {note && <div class="tts-feedback tts-feedback-ok" role="status">{note}</div>}
+          {flash.flash && <TtsFlash flash={flash.flash} onClose={flash.dismiss} />}
           {err && <div class="tts-feedback tts-feedback-bad" role="alert">{err}</div>}
           {pending && (
             <div class="alert info">
@@ -665,7 +678,7 @@ export function ProjectCard({ shortId, task, runs, archived, category, badge, ca
               <div class="tts-run-list">
                 {runs.map((run) => (
                   <RunCard key={run.id} run={run} files={task.files} caps={caps} schema={schema}
-                           online={online} onChanged={onChanged} onNote={setNote}
+                           online={online} onChanged={onChanged} onNote={(text, tone) => flash.show(text, tone)}
                            onReselect={() => {
                              const fresh = newDraft(schema, goalOf(run.target));
                              setDraft({ ...fresh, selectedIds: run.input_ids, coverInputId: run.cover_input_id ?? null });
@@ -695,7 +708,7 @@ export function ProjectCard({ shortId, task, runs, archived, category, badge, ca
                     if (original.has(kind) && current.values[kind]) values[kind] = current.values[kind];
                   }
                   const removed = [...original].some((kind) => !kinds.includes(kind));
-                  if (removed) setNote('已重置原目标专用步骤。素材和共有步骤的参数已保留。');
+                  if (removed) flash.show('已重置原目标专用步骤。素材和共有步骤的参数已保留。', 'warn');
                   return { ...current, ...patch, values,
                     coverInputId: patch.goal === 'train_cover' ? current.coverInputId : null,
                     chosenSteps: current.chosenSteps.filter((kind) => kinds.includes(kind)),
@@ -756,7 +769,7 @@ export function ProjectCard({ shortId, task, runs, archived, category, badge, ca
           {registerFor && (
             <Modal title="注册训练模型" onClose={() => setRegisterFor(null)}>
               <p class="small muted">
-                注册成功后，这个训练产物会出现在「音色模型」列表里；元数据由 worker 生成。
+                注册成功后，这个训练产物会出现在「音色模型」列表里；元数据由工作机生成。
               </p>
               <label class="field">
                 <span>模型名</span>
@@ -783,7 +796,7 @@ export function ProjectCard({ shortId, task, runs, archived, category, badge, ca
               onConfirm={() => void deleteFile()}
               onCancel={() => setConfirmFile(null)}
             >
-              <p>会删除服务器暂存与 Windows 上的这份文件；有排队/执行中的任务引用它时服务端会拒绝。</p>
+              <p>会删除服务器暂存与工作机上的这份文件；有排队/执行中的任务引用它时服务端会拒绝。</p>
               <p class="small muted">这一步不可撤销。</p>
             </ConfirmDialog>
           )}

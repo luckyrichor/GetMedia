@@ -47,6 +47,7 @@ import {
   toParamsPayload,
   defaultValues,
   ttsErrorText,
+  type FlashTone,
   type Tone,
 } from './tts-shared';
 
@@ -87,7 +88,7 @@ export function RunCard({ run, files, caps, schema, online, onChanged, onNote, o
   schema: TtsParamSchema;
   online: boolean;
   onChanged: () => Promise<unknown>;
-  onNote: (text: string) => void;
+  onNote: (text: string, tone?: FlashTone) => void;
   onReselect: () => void;
 }) {
   const [open, setOpen] = useState(() => isRunActive(run));

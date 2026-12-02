@@ -85,28 +85,30 @@ export function PreviewButton({ open, preparing, disabled, onToggle }: {
 }) {
   const label = preparing ? '正在准备试听' : open ? '收起试听' : '试听';
   return (
-    <button
-      type="button"
-      class="tts-icon-btn"
-      aria-label={label}
-      title={label}
-      aria-expanded={open}
-      disabled={disabled}
-      onClick={onToggle}
-    >
-      <span class={preparing ? 'tts-spin' : undefined} aria-hidden="true">
-        {preparing ? (
-          <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor"
-               stroke-width="1.8" stroke-linecap="round">
-            <path d="M12 3a9 9 0 1 0 9 9" />
-          </svg>
-        ) : (
-          <svg viewBox="0 0 24 24" width="17" height="17" fill="currentColor">
-            {open ? <path d="M7 5h10v14H7z" /> : <path d="M8 5v14l11-7z" />}
-          </svg>
-        )}
-      </span>
-    </button>
+    <span class="tts-tip">
+      <button
+        type="button"
+        class="tts-icon-btn"
+        aria-label={label}
+        aria-expanded={open}
+        disabled={disabled}
+        onClick={onToggle}
+      >
+        <span class={preparing ? 'tts-spin' : undefined} aria-hidden="true">
+          {preparing ? (
+            <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor"
+                 stroke-width="1.8" stroke-linecap="round">
+              <path d="M12 3a9 9 0 1 0 9 9" />
+            </svg>
+          ) : (
+            <svg viewBox="0 0 24 24" width="17" height="17" fill="currentColor">
+              {open ? <path d="M7 5h10v14H7z" /> : <path d="M8 5v14l11-7z" />}
+            </svg>
+          )}
+        </span>
+      </button>
+      <span class="tts-tip-bubble" role="tooltip">{label}</span>
+    </span>
   );
 }
 
@@ -138,7 +140,7 @@ export function PreviewBody({ file, open, preparing, error }: {
     );
   }
   if (preparing) {
-    return <div class="tts-preview-inline tts-preview-note" role="status">正在准备试听，工作表需要先把文件传上来…</div>;
+    return <div class="tts-preview-inline tts-preview-note" role="status">正在准备试听，工作机需要先把文件传上来…</div>;
   }
   if (error) {
     return <div class="tts-preview-inline tts-preview-note tts-feedback-bad" role="alert">{error}</div>;
@@ -175,9 +177,12 @@ export function TtsAudio({ file, online, onChanged }: {
   const waiting = preparing && !file.transfer_error;
   return (
     <span>
-      <button type="button" class="text-btn small" disabled={waiting || !online} onClick={() => void prepare()}>
-        {waiting ? '等待试听…' : '准备试听'}
-      </button>
+      <span class="tts-tip tts-tip-inline">
+        <button type="button" class="text-btn small" disabled={waiting || !online} onClick={() => void prepare()}>
+          {waiting ? '等待试听…' : '准备试听'}
+        </button>
+        <span class="tts-tip-bubble" role="tooltip">试听</span>
+      </span>
       {error && <small class="field-err" role="alert">{error}</small>}
     </span>
   );

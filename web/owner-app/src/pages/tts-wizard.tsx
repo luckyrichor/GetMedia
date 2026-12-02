@@ -207,7 +207,7 @@ export function TtsWizard({ mode, draft, available, caps, schema, presets, onlin
     || (noVoice ? '还没有可用的音色模型。' : '')
     || (training && !trainValues.name?.trim() ? '请输入登记后的模型名。' : '')
     || baseProblem || workflowIssue || modelIssue
-    || (!online ? 'Worker 离线，暂时不能提交。' : '');
+    || (!online ? '工作机离线，暂时不能提交。' : '');
   const nameBlocked = mode === 'draft' && !nameLocked && Boolean(nameIssue);
   const nextReason = material || (nameBlocked ? nameIssue ?? '' : '');
 
@@ -432,7 +432,7 @@ export function TtsWizard({ mode, draft, available, caps, schema, presets, onlin
           </div>
 
           {noVoice && (
-            <div class="alert warn small" role="alert">
+            <div class="tts-context small" role="alert">
               <strong>还没有可用的音色模型。</strong>{' '}
               可以先用「训练声音模型」训练并登记一个模型。
             </div>

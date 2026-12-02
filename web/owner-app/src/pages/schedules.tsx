@@ -155,10 +155,6 @@ export function SchedulesPage() {
   return (
     <>
       <h1>定时任务</h1>
-      <p class="lead">
-        给一个博主设"每 N 小时/天检查一次，有新作品就建批量任务"。触发只是建任务，
-        下载进度和失败条目去「批量提取」看。下一次执行时间由服务端算，页面只显示。
-      </p>
 
       <div class="panel-card">
         <div class="field-row">

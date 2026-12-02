@@ -349,7 +349,7 @@ describe('训练结果卡', () => {
     expect(text()).toContain('磁盘剩余 8.0 GB');
     expect(text()).toContain('仅登记元数据');
     expect(text()).toContain('超过服务端单文件暂存上限（100 MB）');
-    expect(text()).toContain('只登记 Windows 元数据');
+    expect(text()).toContain('只登记工作机元数据');
     expect(text()).toContain('不会因此判训练失败');
   });
 });

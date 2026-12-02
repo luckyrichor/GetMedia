@@ -28,6 +28,7 @@ import {
   until,
   type Reply,
 } from './harness';
+import { mergeSeparation } from '../src/pages/tts-models';
 
 const HELLO = 'hello';
 const HELLO_SHA = '2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824';
@@ -158,6 +159,20 @@ function segButton(label: string): HTMLButtonElement {
   return el;
 }
 
+function fileRow(name: string): HTMLElement {
+  const row = Array.from(document.querySelectorAll<HTMLElement>('.tts-file-row'))
+    .find((el) => el.textContent?.includes(name));
+  if (!row) throw new Error(`找不到文件行：${name}`);
+  return row;
+}
+
+function rowButton(name: string, label: string): HTMLButtonElement {
+  const el = Array.from(fileRow(name).querySelectorAll<HTMLButtonElement>('button'))
+    .find((b) => b.getAttribute('aria-label') === label || b.textContent?.trim() === label);
+  if (!el) throw new Error(`文件行 ${name} 没有按钮：${label}`);
+  return el;
+}
+
 async function typeInto(el: HTMLInputElement | HTMLTextAreaElement, value: string) {
   await act(async () => {
     el.value = value;
@@ -259,8 +274,9 @@ describe('历史作业', () => {
     expect(text()).toContain('分离音轨');
     expect(text()).not.toContain('已登记');
     expect(button('注册模型')).toBeTruthy();
-    expect(button('下载')).toBeTruthy();
-    expect(button('重新获取')).toBeTruthy();
+    expect(rowButton('source.wav', '下载')).toBeTruthy();
+    expect(rowButton('result.wav', '下载')).toBeTruthy();
+    expect(rowButton('old.wav', '重新获取')).toBeTruthy();
     expect(text()).not.toContain(taskId.slice(0, 8));
     expect(text()).not.toContain(jobId.slice(0, 8));
     expect(text()).not.toContain('任务类型');
@@ -270,15 +286,16 @@ describe('历史作业', () => {
     await until(() => text().includes('TRAIN-LOG'));
     expect(text()).not.toContain('succeeded');
 
-    await click(button('下载'));
+    await click(rowButton('result.wav', '下载'));
     await until(() => text().includes('已交给浏览器保存：result.wav'));
     expect(calls.some((c) => c.path.endsWith('/ack'))).toBe(false);
     await click(button('确认已保存，清理服务器暂存'));
     await until(() => calls.some((c) => c.path === '/v2/tts/files/f-out/ack'));
     expect(last('POST', '/v2/tts/files/f-out/ack')!.body).toEqual({ size: 5, sha256: HELLO_SHA });
 
-    await click(button('重新获取'));
+    await click(rowButton('old.wav', '重新获取'));
     await until(() => calls.some((c) => c.path === '/v2/tts/files/f-restore/restore'));
+    await until(() => text().includes('已请求取回「old.wav」。'));
   });
 });
 
@@ -534,6 +551,124 @@ test('历史产物的下载校验失败时不确认服务器暂存', async () =>
   expect(calls.some((item) => item.path.endsWith('/ack'))).toBe(false);
 });
 
+test('ready+staged 的素材与产物都能下载；ready 未暂存取回、未就绪重试；仅元数据不伪造入口', async () => {
+  server(ttsRoutes({
+    [STATE]: {
+      json: state([task({
+        files: [
+          file({ id: 'in-staged', name: 'source.mp4', kind: 'input', ready: true, staged: true }),
+          file({ id: 'in-remote', name: 'source.wav', kind: 'input', ready: true, staged: false }),
+          file({ id: 'in-retry', name: 'source.zip', kind: 'input', ready: false, staged: true, transfer_error: 'connection reset' }),
+          file({ id: 'out-staged', name: 'mix.wav', kind: 'output', ready: true, staged: true }),
+          file({ id: 'out-remote', name: 'old.wav', kind: 'output', ready: true, staged: false }),
+          file({ id: 'meta', name: 'big.wav', kind: 'output', ready: true, staged: false, windows_only: true }),
+        ],
+        jobs: [],
+      })]),
+    },
+    'GET /v2/tts/files/in-staged/download': { raw: HELLO },
+    'POST /v2/tts/files/in-staged/ack': { json: { ok: true } },
+    'POST /v2/tts/files/in-remote/restore': {},
+    'POST /v2/tts/files/in-retry/restore': {},
+    'POST /v2/tts/files/out-remote/restore': {},
+  }));
+
+  mount('/tts');
+  await until(() => text().includes('旁白第一版'));
+  await expandVisible();
+  await until(() => text().includes('原始素材'));
+
+  expect(rowButton('source.mp4', '下载')).toBeTruthy();
+  expect(rowButton('成品', '下载')).toBeTruthy();
+  expect(rowButton('source.wav', '重新获取')).toBeTruthy();
+  expect(rowButton('old.wav', '重新获取')).toBeTruthy();
+  expect(rowButton('source.zip', '重试')).toBeTruthy();
+
+  // 原生 title 有延迟，改用 TTS 自己的纯 CSS 气泡；aria-label 仍在。
+  expect(rowButton('source.mp4', '下载').getAttribute('title')).toBeNull();
+  expect(rowButton('source.mp4', '下载').parentElement?.querySelector('.tts-tip-bubble')?.textContent)
+    .toBe('下载');
+  expect(rowButton('source.wav', '试听').getAttribute('title')).toBeNull();
+  expect(rowButton('source.wav', '试听').parentElement?.querySelector('.tts-tip-bubble')?.textContent)
+    .toBe('试听');
+
+  const meta = fileRow('big.wav');
+  expect(meta.textContent).toContain('仅元数据');
+  expect(Array.from(meta.querySelectorAll('button'))
+    .some((item) => ['下载', '重新获取', '重试'].includes(item.getAttribute('aria-label') ?? '')))
+    .toBe(false);
+
+  await click(rowButton('source.mp4', '下载'));
+  await until(() => text().includes('已交给浏览器保存：source.mp4'));
+  await click(button('确认已保存，清理服务器暂存'));
+  await until(() => calls.some((c) => c.path === '/v2/tts/files/in-staged/ack'));
+  expect(last('POST', '/v2/tts/files/in-staged/ack')!.body).toEqual({ size: 5, sha256: HELLO_SHA });
+
+  await click(rowButton('source.wav', '重新获取'));
+  await until(() => calls.some((c) => c.path === '/v2/tts/files/in-remote/restore'));
+  await until(() => text().includes('已请求取回「source.wav」。'));
+
+  await click(rowButton('source.zip', '重试'));
+  await until(() => calls.some((c) => c.path === '/v2/tts/files/in-retry/restore'));
+
+  await click(rowButton('old.wav', '重新获取'));
+  await until(() => calls.some((c) => c.path === '/v2/tts/files/out-remote/restore'));
+});
+
+test('分离目录：已安装优先，按实有文件名 / 标签去重，未下载项不混进 caps', () => {
+  const rows = mergeSeparation([
+    {
+      id: 'm1', label: 'ModelA.onnx', stems: ['vocals'], architecture: 'MDX',
+      files: [{ name: 'ModelA.onnx', bytes: 10, role: 'weight' }],
+    },
+    { id: 'm2', label: 'Friendly Voice', stems: [] },
+  ], [
+    { file: 'ModelA.onnx', label: '重复的文件名', architecture: 'MDX' },
+    { file: 'other.bin', label: 'Friendly Voice', architecture: 'VR' },
+    { file: 'new.onnx', label: 'New model', architecture: 'MDX' },
+  ]);
+
+  expect(rows.map((row) => `${row.installed}:${row.file}`)).toEqual([
+    'true:ModelA.onnx', 'true:Friendly Voice', 'false:new.onnx',
+  ]);
+  expect(rows.filter((row) => !row.installed).map((row) => row.label)).toEqual(['New model']);
+});
+
+test('模型库三组共用分页：默认 10、下一页与每页 5，刷新后页码不乱跳', async () => {
+  const separation = Array.from({ length: 12 }, (_, i) => ({
+    id: `s${i}`, label: `Sep ${i + 1}`, stems: ['vocals'], architecture: 'VR',
+    files: [{ name: `sep-${i}.onnx`, bytes: 1, role: 'weight' }],
+  }));
+  const voice = Array.from({ length: 12 }, (_, i) => ({ id: `v${i}`, label: `Voice ${i + 1}`, index: true }));
+  const pretrained = Array.from({ length: 12 }, (_, i) => ({
+    id: `p${i}`, label: `Base ${i + 1}`, sample_rate: 40000, architecture: 'HiFi-GAN',
+    g_present: true, d_present: true, compatible: true,
+  }));
+  server(ttsRoutes({
+    [STATE]: { json: state([], { ...CAPS, separation, voice, pretrained }) },
+  }));
+
+  mount('/tts');
+  await until(() => text().includes('RTX 4090'));
+  await click(button('能力与模型库'));
+  await until(() => text().includes('Sep 10'));
+
+  const table = document.querySelectorAll('.tts-model-table')[0] as HTMLElement;
+  const rows = () => table.querySelectorAll('.tts-model-row:not(.tts-model-head)');
+  const firstRow = () => rows()[0]?.textContent ?? '';
+  expect(rows()).toHaveLength(10);
+
+  await click(button('下一页'));
+  await until(() => firstRow().includes('Sep 11'));
+  expect(rows()).toHaveLength(10);
+
+  await click(button('刷新'));
+  await until(() => firstRow().includes('Sep 11'));
+
+  await choose('每页显示条数', '5 条');
+  await until(() => firstRow().includes('Sep 1') && rows().length === 5);
+});
+
 describe('整体 UI 回归', () => {
   test('状态栏两条真实进度条；能力面板按用途/原始名/速度列模型，不支持底模整行置灰', async () => {
     const caps: TtsCapabilities = {
@@ -592,7 +727,9 @@ describe('整体 UI 回归', () => {
     expect(text()).toContain('测试音色');
     expect(text()).toContain('暂不支持');
     expect(document.querySelector('.tts-model-mono')?.textContent).toContain('UVR-MDX-NET');
-    expect(document.querySelector('.tts-model-row.is-muted')?.textContent).toContain('RefineGAN');
+    const unsupported = Array.from(document.querySelectorAll('.tts-model-row.is-muted'))
+      .find((row) => row.textContent?.includes('RefineGAN'));
+    expect(unsupported?.textContent).toContain('RefineGAN');
   });
 
   test('折叠态显示短 ID/素材数/最近结果/相对时间；六个筛选互斥且分项合计等于全部', async () => {
@@ -758,6 +895,11 @@ describe('整体 UI 回归', () => {
       await click(document.querySelectorAll<HTMLButtonElement>('.tts-stepper-btn')[0]!);
       await click(document.querySelector('[data-goal="vocals"]')!);
       expect(text()).toContain('目标已更改');
+      const draftBox = document.querySelector('.tts-draft') as HTMLElement;
+      const flashBox = draftBox.querySelector('.tts-flash') as HTMLElement;
+      const stepper = draftBox.querySelector('.tts-stepper') as HTMLElement;
+      expect(flashBox.className).toContain('tts-feedback-notice');
+      expect(flashBox.compareDocumentPosition(stepper) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
       expect(document.querySelector('button[aria-label="关闭提示"]')).toBeTruthy();
 
       await click(document.querySelector('button[aria-label="关闭提示"]')!);

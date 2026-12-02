@@ -2107,6 +2107,26 @@ td.zero .bytes-u { color: inherit; }
 .tts-icon-btn:hover:not(:disabled) { color: var(--tts-accent); border-color: var(--tts-accent-line); background: var(--tts-tint); }
 .tts-icon-btn:disabled { opacity: .5; cursor: not-allowed; }
 .tts-icon-btn .tts-spin { display: inline-flex; animation: tts-spin .85s linear infinite; }
+/* TTS 专用即时提示：原生 title 有约 1 秒延迟，这里纯 CSS 立即出现。
+   bubble 不接鼠标事件，鼠标移进去也不会闪烁；没用 JS 延时，也不动全局控件。 */
+.tts-tip { position: relative; display: inline-flex; flex: none; }
+.tts-tip-bubble {
+  position: absolute; right: 0; bottom: calc(100% + 6px);
+  padding: 3px 8px; border-radius: 6px;
+  background: var(--text); color: var(--surface);
+  font-size: .72rem; line-height: 1.4; white-space: nowrap;
+  pointer-events: none; opacity: 0; visibility: hidden;
+  transform: translateY(2px);
+  transition: opacity .1s ease, transform .1s ease;
+  box-shadow: 0 3px 10px rgb(0 0 0 / .16);
+  z-index: 30;
+}
+.tts-tip:hover > .tts-tip-bubble,
+.tts-tip:has(> button:focus-visible) > .tts-tip-bubble {
+  opacity: 1; visibility: visible; transform: translateY(0);
+}
+.tts-tip-inline { vertical-align: middle; }
+.tts-tip-inline > .tts-tip-bubble { left: 0; right: auto; }
 .tts-sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
 .tts-preview-inline { grid-column: 1 / -1; display: flex; align-items: center; gap: 8px; padding-top: 2px; }
 .tts-preview-inline audio { width: 100%; }
@@ -2150,6 +2170,12 @@ td.zero .bytes-u { color: inherit; }
   overflow-wrap: anywhere;
 }
 .tts-page > .tts-feedback { margin-bottom: 12px; }
+/* Context that remains relevant while its condition holds. Transient messages use TtsFlash. */
+.tts-context {
+  margin: 0; padding: 8px 12px; border-radius: 8px; border: 1px solid var(--line);
+  background: var(--bg); color: var(--muted); overflow-wrap: anywhere;
+}
+.tts-context strong { color: var(--text); }
 .tts-feedback-ok { background: var(--tts-good-bg); color: var(--tts-good); }
 .tts-feedback-bad { background: var(--tts-danger-bg); color: var(--tts-danger); }
 .tts-feedback-notice { background: var(--tts-wait-bg); color: var(--tts-wait); }
@@ -2346,6 +2372,9 @@ td.zero .bytes-u { color: inherit; }
 .tts-model-mono { font-family: var(--mono); font-size: .86rem !important; }
 .tts-model-table .tts-tag { margin-inline-start: 6px; }
 .tts-tag { padding: 1px 6px; border-radius: 5px; background: var(--hover); color: var(--muted); font-size: .7rem; font-weight: 650; white-space: nowrap; }
+.tts-tag-good { color: var(--tts-good); background: var(--tts-good-bg); }
+.tts-model-missing { display: block; margin-top: 2px; color: var(--tts-wait); font-size: .74rem; font-weight: 500; }
+.tts-flash { margin: 0; }
 
 /* 窄屏兜底：TTS 工具栏里的筛选段、步骤条都允许换行，不撑宽 .tts-workspace。
    这里用视口查询而不是只靠 container 查询，避免容器宽度计算前的 min-content 把页面顶开。 */

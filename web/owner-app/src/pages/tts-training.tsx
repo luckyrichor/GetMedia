@@ -444,7 +444,7 @@ export function CheckpointReview({
           已选择「{target.label}」。确认后会保留它的完整状态、索引与试听，并清理下面列出的其余文件。
         </p>
       ) : (
-        <div class="tts-feedback tts-feedback-notice">
+        <div class="tts-context">
           <strong>没有选择检查点就是跳过对比。</strong>{' '}
           {lastComplete ? `登记「${lastComplete.label}」（最后一个完整检查点）` : '登记最后一个完整检查点'}，
           标注「未经试听挑选」；所有文件保留，不删任何文件。
@@ -686,7 +686,7 @@ export function TrainingPretrainedField({
       </div>
 
       {selectedMissing.length > 0 || selectedOutsideFilter ? (
-        <div class="alert warn small" role="alert">
+        <div class="tts-context small" role="alert">
           <strong>当前选择的底模不可用于这组采样率与架构。</strong>{' '}
           {selectedOutsideFilter ? '它已被筛选条件排除。' : `缺少 ${selectedMissing.join(' / ')}。`}
           请重新选择，或改成从零训练。
@@ -694,7 +694,7 @@ export function TrainingPretrainedField({
       ) : null}
 
       {incomplete.length > 0 && (
-        <div class="alert warn small" role="alert">
+        <div class="tts-context small" role="alert">
           <strong>这些底模缺少 G 或 D，不会出现在可选列表里，也不会自动联网下载：</strong>
           <ul class="tts-pretrained" aria-label="缺少文件的底模">
             {incomplete.map((item) => {
@@ -851,9 +851,9 @@ export function TrainingResultsCard({
       </p>
 
       {oversized.length > 0 && (
-        <div class="alert warn small" role="alert">
+        <div class="tts-context small" role="alert">
           <strong>有 {oversized.length} 个文件超过服务端单文件暂存上限（{fmtBytes(limit)}）。</strong>{' '}
-          这些文件不能上传，应只登记 Windows 元数据；服务端不会因此判训练失败，也不能绕开上传或暂存限额。
+          这些文件不能上传，应只登记工作机元数据；服务端不会因此判训练失败，也不能绕开上传或暂存限额。
         </div>
       )}
     </section>

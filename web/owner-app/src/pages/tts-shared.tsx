@@ -3,7 +3,7 @@
  * 只放「TTS 自己」的东西：标签、步骤顺序、参数编辑器、草稿的默认值与序列化。
  * 页面、项目卡、Run 卡、向导都从这里拿同一套定义，避免各写一份同义词。
  */
-import { useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import { Select } from '../select';
 import { fmtBytes } from '../ui';
 import type {
@@ -165,6 +165,56 @@ export function stateTone(status: string | null | undefined): Tone {
 
 export function Status({ tone, children }: { tone: Tone; children: string }) {
   return <span class={`tts-status tts-status-${tone}`}>{children}</span>;
+}
+
+export type FlashTone = 'ok' | 'warn';
+export interface FlashMessage { text: string; tone: FlashTone }
+
+/** TTS 自己的即时提示：成功绿色、提醒黄色，可手关，5 秒自动收起。
+ *
+ *  只用于「刚才做了什么」的一次性回执；持续风险（离线、缺文件、超限）仍放在静态
+ *  说明或状态标识里，避免 3 秒轮询时反复弹出同一句话。
+ */
+export function useTtsFlash(timeout = 5000) {
+  const [flash, setFlash] = useState<FlashMessage | null>(null);
+  const timer = useRef<number | null>(null);
+
+  function clearTimer() {
+    if (timer.current !== null) {
+      window.clearTimeout(timer.current);
+      timer.current = null;
+    }
+  }
+
+  function show(text: string, tone: FlashTone = 'ok') {
+    clearTimer();
+    setFlash({ text, tone });
+    timer.current = window.setTimeout(() => {
+      timer.current = null;
+      setFlash(null);
+    }, timeout);
+  }
+
+  function dismiss() {
+    clearTimer();
+    setFlash(null);
+  }
+
+  useEffect(() => clearTimer, []);
+
+  return { flash, show, dismiss };
+}
+
+export function TtsFlash({ flash, onClose }: { flash: FlashMessage; onClose: () => void }) {
+  return (
+    <div
+      class={`tts-feedback tts-notice tts-flash ${flash.tone === 'warn' ? 'tts-feedback-notice' : 'tts-feedback-ok'}`}
+      role="status"
+    >
+      <span>{flash.text}</span>
+      <button type="button" class="tts-notice-close" aria-label="关闭提示" onClick={onClose}>×</button>
+    </div>
+  );
 }
 
 /** 服务端可能把「等关卡确认」写成 waiting / waiting_user / awaiting / gate 之一，页面统一按等待处理。 */
@@ -653,7 +703,7 @@ export function PretrainedList({ caps }: { caps: TtsCapabilities }) {
     return (
       <div class="tts-pretrained empty">
         <strong>没有可用的预训练底模</strong>
-        <span>Worker 没有上报底模清单，训练目标暂时无法提交。</span>
+        <span>工作机没有上报底模清单，训练目标暂时无法提交。</span>
       </div>
     );
   }
