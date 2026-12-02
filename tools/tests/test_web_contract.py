@@ -56,6 +56,8 @@ TTS_ROUTES: set[tuple[str, str]] = {
     ("POST", "/v2/tts/runs/{}/control"),
     ("GET", "/v2/tts/access"),
     ("GET", "/v2/tts/state"),
+    ("GET", "/v2/tts/downloads"),
+    ("POST", "/v2/tts/downloads"),
     ("POST", "/v2/tts/tasks"),
     ("POST", "/v2/tts/tasks/{}/jobs"),
     ("GET", "/v2/tts/jobs/{}"),
