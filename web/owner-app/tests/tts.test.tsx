@@ -689,7 +689,7 @@ test('三张模型表都有序号，翻页后从页码偏移继续', async () =>
 
   const tables = document.querySelectorAll<HTMLElement>('.tts-model-table');
   const serials = (index: number) => Array.from(
-    tables[index].querySelectorAll('.tts-model-row:not(.tts-model-head)'),
+    tables[index]?.querySelectorAll('.tts-model-row:not(.tts-model-head)') ?? [],
   ).map((row) => row.querySelector('[data-label="序号"]')?.textContent?.trim() ?? '');
 
   expect(serials(0)).toEqual(['1', '2', '3', '4', '5', '6', '7', '8', '9', '10']);
