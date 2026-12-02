@@ -658,6 +658,8 @@ export interface TtsFile {
   kind: TtsFileKind;
   job_id: string | null;
   staged: boolean;
+  duration_seconds?: number;
+  windows_only?: boolean;
   transfer_error?: string | null;
 }
 
@@ -694,22 +696,48 @@ export interface TtsTask {
   status: TtsTaskState | string;
 }
 
+export interface TtsModelFile {
+  name: string;
+  bytes: number | null;
+  role: string;
+}
+
 export interface TtsSeparation {
   id: string;
   label: string;
   stems: string[];
+  purpose?: string;
+  purposes?: string[];
+  architecture?: string;
+  usage_hint?: string;
+  size_bytes?: number | null;
+  files?: TtsModelFile[];
 }
 
 export interface TtsVoice {
   id: string;
   label: string;
   index: boolean;
+  reviewed?: boolean | null;
+  inference_bytes?: number | null;
+  training_bytes?: number | null;
+  total_bytes?: number | null;
+  files?: TtsModelFile[];
 }
 
 export interface TtsPretrained {
   id: string;
   label: string;
   sample_rate: number;
+  architecture?: string | null;
+  compatible?: boolean;
+  f0?: boolean | null;
+  builtin?: boolean;
+  g_present?: boolean;
+  d_present?: boolean;
+  available?: boolean;
+  files?: { g: string; d: string };
+  directory?: string;
 }
 
 export interface TtsCapabilities {
@@ -718,6 +746,9 @@ export interface TtsCapabilities {
   pretrained: TtsPretrained[];
   f0_methods: string[];
   formats: string[];
+  model_library_bytes?: number | null;
+  disk_free_bytes?: number | null;
+  min_free_bytes?: number;
 }
 
 export interface TtsWorker {
@@ -737,6 +768,96 @@ export interface TtsJobBody {
   kind: TtsJobKind;
   input_ids: string[];
   params: Record<string, unknown>;
+}
+
+// ---------------- 目标流水线（阶段 1，契约见 .agent-tasks/.../phase1.md） ----------------
+export type TtsGoal = 'train' | 'cover' | 'train_cover' | 'vocals' | 'custom';
+export type TtsPreset = 'fast' | 'standard' | 'quality';
+export type TtsStepKind =
+  | 'separate_vocals' | 'remove_backing' | 'remove_reverb'
+  | 'preview_clip' | 'convert' | 'mix'
+  | 'extract_audio' | 'prepare_dataset' | 'dataset_review' | 'train'
+  | 'checkpoint_compare' | 'register_checkpoint' | 'denoise';
+
+export interface TtsRunStep {
+  id: string;
+  kind: TtsStepKind | string;
+  status: string;
+  params: Record<string, unknown>;
+  input_ids: string[];
+  output_ids: string[];
+  job_id: string | null;
+  error: string | null;
+  /** 关卡结论：skip = 手动跳过，manual = 试听后确认，auto = 关卡关闭自动通过。 */
+  decision?: string | null;
+}
+
+export interface TtsRun {
+  id: string;
+  task_id: string;
+  target: TtsGoal | string;
+  preset: TtsPreset | string;
+  status: string;
+  input_ids: string[];
+  cover_input_id?: string;
+  steps: TtsRunStep[];
+  training_disk_bytes?: number | null;
+  checkpoints?: {
+    id: string;
+    epoch: number;
+    step: number;
+    inference: TtsFile;
+    index: TtsFile;
+    g: TtsFile;
+    d: TtsFile;
+  }[];
+  created_at: number;
+  updated_at: number;
+}
+
+export type TtsParamType = 'number' | 'integer' | 'boolean' | 'model' | 'select' | 'string';
+
+export interface TtsParamSpec {
+  key: string;
+  label: string;
+  type: TtsParamType;
+  default: string | number | boolean | null;
+  min?: number | null;
+  max?: number | null;
+  choices?: (string | { value: string; label: string })[] | null;
+  group?: string | null;
+  arch?: string;
+  level: 'common' | 'advanced';
+  description?: string | null;
+}
+
+export type TtsParamSchema = Partial<Record<TtsStepKind, TtsParamSpec[]>>;
+
+export interface TtsPipeline {
+  runs: TtsRun[];
+  /** 已归档的项目（task id）。 */
+  archived: string[];
+  schema: TtsParamSchema;
+  /** 服务端预设：形状按 target/step 合并，页面只挑认识的部分应用。 */
+  presets?: Record<string, unknown>;
+}
+
+export interface TtsRunBody {
+  target: TtsGoal;
+  preset: TtsPreset;
+  input_ids: string[];
+  cover_input_id?: string;
+  steps?: TtsStepKind[];
+  skip_steps: string[];
+  gate_enabled: boolean;
+  gates?: Partial<Record<'dataset_review' | 'checkpoint_compare' | 'preview_clip', boolean>>;
+  params: Record<string, Record<string, unknown>>;
+}
+
+export interface TtsControlBody {
+  action: 'pause' | 'resume' | 'cancel' | 'retry' | 'continue' | 'skip' | 'preview' | 'cleanup';
+  step_id?: string;
+  params?: Record<string, unknown>;
 }
 
 /** 大上传/下载不走 `createApi`（它只处理 JSON 与 FormData），这里保留裸 fetch：
@@ -1073,7 +1194,23 @@ export const ownerApi = {
   /** 原始字节下载：调用方负责校验 sha256、落盘与 ack。 */
   ttsDownload: (fileId: string) =>
     rawRequest(`/v2/tts/files/${encodeURIComponent(fileId)}/download`),
+
+  // ---------- 目标流水线（阶段 1） ----------
+  ttsPipeline: () => api.request<TtsPipeline>('GET', '/v2/tts/pipeline'),
+  ttsRun: (runId: string) =>
+    api.request<TtsRun>('GET', `/v2/tts/runs/${encodeURIComponent(runId)}`),
+  /** 只会在这里真正创建 Run；向导里的草稿不碰服务端。 */
+  ttsCreateRun: (taskId: string, body: TtsRunBody) =>
+    api.request<TtsRun>('POST', `/v2/tts/tasks/${encodeURIComponent(taskId)}/runs`, body),
+  ttsArchiveTask: (taskId: string, archived: boolean) =>
+    api.request<{ ok: boolean }>('POST', `/v2/tts/tasks/${encodeURIComponent(taskId)}/archive`, { archived }),
+  ttsControlRun: (runId: string, body: TtsControlBody) =>
+    api.request<TtsRun>('POST', `/v2/tts/runs/${encodeURIComponent(runId)}/control`, body),
 };
+
+/** 试听：经鉴权的可 Range 音频流，不会消费暂存、不发 ACK。 */
+export const ttsFilePreviewUrl = (fileId: string) =>
+  `${BASE}/api/v2/tts/files/${encodeURIComponent(fileId)}/preview`;
 
 /** AI 产物与源视频：直接交给 `<video>` 播，不经过 fetch。 */
 export const recreationVideoUrl = (id: number, rid: number) => `${BASE}/api/v2/recreations/${id}/runs/${rid}/video`;

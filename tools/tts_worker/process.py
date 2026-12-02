@@ -223,6 +223,7 @@ class ProcessRunner:
         cancel_event: threading.Event | None = None,
         poll_interval: float = 0.15,
         total_epochs: int | None = None,
+        progress_passes: int = 1,
     ):
         self.log_path = Path(log_path)
         self.tail_chars = tail_chars
@@ -230,7 +231,7 @@ class ProcessRunner:
         self.phase = phase
         self.cancel_event = cancel_event
         self.poll_interval = poll_interval
-        self._parser = ProgressParser(total_epochs)
+        self._parser = ProgressParser(total_epochs, passes=progress_passes)
         self._last_reported = -1.0
 
     def run(

@@ -39,6 +39,8 @@ GetMedia 管理台的「语音合成」页供 `luckyrichor` 管理员使用。Wi
 | `GETMEDIA_TTS_TEMP_DIR` | `<work>\temp` |
 | `GETMEDIA_TTS_CACHE_DIR` | `<work>\cache` |
 
+可用 `GETMEDIA_TTS_MIN_FREE_MB` 设置工作机低磁盘空间阈值，默认 2048 MiB。
+
 - 相对路径按 TTS 根目录展开，例如 `GETMEDIA_TTS_TASKS_DIR=data\tasks` 即 `E:\TTS\data\tasks`；也可写同盘符的绝对路径。
 - 所有覆盖值都必须位于 `GETMEDIA_TTS_ROOT` 之下，不能等于根目录本身，也不能跨盘符。越界、符号链接或 Windows 重解析点（含 junction）会在启动建目录之前报配置错误，Worker 直接退出，不会先创建一半目录。
 - `tasks` 与 `models` 不得彼此相等、互相包含，也不得与 `run`、`work`、`temp`、`cache`、`imports`、`logs` 相等或嵌套。任务目录由 Worker 写入，模型库只允许「登记」写入，两者必须隔离；`work` 内的 `temp`、`cache`、`imports` 属正常布局，仍然允许。
@@ -72,3 +74,26 @@ GetMedia 管理台的「语音合成」页供 `luckyrichor` 管理员使用。Wi
 Windows 的 `task.json`、`jobs/<ID>/job.json` 与原始文件是恢复来源。服务器索引丢失时，备份损坏索引，重新启动 Worker 上报当前 Windows 清单，再检查页面的任务、作业和文件。暂存内容可以按需重新获取。
 
 完全移除 Windows 功能时，运行 `powershell -NoProfile -File E:\TTS\worker\tts_worker\install-worker.ps1 -Remove`，确认任务和进程已停止，再按需要备份并清理 `E:\TTS`。TX 侧停用 TTS 传输和 API 环境覆盖，恢复旧 release、旧 owner 产物及旧 Nginx 片段，再做 API、网页与 Nginx 健康检查。最后按需归档或清理 TTS 独立索引和暂存。上线和现场回退信息记录在 Windows 的进展文件。
+
+## 目标流水线运行与恢复
+
+- 管理台语音合成页支持训练声音模型、用已有模型翻唱、训练并翻唱、只处理人声，以及按固定顺序选择步骤的自定义流程。训练并翻唱使用项目中明确选定的歌曲，登记的本次模型自动接入转换。
+- 项目文件和运行记录以工作机为准。上传后先校验大小和 SHA-256。项目文件在 `tasks/<项目>/input/` 与 `jobs/<作业>/output/` 下，`task.json`、`job.json` 和 `runs/<运行>.json` 保留清单、结果和人工决定。服务器索引用于调度与查询，工作机重新登记时可补齐索引，原有运行中的步骤按中断恢复。归档只影响列表可见性。
+- 等待质检、对比或试听的运行释放工作机，由管理员继续或跳过。切片排除只改变训练输入。训练作业保留各保存点的 G/D 与推理权重，索引、切片、事件日志同样在工作机保存。只有二次确认后，先复制登记并验证权重与索引，再清理所列的其他检查点。跳过对比会登记最后一个完整保存点，保留所有检查点。
+- 内置底模位于 `applio/rvc/models/pretraineds/`。HiFi-GAN f0 有 32、40、48 kHz。RefineGAN 有 24、32 kHz，训练 CLI 可选择 32 kHz 的配对，24 kHz 只在库存列出。自定义模型使用 E 盘内白名单登记与扫描。配对文件缺失时可在提交前看到缺件。
+- 8 GB 显存参照使用 40 kHz、HiFi-GAN、RMVPE 和 34.84 秒有效人声。batch 2 与 4 的实测整卡峰值分别为 5743 与 5448 MiB，首轮约 8 分钟，包含冷启动。默认 batch 2，普通素材的耗时和显存峰值须按实际长度、采样率及模型复测。完整训练状态常大于 100 MiB，工作机上报其元数据和真实字节数，下载仍受服务器暂存配置限制。
+- Windows Worker 仍需现有 NVIDIA 驱动和 CUDA 运行库、Tailscale 私有连通，以及 Windows 任务计划与进程树控制。Applio、Python 环境、Torch/FAISS、audio-separator、FFmpeg 和业务缓存均在 `E:\TTS` 内。部署验收使用现有 SSH 别名，Worker 正常运行只发起出站连接。
+
+## 更新、回退与彻底移除
+
+1. 更新前确认 Windows Worker 无活跃 GPU 作业，服务器 TTS 作业及动作队列为空。备份服务器 TTS SQLite（用 SQLite 的 backup API）、管理台静态文件、服务器 TTS 源文件及工作机 Worker 包。发布记录保存实际源提交与回退入口。
+2. 上传新 Worker 包到 `E:\TTS` 内独立目录。只暂停已有的 `GetMedia-TTS-Worker`，替换 Worker 包后恢复原计划任务。保留原任务与配置、模型、任务目录。
+3. 将服务器 TTS 模块放入独立 release 并切换 `/opt/getmedia/current`。重新启动加载该模块的 GetMedia API 和 TTS 传输，管理台资源先增量上传再交换入口 HTML。验证 Worker 心跳、原有页面与公开 API、TTS 鉴权以及旧数据。附在发布记录的回退入口会恢复原 release、原入口和原 Worker 包。生产新增的任务文件始终保留。
+4. 完全移除前先备份或导出所需成果。Windows 用一条命令撤销启动项及进程：
+
+   ```powershell
+   powershell -NoProfile -File E:\TTS\worker\tts_worker\install-worker.ps1 -Remove
+   ```
+
+   确认 `GetMedia-TTS-Worker` 已不存在后，可按需要移除 `E:\TTS`。原 UVR5 / Applio 安装不受影响。
+5. 服务器管理员按 `deploy/rollback-tts.sh` 或实际发布的回退记录关闭 TTS 传输、去除 TTS API 环境覆盖，恢复对应的 owner 与边缘配置。验证公开和管理台已有功能后，可归档独立的 TTS SQLite 与暂存目录。主库与其他应用资料继续使用原位置。

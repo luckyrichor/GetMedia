@@ -27,14 +27,14 @@ import { AgentPage } from './pages/agent';
 import { PlatformsPage } from './pages/platforms';
 import { MaintenancePage } from './pages/maintenance';
 import { AiPage } from './pages/ai';
-import { TtsPage } from './pages/tts';
+import { TtsHost } from './pages/tts-host';
 import { AccountsPage } from './pages/accounts';
 import { InvitesPage } from './pages/invites';
 
 /** 栏目路径 → 真实页面。十二个栏目都已接完；漏注册的栏目会落到 `Placeholder`（列出接口与"还差什么"）。
  *  `/accounts`、`/invites`、`/feedback`、`/maintenance` 只有 admin 能看到导航；
  *  `/tts` 更进一步，只对 admin 且 login_name=luckyrichor 开放。页面本身也会再拦一道。 */
-const PAGES: Record<string, () => JSX.Element> = {
+const PAGES: Record<string, () => JSX.Element | null> = {
   '/accounts': AccountsPage,
   '/invites': InvitesPage,
   '/feedback': FeedbackPage,
@@ -46,7 +46,7 @@ const PAGES: Record<string, () => JSX.Element> = {
   '/platforms': PlatformsPage,
   '/maintenance': MaintenancePage,
   '/ai': AiPage,
-  '/tts': TtsPage,
+  '/tts': TtsHost,
 };
 
 type Gate =

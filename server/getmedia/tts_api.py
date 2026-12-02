@@ -44,6 +44,31 @@ class AckBody(BaseModel):
     sha256: str = Field(min_length=64, max_length=64)
 
 
+class RunBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    target: str = Field(min_length=1, max_length=16)
+    preset: str = Field(default="standard", max_length=16)
+    input_ids: list[str] = Field(min_length=1, max_length=16)
+    cover_input_id: str | None = Field(default=None, max_length=64)
+    steps: list[str] | None = Field(default=None, max_length=12)
+    skip_steps: list[str] = Field(default_factory=list, max_length=8)
+    gate_enabled: bool = True
+    gates: dict | None = None
+    params: dict = Field(default_factory=dict)
+
+
+class ArchiveBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    archived: bool
+
+
+class ControlBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    action: str = Field(min_length=1, max_length=16)
+    step_id: str | None = Field(default=None, max_length=64)
+    params: dict | None = None
+
+
 def register(app, guard, clock) -> TtsService:
     settings = app.state.settings
     engine = make_tts_engine(settings) if settings.tts_enabled else None
@@ -135,6 +160,54 @@ def register(app, guard, clock) -> TtsService:
         except TtsError as exc:
             _err(exc)
 
+    # ---------- 目标流水线 ----------
+    @app.get("/v2/tts/pipeline")
+    def pipeline(_ctx=Depends(configured)):
+        try:
+            return service.pipeline()
+        except TtsError as exc:
+            _err(exc)
+
+    @app.get("/v2/tts/runs/{run_id}")
+    def get_run(run_id: str, _ctx=Depends(configured)):
+        try:
+            return service.get_run(run_id)
+        except TtsError as exc:
+            _err(exc)
+
+    @app.post("/v2/tts/tasks/{task_id}/runs", status_code=201)
+    def create_run(task_id: str, body: RunBody, _ctx=Depends(configured)):
+        try:
+            return service.create_run(task_id, body.model_dump())
+        except TtsError as exc:
+            _err(exc)
+
+    @app.post("/v2/tts/tasks/{task_id}/archive")
+    def archive_task(task_id: str, body: ArchiveBody, _ctx=Depends(configured)):
+        try:
+            return service.archive_task(task_id, body.archived)
+        except TtsError as exc:
+            _err(exc)
+
+    @app.post("/v2/tts/runs/{run_id}/control")
+    def control_run(run_id: str, body: ControlBody, _ctx=Depends(configured)):
+        try:
+            return service.control_run(run_id, body.action, body.step_id, body.params)
+        except TtsError as exc:
+            _err(exc)
+
+    @app.get("/v2/tts/files/{file_id}/preview")
+    def preview_file(file_id: str, _ctx=Depends(configured)):
+        try:
+            path, info, media_type = service.preview_path(file_id)
+        except TtsError as exc:
+            _err(exc)
+        except FileNotFoundError:
+            raise ApiError(409, "file_not_staged", "文件尚未同步到服务器") from None
+        return FileResponse(path, media_type=media_type, filename=info["name"] or info["id"],
+                            content_disposition_type="inline",
+                            headers={"Accept-Ranges": "bytes", "Cache-Control": "no-store"})
+
     # ---------- 文件 ----------
     @app.post("/v2/tts/files/{file_id}/restore", status_code=202)
     def restore_file(file_id: str, _ctx=Depends(configured)):
@@ -175,4 +248,5 @@ def register(app, guard, clock) -> TtsService:
     return service
 
 
-__all__ = ["register", "TaskBody", "JobBody", "RegisterBody", "AckBody"]
+__all__ = ["register", "TaskBody", "JobBody", "RegisterBody", "AckBody",
+           "RunBody", "ArchiveBody", "ControlBody"]

@@ -16,15 +16,34 @@ from urllib.error import HTTPError
 from urllib.parse import urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, HTTPSHandler, ProxyHandler, Request, build_opener
 from uuid import uuid4
+import wave
 
 from .config import load_config
 from .engine_tasks import JobCancelled, run_engine
-from .manifest import TaskStore, default_file_path, now_epoch
+from .manifest import ManifestError, TaskStore, default_file_path, now_epoch
 from .models import ModelRegistry
-from .paths import WorkerLock, assert_chain_safe, ensure_dir, resolve_transfer_path, sha256_file
+from .paths import (PathSafetyError, WorkerLock, assert_chain_safe, ensure_dir, is_reparse_point,
+                    resolve_transfer_path, sha256_file)
 
 
 log = logging.getLogger("getmedia.tts")
+
+
+def store_run_snapshots(store: TaskStore, snapshots) -> list[dict]:
+    """Write Run snapshots delivered by poll/heartbeat; return ACKs for saved versions."""
+    acks: dict[str, int] = {}
+    if not isinstance(snapshots, list):
+        return []
+    for raw in snapshots[:100]:
+        try:
+            saved = store.save_run_snapshot_payload(raw)
+        except (ManifestError, PathSafetyError, OSError, ValueError, KeyError):
+            # Invalid or for a task this worker does not have yet: leave unacked,
+            # the server keeps it pending and sends it again later.
+            continue
+        run_id = saved["run_id"]
+        acks[run_id] = max(acks.get(run_id, 0), saved["version"])
+    return [{"run_id": run_id, "version": version} for run_id, version in acks.items()]
 
 
 class TransportError(RuntimeError):
@@ -85,14 +104,36 @@ class Worker:
         self.boot = uuid4().hex
         self.client = Transport(config, self.boot)
         self.store = TaskStore(config.tasks_dir)
-        self.models = ModelRegistry(config.models_dir)
+        self.models = ModelRegistry(config.models_dir,
+                                    applio_root=config.applio_root,
+                                    root=config.root)
         self.cancel = threading.Event()
         self.stop = threading.Event()
         self.active = threading.Event()
         self.lost = threading.Event()
         self.caps_lock = threading.Lock()
         self.caps = {}
+        self.acks_lock = threading.Lock()
+        self.run_acks: dict[str, int] = {}
         self.last_contact = time.monotonic()
+        self.last_model_scan = 0.0
+
+    def take_run_acks(self) -> list[dict]:
+        with self.acks_lock:
+            return [{"run_id": run_id, "version": version}
+                    for run_id, version in sorted(self.run_acks.items())]
+
+    def drop_run_acks(self, sent: list[dict]) -> None:
+        with self.acks_lock:
+            for item in sent:
+                if self.run_acks.get(item["run_id"]) == item["version"]:
+                    self.run_acks.pop(item["run_id"], None)
+
+    def remember_snapshots(self, snapshots) -> None:
+        for ack in store_run_snapshots(self.store, snapshots):
+            with self.acks_lock:
+                if ack["version"] >= self.run_acks.get(ack["run_id"], -1):
+                    self.run_acks[ack["run_id"]] = ack["version"]
 
     def telemetry(self):
         data = {"gpu": None}
@@ -114,16 +155,23 @@ class Worker:
 
     def refresh(self):
         caps = self.models.capabilities()
-        caps["f0_methods"] = ["rmvpe", "crepe", "fcpe"]
         caps["formats"] = [fmt.lower() for fmt in caps["formats"]]
+        caps["min_free_bytes"] = self.config.min_free_bytes
         with self.caps_lock:
             self.caps = caps
+        self.last_model_scan = time.monotonic()
 
     def heartbeat(self):
         while not self.stop.wait(self.config.heartbeat_interval):
+            sent = self.take_run_acks()
+            payload = self.telemetry()
+            if sent:
+                payload["run_acks"] = sent
             try:
-                result = self.client.json("/heartbeat", self.telemetry())
+                result = self.client.json("/heartbeat", payload)
                 self.last_contact = time.monotonic()
+                self.drop_run_acks(sent)
+                self.remember_snapshots(result.get("runs"))
                 if result.get("cancel_requested") and self.active.is_set():
                     self.cancel.set()
             except (OSError, ValueError, TransportError) as exc:
@@ -150,13 +198,17 @@ class Worker:
 
     def transfer_input(self, action, task, file):
         folder = self.store.find_dir(task["id"])
-        relative = default_file_path(file["id"], file["name"])
+        present = self.store.find_file(self.store.load(task["id"]) or {}, file["id"])
+        relative = present["path"] if present else default_file_path(file["id"], file["name"])
         path = resolve_transfer_path(folder, relative)
         expected = file["sha256"]
         expected_size = file["size"]
         if not 0 < expected_size <= self.config.max_input_bytes:
             raise ValueError("文件大小超限")
-        if not path.is_file() or path.stat().st_size != expected_size or sha256_file(path) != expected:
+        if path.exists() and (not path.is_file() or path.stat().st_size != expected_size
+                              or sha256_file(path) != expected):
+            raise ValueError("已有同路径文件，校验不一致，已保留原件")
+        if not path.is_file():
             ensure_dir(path.parent)
             temporary = path.with_name("." + path.name + ".part")
             assert_chain_safe(folder, temporary)
@@ -183,7 +235,8 @@ class Worker:
         tid, jid = task["id"], job["id"]
         previous = self.store.find_job(task, jid)
         if previous and previous["status"] in {"succeeded", "failed", "cancelled", "interrupted"}:
-            return {"status": previous["status"], "error": previous["error"], "outputs": previous["outputs"]}
+            return {"status": previous["status"], "error": previous["error"], "outputs": previous["outputs"],
+                    **({"disk_bytes": previous["disk_bytes"]} if "disk_bytes" in previous else {})}
         manifest = self.store.add_or_update_job(tid, {**job, "status": "preparing"})
         folder = self.store.job_dir(tid, jid)
         log_path = folder / "log.txt"
@@ -213,21 +266,42 @@ class Worker:
         try:
             paths = [self.store.resolve_file(task, fid) for fid in manifest["input_ids"]]
             self.store.update_job(tid, jid, status="running", started_at=now_epoch())
-            artifacts = run_engine(self.config, self.models, job, paths, folder, self.cancel, progress)
+            is_registration = job["kind"] == "register_checkpoint"
+            engine_paths = paths[:4] if is_registration else paths
+            artifacts = run_engine(self.config, self.models, job, engine_paths, folder, self.cancel, progress)
+            if is_registration:
+                if self.cancel.is_set():
+                    raise JobCancelled("作业已取消")
+                params = job["params"]
+                if len(paths) > 4:
+                    artifacts.extend(self.store.clean_checkpoints(
+                        tid, jid, manifest["input_ids"][:4], params["cleanup_ids"],
+                        confirmed_by=params["confirmed_by"], expected_files=params["cleanup_files"],
+                    ))
+                self.refresh()
             self.store.update_job(tid, jid, status="uploading_result")
             for artifact in artifacts:
                 file = {"id": uuid4().hex, "name": artifact.name,
                         "path": artifact.relative_to(self.store.find_dir(tid)).as_posix(),
                         "size": artifact.stat().st_size, "sha256": sha256_file(artifact),
                         "kind": "output", "job_id": jid, "ready": True, "staged": False}
+                if job["kind"] == "prepare_dataset" and artifact.suffix.lower() == ".wav":
+                    try:
+                        with wave.open(str(artifact), "rb") as audio:
+                            file["duration_seconds"] = audio.getnframes() / audio.getframerate()
+                    except (OSError, EOFError, wave.Error):
+                        log.warning("无法读取训练片段的时长：%s", artifact.name)
                 self.store.add_or_update_file(tid, file)
                 outputs.append(file)
             self.store.update_job(tid, jid, outputs=outputs)
             try:
                 self.report(action, status="uploading_result", progress=98, phase="回传产物", outputs=outputs)
+                transfer_cap = job.get("transfer_limit_bytes")
                 for file in outputs:
                     if self.cancel.is_set():
                         raise JobCancelled("作业已取消")
+                    if isinstance(transfer_cap, int) and file["size"] > transfer_cap:
+                        continue
                     self.client.upload(action, file, self.store.resolve_file(self.store.load(tid), file["id"]))
             except (OSError, TransportError) as exc:
                 error = f"已在 Windows 保存，可重新获取。回传失败（{getattr(exc, 'status', '连接中断')}）"
@@ -244,9 +318,22 @@ class Worker:
                 self.report(action, log=stream.read(16000).decode("utf-8", "replace"))
         except (OSError, TransportError, ValueError):
             pass
+        metrics = {}
+        if job["kind"] == "train" and job["params"].get("_pipeline") and status == "succeeded":
+            try:
+                total = 0
+                for directory, folders, names in os.walk(folder):
+                    folders[:] = [name for name in folders if not is_reparse_point(Path(directory) / name)]
+                    for name in names:
+                        path = Path(directory) / name
+                        assert_chain_safe(folder, path)
+                        total += path.stat().st_size
+                metrics["disk_bytes"] = total
+            except (OSError, PathSafetyError):
+                log.warning("无法读取训练作业磁盘占用，作业 %s", jid)
         self.store.update_job(tid, jid, status=status, phase=status, error=error, ended_at=now_epoch(),
-                              progress=100 if status == "succeeded" else None, outputs=outputs)
-        return {"status": status, "error": error, "outputs": outputs}
+                              progress=100 if status == "succeeded" else None, outputs=outputs, **metrics)
+        return {"status": status, "error": error, "outputs": outputs, **metrics}
 
     def dispatch(self, action):
         task = action["task"]
@@ -257,6 +344,8 @@ class Worker:
         if local is None and kind in {"task", "upload"}:
             local = self.store.create_task(tid, task["name"])
         if kind == "task":
+            if isinstance(task.get("archived"), bool) and local.get("archived") != task["archived"]:
+                self.store.save({**local, "archived": task["archived"]})
             return {"status": "succeeded"}
         if kind == "delete_task":
             self.store.delete_task(tid)
@@ -304,8 +393,17 @@ class Worker:
                         for index in range(0, len(inventory), 100):
                             self.client.json("/inventory", {"tasks": inventory[index:index + 100]})
                         announced = True
-                    response = self.client.json("/poll", self.telemetry())
+                    if time.monotonic() - self.last_model_scan >= self.config.heartbeat_interval * 3:
+                        self.refresh()
+                    sent = self.take_run_acks()
+                    payload = self.telemetry()
+                    if sent:
+                        payload["run_acks"] = sent
+                    response = self.client.json("/poll", payload)
                     self.last_contact = time.monotonic()
+                    self.drop_run_acks(sent)
+                    # Run/Step 快照和作业动作同一次 poll 下发；等待关卡不会因此入队。
+                    self.remember_snapshots(response.get("runs"))
                     action = response.get("action")
                     if action is None:
                         self.stop.wait(self.config.poll_interval)

@@ -145,14 +145,16 @@ class ProgressParser:
     It does not invent progress: ``None`` means "no measurable progress yet".
     """
 
-    def __init__(self, total_epochs: int | None = None) -> None:
+    def __init__(self, total_epochs: int | None = None, *, passes: int = 1) -> None:
         self.total_epochs = total_epochs
         self.percent: float | None = None
         self.epoch: tuple[int, int] | None = None
         self.last_loss: float | None = None
         self.last_line: str = ""
         self.last_update: float = 0.0
-        self._monotonic_window: deque[float] = deque(maxlen=8)
+        self._passes = passes
+        self._pass_number = 0
+        self._pass_progress = 0.0
 
     def observe(self, line: str) -> float | None:
         cleaned = strip_ansi(line).strip()
@@ -192,6 +194,12 @@ class ProgressParser:
 
         if value is not None:
             value = max(0.0, min(100.0, value))
+            if self._passes > 1:
+                if self._pass_progress >= 99 and value <= 10 and self._pass_number < self._passes - 1:
+                    self._pass_number += 1
+                    self._pass_progress = 0.0
+                self._pass_progress = max(self._pass_progress, value)
+                value = (100 * self._pass_number + self._pass_progress) / self._passes
             self.percent = value
             self.last_update = time.monotonic()
         return value

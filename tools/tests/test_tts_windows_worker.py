@@ -26,7 +26,7 @@ def test_unicode_upload_has_safe_unique_disk_name(tmp_path):
     first = default_file_path("a" * 32, "声源 音频.wav")
     second = default_file_path("b" * 32, "声源 音频.wav")
     assert first != second
-    assert resolve_transfer_path(tmp_path, first).name.endswith("声源 音频.wav")
+    assert resolve_transfer_path(tmp_path, first).name == f'{"a" * 32}.wav'
     assert sanitize_component("CON").upper() != "CON"
     assert sanitize_component("  练习: 1. ") == "练习_ 1"
 
@@ -515,3 +515,46 @@ def test_video_without_audio_reports_a_clear_error():
 
     result = ProcessResult(argv=["ffmpeg"], returncode=1, tail="Stream map '0:a:0' matches no streams.")
     assert "没有可用的音轨" in explain_failure("提取视频音轨", result)
+
+
+def test_confirmed_checkpoint_cleanup_keeps_selected_and_stops_on_mismatch(tmp_path):
+    from tools.tts_worker.paths import sha256_file
+
+    store = TaskStore(tmp_path / "tasks")
+    tid, train_id, cleanup_id = "a" * 32, "b" * 32, "c" * 32
+    store.create_task(tid, "训练验收")
+    store.add_or_update_job(tid, {"id": train_id, "kind": "train", "status": "succeeded"})
+    store.add_or_update_job(tid, {"id": cleanup_id, "kind": "register_checkpoint", "status": "running"})
+    task = store.find_dir(tid)
+    outputs = store.job_dir(tid, train_id) / "output"
+    names = ("voice_1e_8s.pth", "voice.index", "G_8.pth", "D_8.pth",
+             "voice_2e_16s.pth", "G_16.pth", "D_16.pth")
+    entries = []
+    for number, name in enumerate(names, start=1):
+        asset = outputs / name
+        asset.write_bytes(name.encode())
+        entry = {"id": f"{number:032x}", "name": name, "path": asset.relative_to(task).as_posix(),
+                 "size": asset.stat().st_size, "sha256": sha256_file(asset), "ready": True,
+                 "kind": "output", "job_id": train_id}
+        store.add_or_update_file(tid, entry)
+        entries.append(entry)
+    store.update_job(tid, train_id, outputs=entries)
+    keep = [file["id"] for file in entries[:4]]
+    remove = [file["id"] for file in entries[4:]]
+    wrong = outputs / names[-1]
+    wrong.write_bytes(b"changed")
+    with pytest.raises(ValueError, match="确认清单"):
+        store.clean_checkpoints(tid, cleanup_id, keep, remove, confirmed_by="luckyrichor")
+    assert all((outputs / name).is_file() for name in names)
+
+    wrong.write_bytes(names[-1].encode())
+    irrelevant = outputs / "comparison.wav"
+    irrelevant.write_bytes(b"preserve")
+    receipt, = store.clean_checkpoints(tid, cleanup_id, keep, remove, confirmed_by="luckyrichor")
+    audit = json.loads(receipt.read_text(encoding="utf-8"))
+    assert audit["bytes"] == sum(file["size"] for file in entries[4:])
+    assert audit["kept"] == names[0]
+    assert all((outputs / name).is_file() for name in names[:4])
+    assert not any((outputs / name).exists() for name in names[4:])
+    assert irrelevant.is_file()
+    assert set(item["id"] for item in store.load(tid)["files"]) == set(keep)
