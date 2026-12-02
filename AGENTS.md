@@ -76,6 +76,7 @@ python3 tools/scan_forbidden.py heavy android/app/src/main android/app/src/free 
 - 阶段 3 调度测试覆盖三个关卡开关的 8 种组合，实机验证一轮训练自动登记、试转及成品混音。阶段 4 实机通过提取音轨、提人声、去和声、去混响和降噪，自定义是固定顺序勾选流程。
 - 2026-12-02 发布 `20261202-tts-46d9bd8`，后端只替换五个 TTS 模块，管理台已切新构建，Windows Worker 已恢复心跳。发布前后逐 ID 核对 10 个项目、11 个历史作业和 15 个文件。公开网页及健康/配置/协议接口 200。匿名 TTS 边缘请求 404，应用隔离鉴权验证非管理员 403。备份 `/opt/getmedia/tts-rollback/page-redesign-release-46d9bd8`。
 - 2026-12-02 在 `main` 优化语音合成 UI。状态栏和能力库、项目卡与筛选、行内试听、三步向导只改 `web/owner-app/` 展示与交互。历史作业的重试尚无 API，显示禁用占位；新流水线复用现有步骤重试。管理台独立构建 `cd web && npm run build:owner && npm run size:owner`。静态发布先放带哈希资源，再原子切换 `index.html`，回退恢复入口，发布实录见本机 `docs/STATUS.local.md` 和飞书。
+- 语音合成反馈调整：顶部状态按网格排列并放大，模型库提高字号，展开项目使用 2px 边框；页内三步草稿增加关闭入口，切换目标提示可关闭并在五秒后消失。发布记录见本机 `docs/STATUS.local.md`。
 - Windows 进展、实测数据、实际回退命令及卸载方式见 `E:\TTS\PROGRESS.md` 的「页面重做」小节。需要维护生产时先核对真实 release 与打包 SHA，而后查看 [TTS Worker](docs/tts-worker.md)。飞书归档位于「我的文档库 → GetMedia」的[《GetMedia 项目概览与接手指南》](https://kcn0pbn0hwo0.feishu.cn/wiki/AT8Nwi12giEFJAkBq9bcP33unDb)。
 
 ## 当前进度（2026-11-30）

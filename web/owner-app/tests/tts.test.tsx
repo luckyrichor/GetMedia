@@ -724,6 +724,62 @@ describe('整体 UI 回归', () => {
     expect(text()).toContain('项目还在排队或执行中，删除已禁用');
   });
 
+  test('状态栏按分组网格排列，能力按钮独立；草稿步骤条三段且右上角可关闭', async () => {
+    server(ttsRoutes({ [STATE]: { json: state([]) } }));
+    mount('/tts');
+    await until(() => text().includes('新建项目'));
+
+    const grid = document.querySelector('.tts-statusbar-grid') as HTMLElement;
+    expect(grid.querySelectorAll('.tts-sb')).toHaveLength(6);
+    expect(grid.querySelector('.tts-models-btn')).toBeNull();
+    expect(document.querySelector('.tts-statusbar-head .tts-models-btn')).toBeTruthy();
+
+    await click(button('＋ 新建项目'));
+    await until(() => text().includes('新建项目草稿'));
+    expect(document.querySelectorAll('.tts-stepper-item')).toHaveLength(3);
+    expect(document.querySelector('.tts-stepper-btn[aria-current="step"]')?.textContent).toContain('选择目标');
+
+    await click(document.querySelector('button[aria-label="关闭新建项目草稿"]')!);
+    expect(text()).not.toContain('新建项目草稿');
+  });
+
+  test('目标切换提示独立显示，可关闭，并在约 5 秒后自动消失且重新计时', async () => {
+    server(ttsRoutes({
+      [STATE]: { json: state([]) },
+      [PIPE]: { json: pipeline({ schema: PREVIEW_SCHEMA }) },
+    }));
+    mount('/tts');
+    await until(() => text().includes('新建项目'));
+    await click(button('＋ 新建项目'));
+    await click(document.querySelector('[data-goal="cover"]')!);
+
+    vi.useFakeTimers();
+    try {
+      await click(document.querySelectorAll<HTMLButtonElement>('.tts-stepper-btn')[0]!);
+      await click(document.querySelector('[data-goal="vocals"]')!);
+      expect(text()).toContain('目标已更改');
+      expect(document.querySelector('button[aria-label="关闭提示"]')).toBeTruthy();
+
+      await click(document.querySelector('button[aria-label="关闭提示"]')!);
+      expect(text()).not.toContain('目标已更改');
+
+      await click(document.querySelectorAll<HTMLButtonElement>('.tts-stepper-btn')[0]!);
+      await click(document.querySelector('[data-goal="cover"]')!);
+      await act(async () => { vi.advanceTimersByTime(3000); });
+      expect(text()).toContain('目标已更改');
+
+      await click(document.querySelectorAll<HTMLButtonElement>('.tts-stepper-btn')[0]!);
+      await click(document.querySelector('[data-goal="vocals"]')!);
+      await act(async () => { vi.advanceTimersByTime(3000); });
+      expect(text()).toContain('目标已更改');
+
+      await act(async () => { vi.advanceTimersByTime(2000); });
+      expect(text()).not.toContain('目标已更改');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   test('顶栏只在语音合成路由显示页名，其它栏目保持原样', async () => {
     server(ttsRoutes({ [STATE]: { json: state([]) } }));
     mount('/tts');

@@ -153,6 +153,7 @@ export function TtsPage() {
   const [pipeWarn, setPipeWarn] = useState('');
   const [err, setErr] = useState('');
   const [note, setNote] = useState('');
+  const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState(false);
   const [openIds, setOpenIds] = useState<Set<string>>(new Set());
   const [query, setQuery] = useState('');
@@ -169,6 +170,24 @@ export function TtsPage() {
   const manual = useRef(false);
   const uploadingDraft = useRef(false);
   const seq = useRef(0);
+  const noticeTimer = useRef<number | null>(null);
+
+  function showNotice(message: string) {
+    setNotice(message);
+    if (noticeTimer.current !== null) window.clearTimeout(noticeTimer.current);
+    noticeTimer.current = window.setTimeout(() => {
+      noticeTimer.current = null;
+      setNotice('');
+    }, 5000);
+  }
+
+  function dismissNotice() {
+    if (noticeTimer.current !== null) {
+      window.clearTimeout(noticeTimer.current);
+      noticeTimer.current = null;
+    }
+    setNotice('');
+  }
 
   async function load(initial = false, manualLoad = false): Promise<boolean> {
     const mine = ++seq.current;
@@ -219,6 +238,7 @@ export function TtsPage() {
     return () => {
       alive.current = false;
       if (timer.current !== null) window.clearInterval(timer.current);
+      if (noticeTimer.current !== null) window.clearTimeout(noticeTimer.current);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -250,6 +270,12 @@ export function TtsPage() {
     setErr('');
     setNote('');
     setDraftOpen(true);
+  }
+
+  function closeDraft() {
+    if (busy) return;
+    setDraftOpen(false);
+    setDraftErr('');
   }
 
   function updateUpload(key: string, patch: Partial<TtsDraftUpload>) {
@@ -320,7 +346,7 @@ export function TtsPage() {
         if (original.has(kind) && draft.values[kind]) next.values[kind] = draft.values[kind];
       }
       const removed = Object.keys(draft.values).filter((kind) => !kinds.some((k) => k === kind));
-      if (removed.length) setNote('目标已更改，原目标专用步骤的设置已重置。素材和共有步骤设置已保留。');
+      if (removed.length) showNotice('目标已更改，原目标专用步骤的设置已重置。素材和共有步骤设置已保留。');
     }
     setDraft(next);
     if (patch.name) void stageDraft(next);
@@ -493,8 +519,8 @@ export function TtsPage() {
         title="语音合成"
         actions={
           <>
-            <button type="button" class="btn tts-secondary" onClick={openDraft}>＋ 新建项目</button>
-            <button type="button" class="btn tts-secondary tts-refresh" disabled={refreshing}
+            <button type="button" class="btn tts-primary" onClick={openDraft}>＋ 新建项目</button>
+            <button type="button" class="btn tts-primary tts-refresh" disabled={refreshing}
                     aria-busy={refreshing} onClick={() => void refreshNow()}>
               <span class="tts-refresh-icon" aria-hidden="true" />
               {refreshing ? '刷新中…' : '刷新'}
@@ -503,19 +529,39 @@ export function TtsPage() {
         }
       />
 
+      {notice && (
+        <div class="tts-feedback tts-feedback-notice tts-notice" role="status">
+          <span>{notice}</span>
+          <button type="button" class="tts-notice-close" aria-label="关闭提示"
+                  onClick={dismissNotice}>×</button>
+        </div>
+      )}
       {note && <div class="tts-feedback tts-feedback-ok" role="status">{note}</div>}
       {err && <div class="tts-feedback tts-feedback-bad" role="alert">{err}</div>}
       {pipeWarn && <div class="alert warn small">{pipeWarn}</div>}
 
       <section class="tts-statusbar" aria-label="系统状态">
-        <div class="tts-statusbar-row">
+        <div class="tts-statusbar-head">
+          <h2 class="tts-statusbar-title">系统状态</h2>
+          <button
+            type="button"
+            class={modelsOpen ? 'btn tts-secondary tts-models-btn on' : 'btn tts-secondary tts-models-btn'}
+            aria-expanded={modelsOpen}
+            aria-controls={modelsOpen ? 'tts-models-panel' : undefined}
+            onClick={() => setModelsOpen((value) => !value)}
+          >
+            能力与模型库
+            <span class={modelsOpen ? 'tts-chevron tts-chevron-up' : 'tts-chevron'} aria-hidden="true" />
+          </button>
+        </div>
+        <div class="tts-statusbar-grid">
           <div class="tts-sb">
             <span class="tts-sb-k">Worker</span>
             <span class="tts-sb-v"><Status tone={worker?.online ? 'good' : 'danger'}>{worker?.online ? '在线' : '离线'}</Status></span>
           </div>
           <div class="tts-sb" title={gpuName || '工作机尚未上报 GPU'}>
             <span class="tts-sb-k">GPU</span>
-            <span class="tts-sb-v tts-truncate">{gpuName || '未上报'}</span>
+            <span class="tts-sb-v">{gpuName || '未上报'}</span>
           </div>
           <div class="tts-sb">
             <span class="tts-sb-k">当前</span>
@@ -549,16 +595,6 @@ export function TtsPage() {
             </span>
             {stagingPct != null && <progress class="tts-meter" aria-label="暂存占用" value={stagingPct} max={100} />}
           </div>
-          <button
-            type="button"
-            class={modelsOpen ? 'btn tts-secondary tts-models-btn on' : 'btn tts-secondary tts-models-btn'}
-            aria-expanded={modelsOpen}
-            aria-controls={modelsOpen ? 'tts-models-panel' : undefined}
-            onClick={() => setModelsOpen((value) => !value)}
-          >
-            能力与模型库
-            <span class={modelsOpen ? 'tts-chevron tts-chevron-up' : 'tts-chevron'} aria-hidden="true" />
-          </button>
         </div>
         {modelsOpen && <TtsModelPanel caps={caps} />}
       </section>
@@ -574,6 +610,8 @@ export function TtsPage() {
           <div class="tts-section-head">
             <h2 id="tts-draft-heading">新建项目草稿</h2>
             <span class="tts-count">上传素材后保存为草稿，提交后才启动处理</span>
+            <button type="button" class="tts-draft-close" aria-label="关闭新建项目草稿" title="关闭"
+                    disabled={busy} onClick={closeDraft}>×</button>
           </div>
           <TtsWizard
             mode="draft"
@@ -591,7 +629,7 @@ export function TtsPage() {
             onRetryUpload={retryDraftFile}
             onChange={changeDraft}
             onSubmit={(payload) => void submitDraft(payload)}
-            onCancel={() => { setDraftOpen(false); setDraftErr(''); }}
+            onCancel={closeDraft}
           />
         </section>
       )}
