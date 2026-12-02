@@ -40,7 +40,6 @@ import com.getmedia.app.ui.components.InlineBanner
 import com.getmedia.app.ui.components.PlatformColors
 import com.getmedia.app.ui.components.RoundBadge
 import com.getmedia.app.ui.components.SectionCard
-import com.getmedia.app.ui.components.SectionTitle
 import com.getmedia.app.ui.components.StatusChip
 import com.getmedia.app.ui.components.uiAccentContainer
 import com.getmedia.app.ui.components.uiIsDark
@@ -202,15 +201,7 @@ fun PlatformAuthScreen() {
     }
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
-        SectionTitle("平台授权")
-        Text(
-            "授权后，服务端会用你的登录态去抓取你授权的平台内容（批量提取博主作品）。" +
-                "凭据加密保存，随时可以在这里解除。",
-            style = MaterialTheme.typography.bodySmall,
-            color = uiMuted(),
-            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-        )
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(10.dp))
 
         when {
             loading -> Box(Modifier.fillMaxWidth().padding(vertical = 40.dp), contentAlignment = Alignment.Center) {
@@ -261,15 +252,6 @@ fun PlatformAuthScreen() {
                 },
             )
         }
-
-        Spacer(Modifier.height(8.dp))
-        Text(
-            "抖音的网页版只认桌面浏览器：所以授权时看到的是电脑版页面，左右滑动可以看到完整内容。" +
-                "抖音不会为此发短信验证码。",
-            style = MaterialTheme.typography.bodySmall,
-            color = uiMuted(),
-            modifier = Modifier.padding(horizontal = 6.dp, vertical = 6.dp),
-        )
     }
 
     val q = qr
@@ -441,16 +423,17 @@ private fun PlatformCard(
                         StatusChip("未授权", container = uiAccentContainer(), content = uiMuted(), dot = false)
                     }
                 }
-                Spacer(Modifier.height(3.dp))
-                Text(
-                    if (bound != null) {
-                        "已授权 · ${SOURCE_TEXT[bound.source] ?: bound.source ?: "未知方式"} · ${fmtDay(bound.boundAt)}"
-                    } else {
-                        info.hint.ifBlank { "还没有授权" }
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = uiMuted(),
-                )
+                // 副标题只在有内容时占位：服务端没给 hint 的（比如抖音）就只剩平台名 + 状态 + 按钮，
+                // 不再补一句「还没有授权」——左边的「未授权」标签已经说过了。
+                val sub = if (bound != null) {
+                    "已授权 · ${SOURCE_TEXT[bound.source] ?: bound.source ?: "未知方式"} · ${fmtDay(bound.boundAt)}"
+                } else {
+                    info.hint
+                }
+                if (sub.isNotBlank()) {
+                    Spacer(Modifier.height(3.dp))
+                    Text(sub, style = MaterialTheme.typography.bodySmall, color = uiMuted())
+                }
             }
         }
         Row(

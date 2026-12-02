@@ -7,9 +7,10 @@ import {
 
 const PLATFORMS = {
   json: {
+    // 服务端不再下发 hint（App 里不需要说明文字），页面自己决定每张卡下面写什么
     platforms: [
-      { platform: 'bilibili', name: '哔哩哔哩', methods: ['qr', 'cookie'], hint: '推荐扫码登录；也可以粘贴 SESSDATA 等登录 Cookie', oauth: 'unconfigured' },
-      { platform: 'douyin', name: '抖音', methods: ['cookie'], hint: '需要 sessionid / ttwid 等登录 Cookie（抖音的扫码登录要签名，暂不支持）', oauth: 'unconfigured' },
+      { platform: 'bilibili', name: '哔哩哔哩', methods: ['qr', 'cookie'], hint: '', oauth: 'unconfigured' },
+      { platform: 'douyin', name: '抖音', methods: ['app', 'cookie'], hint: '', oauth: 'unconfigured' },
     ],
     oauth_configured: false,
   },
@@ -65,7 +66,10 @@ describe('平台授权', () => {
     expect(text()).toContain('已绑定');
     expect(text()).toContain('未绑定');           // 抖音
     expect(text()).toContain('导入 Cookie');      // 绑定来源
-    expect(text()).toContain('OAuth：未配置');
+    // 抖音那张卡下面只留一句指向 App 的引导（网页端做不到 App 内登录）；
+    // 顶部那段「推荐在 App 里授权 + 备用方式 + OAuth 未配置」整块已删除
+    expect(text()).toContain('推荐在 App「我的 → 平台授权」里登录抖音进行授权');
+    expect(text()).not.toContain('OAuth');
     // 内部状态一律不展示：凭据条数 + active、能否解密、与绑定时间永远相同的「凭据更新时间」
     expect(text()).not.toContain('个 Cookie');
     expect(text()).not.toContain('能否解密');

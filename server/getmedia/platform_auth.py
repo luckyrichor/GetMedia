@@ -39,10 +39,12 @@ from .platform_qr import QrError, QrLogin
 log = logging.getLogger("getmedia.platform_auth")
 
 PLATFORMS = {
-    "bilibili": {"name": "哔哩哔哩", "methods": ["qr", "cookie"],
-                 "hint": "用 B 站 App 扫一下二维码即可授权，登录态直接存到服务器"},
-    "douyin": {"name": "抖音", "methods": ["app", "cookie"],
-               "hint": "在 App 里登录抖音即可授权，登录态由 App 直接交给服务器"},
+    # hint 是「客户端没有自己的文案时」的兜底说明。两个平台都留空：
+    # App 里卡片只有平台名 + 状态 + 授权按钮，说明文字会把页面撑得很啰嗦；
+    # 网页端要的那句「推荐在 App 里登录抖音授权」由前端自己写（网页端做不了 App 内登录，
+    # 必须指明去哪儿），放在这里会连 App 里也显示，等于让 App 自己推荐自己。
+    "bilibili": {"name": "哔哩哔哩", "methods": ["qr", "cookie"], "hint": ""},
+    "douyin": {"name": "抖音", "methods": ["app", "cookie"], "hint": ""},
 }
 SESSION_TTL = 600
 # 扫码的有效期跟平台走（B 站登录二维码 3 分钟），别用 10 分钟误导用户

@@ -10,7 +10,7 @@
  *
  * 注意：抖音现在的主力路径是**手机 App 内登录**（App 用 WebView 跑抖音自己的登录页，
  * 再把登录态交给服务器）。这一页看不到那个过程，只会看到绑定来源显示「App 内登录」，
- * 所以顶部有一段指引，避免用户以为这里少了一个按钮。
+ * 所以抖音那张卡下面留一句指向 App 的引导——这一页自己做不到 App 内登录。
  */
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { messageFor } from '@shared/errors';
@@ -22,12 +22,16 @@ import { ErrorBox, Field, fmtTime, Loading } from '../ui';
 
 interface Data {
   platforms: PlatformInfo[];
-  // 抖音开放平台 OAuth 是否配好（服务端 /platforms 的 oauth_configured），页面顶部那行提示用
-  oauth: boolean;
   bindings: Binding[];
   creds: CredentialState[];
   cfg: OwnerConfig;
 }
+
+/** 平台卡下面的那句说明。服务端不再下发 hint（App 里不需要），这里只给抖音留一句指向 App 的引导：
+ * 网页端做不了 App 内登录，看到「未绑定」得知道该去哪儿。B 站不放——按钮上已经写着「扫码登录授权」。 */
+const HINT_TEXT: Record<string, string> = {
+  douyin: '推荐在 App「我的 → 平台授权」里登录抖音进行授权。',
+};
 
 const QR_STATE_TEXT: Record<string, string> = {
   waiting: '等待扫码：用手机 B 站 App 扫上面的二维码',
@@ -60,7 +64,7 @@ export function PlatformsPage() {
     setErr('');
     try {
       const [p, b, cfg] = await Promise.all([ownerApi.platforms(), ownerApi.bindings(), ownerApi.config()]);
-      setData({ platforms: p.platforms, oauth: p.oauth_configured, bindings: b.bindings, creds: b.credentials, cfg });
+      setData({ platforms: p.platforms, bindings: b.bindings, creds: b.credentials, cfg });
     } catch (e) {
       setErr(messageFor(e));
     }
@@ -204,17 +208,6 @@ export function PlatformsPage() {
 
       {data && (
         <>
-          <div class="alert info small">
-            <div>
-              <strong>推荐在 App 里授权</strong>：手机 App「我的 → 平台授权」里，B 站扫码、抖音在
-              App 内登录，登录态由 App 直接交给服务器并存到这个账号名下，不用手动碰 Cookie。
-            </div>
-            <div>
-              这一页保留两种备用方式：扫码（B 站）与粘贴 Cookie（两个平台都行）。
-              抖音开放平台 OAuth：{data.oauth ? '已配置' : '未配置（回调用不了，用上面两种方式）'}。
-            </div>
-          </div>
-
           <ul class="jobs">
             {data.platforms.map((p) => {
               const b = data.bindings.find((x) => x.platform === p.platform);
@@ -224,7 +217,7 @@ export function PlatformsPage() {
                     <span class={`tag ${b ? 'ok' : ''}`}>{b ? '已绑定' : '未绑定'}</span>
                     <span class="grow ellipsis">{p.name}</span>
                   </div>
-                  <div class="small muted">{p.hint}</div>
+                  {HINT_TEXT[p.platform] && <div class="small muted">{HINT_TEXT[p.platform]}</div>}
 
                   {b && (
                     <div class="kv-grid">
