@@ -67,12 +67,13 @@ python3 tools/scan_forbidden.py heavy android/app/src/main android/app/src/free 
 - `deploy/`：生产部署模板；`tools/`：扫描、签名工具及测试。
 - `docs/reports/`：工作包报告；`docs/provenance.md` 与 `docs/reports/wp5-merge-map.md`：上游移植来源。
 
-## 语音合成目标流水线候选
+## 语音合成目标流水线
 
-- 开发分支 `feature/tts-goal-pipelines`。阶段 1 已实现用已有模型翻唱，新增 Project → Run → Step、Windows 版本化 Run 快照与 SQLite 重建、无需占用 GPU 的试转关卡、草稿、归档和鉴权 Range 试听。任务文件与历史作业仍由 Windows 保留。Web 入口按需加载，访问继续要求指定管理员。
-- 后端入口为 `server/getmedia/tts_api.py`，Run 调度与状态在 `tts.py`，队列仍使用原 Worker 传输。Worker 在 `tools/tts_worker`，浏览器页面在 `web/owner-app/src/pages/tts*.tsx`。底模盘点合入此次重做；HiFi-GAN 32/40/48 kHz 可用，RefineGAN 24/32 kHz 先做库存展示。
-- 已在独立 SQLite 和 Windows 试验目录实测 test1 的完整翻唱、试听调参、手动跳过、向导关闭及下载校验。Chromium 用生产快照副本打开过全部 10 个旧项目，验证了未授权拒绝和上传草稿。线上当前仍使用旧版。
-- 下一步先完成 8 GB 训练测量，再验收 A 的数据质检、检查点和登记/安全清理，然后接 C、D 与自定义目标。Windows 测量、回滚和实测细节在 `E:\TTS\PROGRESS.md` 的「页面重做」小节。飞书开发记录待同步（2026-12-02，语音合成阶段 1 候选进展及后续实测）。
+- 候选位于 `feature/tts-goal-pipelines`。阶段 1 翻唱框架提交 `724e681`，阶段 2 训练与检查点提交 `05e3249`。原任务仍保留旧作业、日志、历史产物。TTS 接口和预览只接受管理员 `luckyrichor`，Worker 传输仍由独立 Token 和 Tailscale 源地址约束。
+- API 入口在 `server/getmedia/tts_api.py`，Run/Step 调度、状态与 Windows 恢复在 `tts.py`，参数在 `tts_training.py`。Worker 在 `tools/tts_worker`，管理台页面在 `web/owner-app/src/pages/tts*.tsx`。日常启动、文件布局、回退与卸载见 [TTS Worker](docs/tts-worker.md)。
+- 已在独立 SQLite 与 Windows 测试目录实测完整翻唱、试转调整、手动跳过、向导关闭和下载校验。Chromium 用生产快照打开过 10 个旧项目。训练实测两轮、质检排除一个片段、对比试听、Torch/FAISS 验证再登记并按二次确认清理另一个保存点。测试模型只在隔离库。
+- 40 kHz 短样本 34.84 秒，batch 2 与 4 整卡峰值分别为 5743 / 5448 MiB。默认 batch 2。HiFi-GAN f0 底模为 32/40/48 kHz，RefineGAN f0 为 24/32 kHz。RefineGAN 24 kHz 是库存项，32 kHz 已接实际 CLI 选项，训练实测使用 HiFi-GAN。
+- 阶段 3 调度测试覆盖三个关卡开关的 8 种组合，实机验证一轮训练自动登记、试转及成品混音。阶段 4 实机通过提取音轨、提人声、去和声、去混响和降噪，自定义是固定顺序勾选流程。发布进度、实际实机与回退资料见 `E:\TTS\PROGRESS.md` 的「页面重做」小节。飞书待同步（2026-12-02，TTS 流水线开发记录）。
 
 ## 当前进度（2026-11-30）
 

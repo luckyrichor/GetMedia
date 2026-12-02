@@ -35,8 +35,8 @@ export function TtsModels({ caps }: { caps: TtsCapabilities }) {
           {caps.formats.length > 0 && <span>输出格式 {caps.formats.join('、')} · </span>}
           模型库 {size(caps.model_library_bytes)} · 工作机磁盘剩余 {size(caps.disk_free_bytes)}
         </p>
-        {caps.disk_free_bytes != null && caps.disk_free_bytes < 2 * 1024 ** 3 && (
-          <p class="tts-feedback tts-feedback-bad" role="status">工作机磁盘空间不足 2 GB，新训练可能无法保存检查点。</p>
+        {caps.disk_free_bytes != null && caps.min_free_bytes != null && caps.disk_free_bytes < caps.min_free_bytes && (
+          <p class="tts-feedback tts-feedback-bad" role="status">工作机磁盘空间低于 {fmtBytes(caps.min_free_bytes)}，新训练可能无法保存检查点。</p>
         )}
         <section>
           <h3>分离模型</h3>

@@ -49,6 +49,11 @@ def _owner_routes() -> set[tuple[str, str]]:
 
 # 用来核对语音合成的 JSON 调用集合。原始文件传输路径在同一测试中单独核对。
 TTS_ROUTES: set[tuple[str, str]] = {
+    ("GET", "/v2/tts/pipeline"),
+    ("GET", "/v2/tts/runs/{}"),
+    ("POST", "/v2/tts/tasks/{}/runs"),
+    ("POST", "/v2/tts/tasks/{}/archive"),
+    ("POST", "/v2/tts/runs/{}/control"),
     ("GET", "/v2/tts/access"),
     ("GET", "/v2/tts/state"),
     ("POST", "/v2/tts/tasks"),
@@ -119,6 +124,8 @@ def test_tts_web_contract_is_complete(server_routes):
     assert "`/v2/tts/files/${encodeURIComponent(fileId)}/download`" in text
     assert ("PUT", "/v2/tts/tasks/{}/files") in server_routes
     assert ("GET", "/v2/tts/files/{}/download") in server_routes
+    assert "`${BASE}/api/v2/tts/files/${encodeURIComponent(fileId)}/preview`" in text
+    assert ("GET", "/v2/tts/files/{}/preview") in server_routes
     # ack 必须在浏览器校验之后由页面调用；接口层只负责发请求，不在这里做校验
     assert "ttsAck" in text and "sha256" in text
 

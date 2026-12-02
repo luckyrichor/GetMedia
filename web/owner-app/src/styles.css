@@ -2264,6 +2264,14 @@ td.zero .bytes-u { color: inherit; }
 .tts-step-no { font-variant-numeric: tabular-nums; opacity: .7; }
 .tts-step-state { opacity: .8; }
 
+.tts-step-chip > button { display: flex; align-items: center; gap: 5px; border: 0; color: inherit; background: transparent; font: inherit; cursor: pointer; padding: 0; }
+.tts-step-chip > button[aria-pressed="true"] .tts-step-name { text-decoration: underline; text-underline-offset: 3px; }
+.tts-run-columns { display: grid; grid-template-columns: minmax(0, 2fr) minmax(220px, 1fr); gap: 12px; align-items: start; }
+.tts-run-files { min-width: 0; display: grid; gap: 8px; padding: 9px 10px; border: 1px solid var(--line); border-radius: 8px; }
+.tts-run-files h4 { margin: 0; }
+.tts-run-files ul { padding-inline-start: 0; margin: 6px 0 0; list-style: none; display: grid; gap: 7px; }
+.tts-file-caption { display: flex; justify-content: space-between; gap: 6px; font-size: .8rem; overflow-wrap: anywhere; }
+@media (max-width: 780px) { .tts-run-columns { grid-template-columns: minmax(0, 1fr); } }
 .tts-run-steps { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
 .tts-run-step { display: grid; gap: 6px; padding: 9px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); }
 .tts-run-step-waiting { border-color: var(--tts-wait); background: var(--tts-wait-bg); }

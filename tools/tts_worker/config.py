@@ -94,6 +94,7 @@ class WorkerConfig:
     max_input_bytes: int = 8 * 1024**3
     max_output_bytes: int = 8 * 1024**3
     max_dataset_bytes: int = 4 * 1024**3
+    min_free_bytes: int = 2 * 1024**3
     log_tail_chars: int = 32768
     allow_external_tools: bool = False
     command_timeout: float = 24 * 3600
@@ -393,6 +394,12 @@ def load_config(env: Mapping[str, str] | None = None) -> WorkerConfig:
         cores = int(source.get("GETMEDIA_TTS_CPU_CORES", "4"))
     except ValueError as exc:
         raise ConfigError("GETMEDIA_TTS_CPU_CORES must be an integer") from exc
+    try:
+        min_free_mb = int(source.get("GETMEDIA_TTS_MIN_FREE_MB", "2048"))
+    except ValueError as exc:
+        raise ConfigError("GETMEDIA_TTS_MIN_FREE_MB must be a positive integer") from exc
+    if min_free_mb < 1:
+        raise ConfigError("GETMEDIA_TTS_MIN_FREE_MB must be a positive integer")
     config = WorkerConfig(
         root=root,
         server_url=(source.get(ENV_SERVER) or "").rstrip("/"),
@@ -403,6 +410,7 @@ def load_config(env: Mapping[str, str] | None = None) -> WorkerConfig:
         boot_id=source.get(ENV_BOOT, ""),
         ca_file=Path(ca_raw) if ca_raw else None,
         cpu_cores=cores,
+        min_free_bytes=min_free_mb * 1024**2,
         gpu=source.get("GETMEDIA_TTS_GPU", "0"),
         f0_method=source.get("GETMEDIA_TTS_F0", "rmvpe"),
         sample_rate=int(source.get("GETMEDIA_TTS_SAMPLE_RATE", "40000")),

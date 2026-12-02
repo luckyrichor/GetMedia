@@ -49,6 +49,8 @@ class RunBody(BaseModel):
     target: str = Field(min_length=1, max_length=16)
     preset: str = Field(default="standard", max_length=16)
     input_ids: list[str] = Field(min_length=1, max_length=16)
+    cover_input_id: str | None = Field(default=None, max_length=64)
+    steps: list[str] | None = Field(default=None, max_length=12)
     skip_steps: list[str] = Field(default_factory=list, max_length=8)
     gate_enabled: bool = True
     gates: dict | None = None

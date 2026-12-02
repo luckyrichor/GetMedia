@@ -51,8 +51,12 @@ EMPTY_CAPABILITIES = {
 
 PIPELINE_KINDS = ("separate_vocals", "remove_backing", "remove_reverb",
                   "preview_clip", "convert", "mix", "extract_audio", "prepare_dataset",
-                  "dataset_review", "train", "checkpoint_compare", "register_checkpoint")
-PIPELINE_TARGETS = frozenset({"cover", "train"})
+                  "dataset_review", "train", "checkpoint_compare", "register_checkpoint", "denoise")
+PIPELINE_TARGETS = frozenset({"cover", "train", "train_cover", "vocals", "custom"})
+TRAIN_TARGETS = frozenset({"train", "train_cover"})
+COVER_STEPS = ("separate_vocals", "remove_backing", "remove_reverb", "preview_clip", "convert", "mix")
+VOCAL_STEPS = ("extract_audio", "separate_vocals", "remove_backing", "remove_reverb", "denoise")
+CUSTOM_STEPS = (*VOCAL_STEPS, "convert", "mix")
 SKIPPABLE_KINDS = frozenset({"remove_backing", "remove_reverb", "preview_clip"})
 RUN_STATUSES = frozenset({"queued", "running", "paused", "waiting_user",
                           "succeeded", "failed", "cancelled", "interrupted"})
@@ -80,6 +84,7 @@ _STEP_REQUIRED_ROLES = {
     "separate_vocals": frozenset({"vocals", "instrumental"}),
     "remove_backing": frozenset({"vocals"}),
     "remove_reverb": frozenset({"vocals"}),
+    "denoise": frozenset({"vocals"}),
     "preview_clip": frozenset({"converted"}),
     "convert": frozenset({"converted"}),
     "mix": frozenset({"mix"}),
@@ -306,12 +311,14 @@ _SEPARATION_PURPOSE = {
     "separate_vocals": "separation",
     "remove_backing": "backing",
     "remove_reverb": "reverb",
+    "denoise": "denoise",
 }
 
 _PURPOSE_ALIASES = {
     "separate": "separation", "separation": "separation", "separate_vocals": "separation",
     "backing": "backing", "remove_backing": "backing",
     "reverb": "reverb", "dereverb": "reverb", "remove_reverb": "reverb",
+    "denoise": "denoise", "remove_denoise": "denoise",
 }
 
 # 分离器高级参数：默认值取自 Windows 实测的 audio-separator 0.48 基线。
@@ -422,14 +429,14 @@ _SEPARATION_FAMILY_SPECS = {
             "description": "用上面的分段长度覆盖模型自带设置",
         },
         "mdxc_overlap": {
-            "label": "分段重叠", "type": "number", "default": 0.25, "min": 0.0, "max": 0.99,
+            "label": "重叠片段数", "type": "integer", "default": None, "min": 1, "max": 16,
             "group": "MDX-C 参数", "level": "advanced",
-            "description": "相邻分段的重叠比例",
+            "description": "相邻分段参与混合的数量，留空使用已安装版本的默认值",
         },
         "mdxc_batch_size": {
-            "label": "批大小", "type": "integer", "default": 1, "min": 1, "max": 8,
+            "label": "批大小", "type": "integer", "default": None, "min": 1, "max": 8,
             "group": "MDX-C 参数", "level": "advanced",
-            "description": "一次处理的分段数量",
+            "description": "一次处理的分段数量，留空使用模型默认值",
         },
         "mdxc_pitch_shift": {
             "label": "音高偏移", "type": "integer", "default": 0, "min": -12, "max": 12,
@@ -476,14 +483,17 @@ _VOICE_ADVANCED_SPECS = {
         "description": "多说话人模型的音色编号，单说话人保持 0",
     },
     "formant_shifting": {
-        "label": "共振峰偏移", "type": "number", "default": 0.0, "min": -2.0, "max": 2.0,
-        "group": "音色", "level": "advanced",
-        "description": "整体抬高或压低共振峰，0 表示不变",
+        "label": "共振峰转换", "type": "boolean", "default": False,
+        "group": "音色", "level": "advanced", "description": "启用共振峰位置和音色调整",
     },
     "formant_qfrency": {
         "label": "共振峰频率", "type": "number", "default": 1.0, "min": 0.0, "max": 2.0,
         "group": "音色", "level": "advanced",
         "description": "共振峰频率系数，影响音色（timbre），1 表示不变",
+    },
+    "formant_timbre": {
+        "label": "共振峰音色", "type": "number", "default": 1.0, "min": 0.0, "max": 2.0,
+        "group": "音色", "level": "advanced", "description": "启用共振峰转换时生效，1 表示保持",
     },
 }
 
@@ -514,6 +524,8 @@ _PIPELINE_KEYS = {
     "separate_vocals": _SEPARATION_KEYS,
     "remove_backing": _SEPARATION_KEYS,
     "remove_reverb": _SEPARATION_KEYS,
+    "denoise": _SEPARATION_KEYS,
+    "extract_audio": (),
     "preview_clip": _VOICE_KEYS + ("start_seconds", "duration_seconds"),
     "convert": _VOICE_KEYS,
     "mix": ("vocals_db", "instrumental_db", "reverb", "normalize"),
@@ -580,7 +592,7 @@ def pipeline_schema(caps) -> dict:
 
     def separation(kind: str) -> list[dict]:
         purpose = _SEPARATION_PURPOSE[kind]
-        label = {"separation": "分离模型", "backing": "去和声模型", "reverb": "去混响模型"}[purpose]
+        label = {"separation": "分离模型", "backing": "去和声模型", "reverb": "去混响模型", "denoise": "降噪模型"}[purpose]
         params = [_model_descriptor(label, _separation_choices(caps, purpose), "模型",
                                     "从工作机已就绪的模型中选择；页面不传递任何路径")]
         params += [{"key": key, **spec} for key, spec in _SEPARATION_COMMON_SPECS.items()]
@@ -616,6 +628,7 @@ def pipeline_schema(caps) -> dict:
         "separate_vocals": separation("separate_vocals"),
         "remove_backing": separation("remove_backing"),
         "remove_reverb": separation("remove_reverb"),
+        "denoise": separation("denoise"),
         "preview_clip": preview_params,
         "convert": convert_params,
         "mix": [
@@ -642,7 +655,7 @@ def pipeline_presets() -> dict:
 
 def _default_pipeline_params(kind: str, caps) -> dict:
     f0 = _f0_choices(caps)
-    if kind in ("separate_vocals", "remove_backing", "remove_reverb"):
+    if kind in _SEPARATION_PURPOSE:
         choices = _separation_choices(caps, _SEPARATION_PURPOSE[kind])
         return {"model": choices[0] if choices else ""}
     if kind in ("preview_clip", "convert"):
@@ -702,8 +715,10 @@ def normalize_pipeline_params(kind: str, params, caps, *, strict: bool = True) -
     if unknown:
         raise TtsError(422, "invalid_params", "包含不支持的参数")
 
+    if kind == "extract_audio":
+        return {}
     out = _default_pipeline_params(kind, caps)
-    if kind in ("separate_vocals", "remove_backing", "remove_reverb"):
+    if kind in _SEPARATION_PURPOSE:
         choices = _separation_choices(caps, _SEPARATION_PURPOSE[kind])
         model = params.get("model", out["model"])
         if not isinstance(model, str) or (model and not re.fullmatch(_TOKEN_RE, model)):
@@ -739,7 +754,7 @@ def normalize_pipeline_params(kind: str, params, caps, *, strict: bool = True) -
                 raise TtsError(422, "invalid_params", "所选转换模型不在工作机当前可用列表中")
         f0_choices = _f0_choices(caps)
         f0 = params.get("f0_method", out["f0_method"])
-        if not isinstance(f0, str) or (strict and f0 not in f0_choices):
+        if not isinstance(f0, str) or f0 not in f0_choices:
             raise TtsError(422, "invalid_params", "音高算法不可用")
         out.update({
             "model": model, "f0_method": f0,
@@ -805,14 +820,14 @@ class TtsService:
         return self.staging / validate_id(task_id, "任务编号") / validate_id(file_id, "文件编号")
 
     # ----- 序列化 -----
-    @staticmethod
-    def _file_json(row) -> dict:
+    def _file_json(self, row) -> dict:
         m = row._mapping
         return {
             "id": m["id"], "name": m["name"], "path": m["path"], "size": int(m["size"] or 0),
             "sha256": m["sha256"], "ready": bool(m["ready"]), "kind": m["kind"],
             "job_id": m["job_id"], "staged": bool(m["staged"]),
             "transfer_error": m["transfer_error"],
+            **({"windows_only": True} if m["size"] > self.s.tts_max_file_bytes else {}),
             **({"duration_seconds": m["duration_seconds"]} if m["duration_seconds"] is not None else {}),
         }
 
@@ -869,7 +884,7 @@ class TtsService:
             text("SELECT * FROM tts_jobs WHERE task_id=:t ORDER BY created_at, rowid"), {"t": m["id"]})]
         return {
             "id": m["id"], "name": m["name"], "created_at": m["created_at"],
-            "updated_at": m["updated_at"], "files": files, "jobs": jobs, "status": self._task_status(files, jobs),
+            "updated_at": m["updated_at"], "archived": bool(m["archived"]), "files": files, "jobs": jobs, "status": self._task_status(files, jobs),
         }
 
     def _job_by_id(self, c, job_id: str):
@@ -1236,7 +1251,7 @@ class TtsService:
     def _run_json(self, c, row) -> dict:
         m = row._mapping
         trained = None
-        if m["target"] == "train":
+        if m["target"] in TRAIN_TARGETS:
             trained = c.execute(text("SELECT j.disk_bytes FROM tts_steps s JOIN tts_jobs j ON j.id=s.job_id"
                                      " WHERE s.run_id=:r AND s.kind='train'"), {"r": m["id"]}).first()
         return {
@@ -1244,10 +1259,12 @@ class TtsService:
             "preset": m["preset"], "status": m["status"],
             "gate_enabled": bool(m["gate_enabled"]),
             "input_ids": self._loads(m["input_ids"], []),
+            **({"cover_input_id": self._loads(m["params_json"], {}).get("_cover_input_id")}
+               if m["target"] == "train_cover" else {}),
             "steps": [self._step_json(step) for step in self._steps(c, m["id"])],
             **({"checkpoints": self._training_checkpoints(c, m["id"]),
                 "training_disk_bytes": trained[0] if trained is not None else None}
-               if m["target"] == "train" else {}),
+               if m["target"] in TRAIN_TARGETS else {}),
             "error": m["error"],
             "version": int(m["version"] or 0),
             "created_at": m["created_at"], "updated_at": m["updated_at"],
@@ -1530,8 +1547,10 @@ class TtsService:
         if not isinstance(body, dict):
             raise TtsError(422, "invalid_body", "提交内容格式不正确")
         target = body.get("target")
-        if target == "train":
+        if target in TRAIN_TARGETS:
             return self._create_training_run(task_id, body)
+        if target in ("vocals", "custom"):
+            return self._create_processing_run(task_id, body)
         if target != "cover":
             raise TtsError(422, "invalid_target", "当前不支持这个流水线目标")
         preset = body.get("preset") or "standard"
@@ -1549,7 +1568,7 @@ class TtsService:
                 raise TtsError(422, "invalid_skip", "只能跳过去和声、去混响或试听关卡")
             skip_steps.add(item)
         raw_params = body.get("params") or {}
-        if not isinstance(raw_params, dict) or set(raw_params) - {"separate_vocals", "remove_backing", "remove_reverb", "preview_clip", "convert", "mix"}:
+        if not isinstance(raw_params, dict) or set(raw_params) - set(COVER_STEPS):
             raise TtsError(422, "invalid_params", "包含不支持的步骤参数")
         input_ids = body.get("input_ids")
         if not isinstance(input_ids, list) or len(input_ids) != 1:
@@ -1569,31 +1588,7 @@ class TtsService:
             if any(not isinstance(value, dict) for value in raw_params.values()):
                 raise TtsError(422, "invalid_params", "步骤参数格式不正确")
             caps = self._capabilities(c)
-            inactive = set(skip_steps & {"remove_backing", "remove_reverb"})
-            if not gate or "preview_clip" in skip_steps:
-                inactive.add("preview_clip")
-            preset_params = _PRESET_DEFINITIONS[preset]["params"]
-            convert_seed = {**preset_params.get("convert", {}), **raw_params.get("convert", {})}
-            convert = normalize_pipeline_params("convert", convert_seed, caps)
-            preview_seed = {**{k: convert[k] for k in _VOICE_KEYS},
-                            **preset_params.get("preview_clip", {}),
-                            **raw_params.get("preview_clip", {})}
-            preview = normalize_pipeline_params("preview_clip", preview_seed, caps,
-                                                strict="preview_clip" not in inactive)
-            mix_seed = {**preset_params.get("mix", {}), **raw_params.get("mix", {})}
-            params_by_kind = {
-                "separate_vocals": normalize_pipeline_params(
-                    "separate_vocals", raw_params.get("separate_vocals", {}), caps),
-                "remove_backing": normalize_pipeline_params(
-                    "remove_backing", raw_params.get("remove_backing", {}), caps,
-                    strict="remove_backing" not in inactive),
-                "remove_reverb": normalize_pipeline_params(
-                    "remove_reverb", raw_params.get("remove_reverb", {}), caps,
-                    strict="remove_reverb" not in inactive),
-                "preview_clip": preview,
-                "convert": convert,
-                "mix": normalize_pipeline_params("mix", mix_seed, caps),
-            }
+            params_by_kind = self._cover_params(caps, preset, raw_params, skip_steps, gate)
 
             c.execute(text(
                 "INSERT INTO tts_runs(id,task_id,target,preset,status,gate_enabled,input_ids,"
@@ -1626,6 +1621,90 @@ class TtsService:
             self._touch_task(c, task_id, now)
             return self._run_json(c, self._run_by_id(c, run_id))
 
+    @staticmethod
+    def _cover_params(caps, preset, raw_params, skip_steps, gate, *, trained_model: bool = False):
+        inactive = set(skip_steps & {"remove_backing", "remove_reverb"})
+        if not gate or "preview_clip" in skip_steps:
+            inactive.add("preview_clip")
+        preset_params = _PRESET_DEFINITIONS[preset]["params"]
+        convert_seed = {**preset_params.get("convert", {}), **raw_params.get("convert", {})}
+        if trained_model:
+            if convert_seed.get("model") not in (None, "") or raw_params.get("preview_clip", {}).get("model") not in (None, ""):
+                raise TtsError(422, "invalid_model", "训练并翻唱会自动使用本次训练的模型")
+            convert_seed["model"] = ""
+        convert = normalize_pipeline_params("convert", convert_seed, caps, strict=not trained_model)
+        preview_seed = {**{k: convert[k] for k in _VOICE_KEYS},
+                        **preset_params.get("preview_clip", {}),
+                        **raw_params.get("preview_clip", {})}
+        preview = normalize_pipeline_params("preview_clip", preview_seed, caps,
+                                            strict=not trained_model and "preview_clip" not in inactive)
+        mix_seed = {**preset_params.get("mix", {}), **raw_params.get("mix", {})}
+        return {
+            "separate_vocals": normalize_pipeline_params(
+                "separate_vocals", raw_params.get("separate_vocals", {}), caps),
+            "remove_backing": normalize_pipeline_params(
+                "remove_backing", raw_params.get("remove_backing", {}), caps,
+                strict="remove_backing" not in inactive),
+            "remove_reverb": normalize_pipeline_params(
+                "remove_reverb", raw_params.get("remove_reverb", {}), caps,
+                strict="remove_reverb" not in inactive),
+            "preview_clip": preview,
+            "convert": convert,
+            "mix": normalize_pipeline_params("mix", mix_seed, caps),
+        }
+
+    def _create_processing_run(self, task_id: str, body: dict) -> dict:
+        target = body["target"]
+        preset = body.get("preset") or "standard"
+        if preset not in PRESETS:
+            raise TtsError(422, "invalid_preset", "预设不存在")
+        ids = body.get("input_ids")
+        if not isinstance(ids, list) or len(ids) != 1:
+            raise TtsError(422, "invalid_inputs", "请选择一个已就绪的素材")
+        fid = validate_id(ids[0], "输入文件编号")
+        selected = body.get("steps")
+        order = VOCAL_STEPS if target == "vocals" else CUSTOM_STEPS
+        if (not isinstance(selected, list) or not selected or len(selected) > len(order)
+                or any(not isinstance(kind, str) or kind not in order for kind in selected)
+                or len(set(selected)) != len(selected)):
+            raise TtsError(422, "invalid_steps", "所选步骤不符合当前目标")
+        if "mix" in selected and not {"separate_vocals", "convert"} <= set(selected):
+            raise TtsError(422, "invalid_steps", "混音需要先分离伴奏并转换人声")
+        raw = body.get("params") or {}
+        if not isinstance(raw, dict) or set(raw) - set(order):
+            raise TtsError(422, "invalid_params", "包含不支持的步骤参数")
+        run_id, now = new_id(), self.now()
+        with self.engine.begin() as c:
+            self._task_by_id(c, task_id)
+            if c.execute(text("SELECT 1 FROM tts_runs WHERE task_id=:t AND status IN"
+                              " ('queued','running','paused','waiting_user') LIMIT 1"), {"t": task_id}).first():
+                raise TtsError(409, "run_active", "该项目已有未结束的运行")
+            self._pipeline_source(c, task_id, fid)
+            caps = self._capabilities(c)
+            settings = {}
+            for kind in order:
+                if kind not in selected:
+                    continue
+                seed = raw.get(kind, {})
+                if not isinstance(seed, dict):
+                    raise TtsError(422, "invalid_params", "步骤参数格式不正确")
+                defaults = _PRESET_DEFINITIONS[preset]["params"].get(kind, {})
+                settings[kind] = normalize_pipeline_params(kind, {**defaults, **seed}, caps)
+            c.execute(text(
+                "INSERT INTO tts_runs(id,task_id,target,preset,status,gate_enabled,input_ids,"
+                "params_json,created_at,updated_at) VALUES(:i,:t,:g,:p,'queued',0,:ins,:pa,:n,:n)"),
+                {"i": run_id, "t": task_id, "g": target, "p": preset,
+                 "ins": json.dumps([fid]), "pa": json.dumps(settings, ensure_ascii=False), "n": now})
+            for position, (kind, params) in enumerate(settings.items()):
+                c.execute(text(
+                    "INSERT INTO tts_steps(id,run_id,kind,position,status,params_json,created_at,updated_at)"
+                    " VALUES(:i,:r,:k,:o,'pending',:p,:n,:n)"),
+                    {"i": new_id(), "r": run_id, "k": kind, "o": position,
+                     "p": json.dumps(params, ensure_ascii=False, sort_keys=True), "n": now})
+            self._advance(c, run_id, now)
+            self._touch_task(c, task_id, now)
+            return self._run_json(c, self._run_by_id(c, run_id))
+
     def _training_params(self, kind: str, value, caps, *, strict: bool = True) -> dict:
         if kind in ("separate_vocals", "remove_backing", "remove_reverb"):
             return normalize_pipeline_params(kind, value, caps, strict=strict)
@@ -1644,6 +1723,8 @@ class TtsService:
             raise TtsError(exc.status, exc.code, exc.detail) from exc
 
     def _create_training_run(self, task_id: str, body: dict) -> dict:
+        target = body["target"]
+        combined = target == "train_cover"
         preset = body.get("preset") or "standard"
         if preset not in PRESETS:
             raise TtsError(422, "invalid_preset", "预设不存在")
@@ -1653,16 +1734,27 @@ class TtsService:
         ids = [validate_id(fid, "输入文件编号") for fid in raw_ids]
         if len(set(ids)) != len(ids):
             raise TtsError(422, "invalid_inputs", "请勿重复选择素材")
+        cover_id = validate_id(body.get("cover_input_id"), "翻唱素材编号") if combined else None
         raw_params = body.get("params") or {}
-        if not isinstance(raw_params, dict) or set(raw_params) - (training.TRAIN_KINDS - {"register"}):
+        allowed = training.TRAIN_KINDS - {"register"}
+        if combined:
+            allowed = allowed | set(COVER_STEPS)
+        if not isinstance(raw_params, dict) or set(raw_params) - allowed:
             raise TtsError(422, "invalid_params", "包含不支持的步骤参数")
         if any(not isinstance(value, dict) for value in raw_params.values()):
             raise TtsError(422, "invalid_params", "步骤参数格式不正确")
         for gate in ("dataset_review", "checkpoint_compare"):
             if "excluded_ids" in (raw_params.get(gate) or {}) or "checkpoint_id" in (raw_params.get(gate) or {}):
                 raise TtsError(422, "invalid_params", "训练期间才能选择片段和检查点")
+        gate = body.get("gate_enabled", True)
+        if not isinstance(gate, bool):
+            raise TtsError(422, "invalid_gate", "关卡开关必须是布尔值")
+        skips = body.get("skip_steps") or []
+        if not isinstance(skips, list):
+            raise TtsError(422, "invalid_skip", "跳过步骤格式不正确")
         try:
-            plan = training.train_step_plan(gates=body.get("gates"), skip_steps=body.get("skip_steps") or [])
+            plan = training.train_step_plan(gates=body.get("gates"),
+                                           skip_steps=[kind for kind in skips if kind != "preview_clip" or not combined])
         except training.TrainingError as exc:
             raise TtsError(exc.status, exc.code, exc.detail) from exc
         now, run_id = self.now(), new_id()
@@ -1673,7 +1765,7 @@ class TtsService:
                 " ('queued','running','paused','waiting_user') LIMIT 1"), {"t": task_id}).first()
             if busy is not None:
                 raise TtsError(409, "run_active", "该项目已有未结束的运行，请先取消或等待完成")
-            for fid in ids:
+            for fid in (*ids, *((cover_id,) if cover_id else ())):
                 self._pipeline_source(c, task_id, fid)
             caps = self._capabilities(c)
             params = {}
@@ -1683,19 +1775,27 @@ class TtsService:
                     item["kind"] = kind = "register_checkpoint"
                 params[kind] = self._training_params(kind, raw_params.get(kind, {}), caps,
                                                      strict=item["status"] != "skipped")
+            rows = [(item["kind"], item["status"], item["decision"], params[item["kind"]]) for item in plan]
+            if combined:
+                cover_input = {kind: raw_params[kind] for kind in COVER_STEPS if kind in raw_params}
+                cover_params = self._cover_params(caps, preset, cover_input, set(skips), gate, trained_model=True)
+                for kind in COVER_STEPS:
+                    decision = "auto" if kind == "preview_clip" and not gate else "skip" if kind in skips else None
+                    rows.append((kind, "skipped" if decision else "pending", decision, cover_params[kind]))
+                params["_cover_input_id"] = cover_id
             params_json = json.dumps(params, ensure_ascii=False, sort_keys=True)
             c.execute(text(
                 "INSERT INTO tts_runs(id,task_id,target,preset,status,gate_enabled,input_ids,"
-                "params_json,created_at,updated_at) VALUES(:i,:t,'train',:p,'queued',1,:ins,:pa,:n,:n)"),
-                {"i": run_id, "t": task_id, "p": preset, "ins": json.dumps(ids), "pa": params_json, "n": now})
-            for position, item in enumerate(plan):
-                kind = item["kind"]
+                "params_json,created_at,updated_at) VALUES(:i,:t,:g,:p,'queued',:e,:ins,:pa,:n,:n)"),
+                {"i": run_id, "t": task_id, "g": target, "p": preset, "e": int(gate),
+                 "ins": json.dumps(ids), "pa": params_json, "n": now})
+            for position, (kind, status, decision, settings) in enumerate(rows):
                 c.execute(text(
                     "INSERT INTO tts_steps(id,run_id,kind,position,status,params_json,"
                     "created_at,updated_at,decision) VALUES(:i,:r,:k,:o,:s,:p,:n,:n,:d)"),
-                    {"i": new_id(), "r": run_id, "k": kind, "o": position, "s": item["status"],
-                     "p": json.dumps(params[kind], ensure_ascii=False, sort_keys=True), "n": now,
-                     "d": item["decision"]})
+                    {"i": new_id(), "r": run_id, "k": kind, "o": position, "s": status,
+                     "p": json.dumps(settings, ensure_ascii=False, sort_keys=True), "n": now,
+                     "d": decision})
             self._advance(c, run_id, now)
             self._touch_task(c, task_id, now)
             return self._run_json(c, self._run_by_id(c, run_id))
@@ -1709,6 +1809,10 @@ class TtsService:
             self._task_by_id(c, task_id)
             c.execute(text("UPDATE tts_tasks SET archived=:a, updated_at=:n WHERE id=:t"),
                       {"a": 1 if archived else 0, "n": self.now(), "t": task_id})
+            pending = c.execute(text("SELECT 1 FROM tts_actions WHERE task_id=:t AND type='task' "
+                                     "AND status='pending'"), {"t": task_id}).first()
+            if pending is None:
+                self._enqueue(c, "task", task_id=task_id)
             return {"task_id": task_id, "archived": archived}
 
     def control_run(self, run_id: str, action: str, step_id: str | None = None,
@@ -1900,17 +2004,37 @@ class TtsService:
             return match[1]
         return _ROLE_BY_NAME.get(name, "")
 
+    def _trained_cover(self, run, step) -> bool:
+        return (run._mapping["target"] == "train_cover"
+                and step._mapping["position"] >= len(training.TRAIN_STEP_ORDER))
+
     def _step_inputs(self, c, run, step) -> list[str]:
         m, rm = step._mapping, run._mapping
         kind, position = m["kind"], int(m["position"])
         steps = self._steps(c, rm["id"])
-        if rm["target"] == "train":
+        cover_stage = self._trained_cover(run, step)
+        if rm["target"] in TRAIN_TARGETS and not cover_stage:
             ids = self._training_inputs(c, run, step, steps)
             if not ids:
                 raise _StepUnavailable("缺少上游素材或完整检查点")
             return ids
-        if kind == "separate_vocals":
+        if rm["target"] in ("vocals", "custom") and kind != "mix":
+            previous = self._find_role(c, steps, position, "vocals") or self._find_role(c, steps, position, "audio")
+            if previous is not None:
+                return [previous._mapping["id"]]
             ids = self._loads(rm["input_ids"], [])
+            if len(ids) != 1:
+                raise _StepUnavailable("缺少输入素材")
+            try:
+                self._pipeline_source(c, rm["task_id"], ids[0])
+            except TtsError as exc:
+                raise _StepUnavailable(exc.detail) from exc
+            return ids
+        if cover_stage:
+            steps = [item for item in steps if self._trained_cover(run, item)]
+        if kind == "separate_vocals":
+            ids = ([self._loads(rm["params_json"], {}).get("_cover_input_id")] if cover_stage
+                   else self._loads(rm["input_ids"], []))
             if len(ids) != 1:
                 raise _StepUnavailable("翻唱输入缺失")
             try:
@@ -1937,7 +2061,16 @@ class TtsService:
         params_json = sm["params_json"]
         if sm["kind"] == "convert":
             params_json = json.dumps({**self._loads(params_json, {}), "_pipeline": True}, ensure_ascii=False)
-        if rm["target"] == "train":
+        if self._trained_cover(run, step) and sm["kind"] in ("preview_clip", "convert"):
+            registration = next(item._mapping for item in self._steps(c, rm["id"])
+                                if item._mapping["kind"] == "register_checkpoint")
+            model_id = "trained-" + self._loads(registration["params_json"], {}).get("registration_id",
+                                                                                     registration["id"])
+            params = self._loads(params_json, {})
+            params["model"] = model_id
+            params_json = json.dumps(params, ensure_ascii=False)
+            self._set_step(c, sm["id"], now, params_json=params_json)
+        if rm["target"] in TRAIN_TARGETS:
             params = self._loads(params_json, {})
             if sm["kind"] == "train":
                 params["_pipeline"] = True
@@ -2039,7 +2172,7 @@ class TtsService:
             extra_roles = {"extract_audio": "audio", "prepare_dataset": "clip", "checkpoint_compare": "preview"}
             if (expected := extra_roles.get(sm["kind"])) and expected not in found:
                 missing = missing | {expected}
-            if rm["target"] == "train" and sm["kind"] == "train" and not self._training_checkpoints(c, rm["id"]):
+            if rm["target"] in TRAIN_TARGETS and sm["kind"] == "train" and not self._training_checkpoints(c, rm["id"]):
                 missing = missing | {"完整 G/D、推理权重和索引"}
             if missing:
                 names = {"vocals": "vocals.wav", "instrumental": "instrumental.wav",
@@ -2187,7 +2320,7 @@ class TtsService:
                 raise TtsError(422, "invalid_params", "参数格式不正确")
             merged = {**merged, **params}
         caps = self._capabilities(c)
-        if rm["target"] == "train":
+        if rm["target"] in TRAIN_TARGETS and not self._trained_cover(run, target):
             if tm["kind"] in training.TRAIN_GATE_KINDS | {"register_checkpoint"}:
                 normalized = self._loads(tm["params_json"], {})
                 if params:
@@ -2195,7 +2328,13 @@ class TtsService:
             else:
                 normalized = self._training_params(tm["kind"], merged, caps)
         else:
-            normalized = normalize_pipeline_params(tm["kind"], merged, caps)
+            merged.pop("_pipeline", None)
+            if self._trained_cover(run, target) and tm["kind"] in ("preview_clip", "convert"):
+                if params and "model" in params:
+                    raise TtsError(422, "invalid_model", "本次模型由流水线确定")
+                normalized = normalize_pipeline_params(tm["kind"], merged, caps, strict=False)
+            else:
+                normalized = normalize_pipeline_params(tm["kind"], merged, caps)
         # 之后尚未执行的步骤回到待执行；原先明确跳过的步骤保持跳过。
         for later in steps:
             lm = later._mapping
@@ -2278,7 +2417,7 @@ class TtsService:
 
     def _manual_checkpoint_cleanup(self, c, run, params, now: int) -> None:
         rm = run._mapping
-        if rm["target"] != "train" or rm["status"] != "succeeded":
+        if rm["target"] not in TRAIN_TARGETS or rm["status"] != "succeeded":
             raise TtsError(409, "cleanup_unavailable", "训练和首次登记完成后可清理其他检查点")
         if not isinstance(params, dict) or set(params) != {"checkpoint_id", "cleanup_ids"}:
             raise TtsError(422, "invalid_cleanup", "需要选择保留项并二次确认待删文件")
@@ -2708,9 +2847,9 @@ class TtsService:
                     continue
                 exists = c.execute(text("SELECT 1 FROM tts_tasks WHERE id=:t"), {"t": tid}).first()
                 if exists is None:
-                    c.execute(text("INSERT INTO tts_tasks(id,name,status,created_at,updated_at)"
-                                   " VALUES(:i,:n,'draft',:c,:u)"),
-                              {"i": tid, "n": name, "c": created, "u": now})
+                    c.execute(text("INSERT INTO tts_tasks(id,name,status,created_at,updated_at,archived)"
+                                   " VALUES(:i,:n,'draft',:c,:u,:a)"),
+                              {"i": tid, "n": name, "c": created, "u": now, "a": int(item.get("archived") is True)})
                     counts["tasks_added"] += 1
                 for f in (item.get("files") or [])[:SNAPSHOT_MAX_FILES]:
                     try:

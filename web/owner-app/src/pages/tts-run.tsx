@@ -92,6 +92,7 @@ export function RunCard({ run, files, caps, schema, online, onChanged, onNote, o
   const [open, setOpen] = useState(() => isRunActive(run));
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
+  const [selectedStep, setSelectedStep] = useState<string | null>(null);
   const [logStep, setLogStep] = useState<string | null>(null);
   const [jobs, setJobs] = useState<Record<string, TtsJob>>({});
   const [logs, setLogs] = useState<Record<string, string>>({});
@@ -105,8 +106,11 @@ export function RunCard({ run, files, caps, schema, online, onChanged, onNote, o
   const manualLog = useRef(false);
 
   const activeStep = run.steps.find((s) => isActiveStatus(s.status))
+    ?? run.steps.find((s) => s.status === 'failed' || s.status === 'interrupted')
     ?? run.steps.find((s) => s.status === 'pending')
     ?? null;
+  const displayedStep = run.steps.find((item) => item.id === selectedStep)?.id
+    ?? activeStep?.id ?? run.steps[run.steps.length - 1]?.id;
   const gateStep = run.steps.find((s) => s.kind === GATE_STEP) ?? null;
   const gateWaiting = Boolean(gateStep) && (
     isWaitingStatus(gateStep?.status)
@@ -124,7 +128,7 @@ export function RunCard({ run, files, caps, schema, online, onChanged, onNote, o
   function describeArtifact(file: TtsFile): TrainingArtifact {
     const role = file.name.startsWith('G_') ? 'g' : file.name.startsWith('D_') ? 'd'
       : file.name.endsWith('.index') ? 'index' : file.name.endsWith('.pth') ? 'inference' : 'other';
-    return { id: file.id, name: file.name, path: file.path, bytes: file.size, group: role };
+    return { id: file.id, name: file.name, path: file.path, bytes: file.size, group: role, metadataOnly: file.windows_only };
   }
 
   const checkpoints = (run.checkpoints ?? []).map((item) => {
@@ -209,6 +213,7 @@ export function RunCard({ run, files, caps, schema, online, onChanged, onNote, o
   function retryGate() {
     const params = toParamsPayload({ [GATE_STEP]: schema[GATE_STEP] ?? [] }, gateValues, [GATE_STEP])[GATE_STEP];
     if (!gateStep) return;
+    if (run.target === 'train_cover' && params) delete params.model;
     void control('preview', gateStep.id, params ?? {});
   }
 
@@ -235,10 +240,15 @@ export function RunCard({ run, files, caps, schema, online, onChanged, onNote, o
           const kind = (ALL_STEP_KINDS as string[]).includes(s.kind) ? s.kind as TtsStepKind : null;
           return (
             <li key={s.id} class={`tts-step-chip tts-step-${stepTone(s)}${s.id === activeStep?.id ? ' current' : ''}`}>
-              <span class="tts-step-dot" aria-hidden="true" />
-              <span class="tts-step-no">{i + 1}</span>
-              <span class="tts-step-name">{kind ? STEP_LABEL[kind] : (JOB_LABEL[s.kind] ?? s.kind)}</span>
-              <span class="tts-step-state">{stepText(s)}</span>
+              <button type="button" aria-pressed={displayedStep === s.id} onClick={() => {
+                setSelectedStep(s.id);
+                setOpen(true);
+              }}>
+                <span class="tts-step-dot" aria-hidden="true" />
+                <span class="tts-step-no">{i + 1}</span>
+                <span class="tts-step-name">{kind ? STEP_LABEL[kind] : (JOB_LABEL[s.kind] ?? s.kind)}</span>
+                <span class="tts-step-state">{stepText(s)}</span>
+              </button>
             </li>
           );
         })}
@@ -271,12 +281,13 @@ export function RunCard({ run, files, caps, schema, online, onChanged, onNote, o
             )}
           </div>
 
+          <div class="tts-run-columns">
           <ul class="tts-run-steps">
             {run.steps.map((s, i) => {
+              if (displayedStep !== s.id) return null;
               const kind = (ALL_STEP_KINDS as string[]).includes(s.kind) ? s.kind as TtsStepKind : null;
               const out = previewFiles(files, s);
               const audio = out.filter((f) => isAudio(f.name));
-              const others = out.filter((f) => !isAudio(f.name));
               const job = s.job_id ? jobs[s.job_id] : undefined;
               const line = paramsLine(s.params);
               return (
@@ -359,7 +370,8 @@ export function RunCard({ run, files, caps, schema, online, onChanged, onNote, o
                           onClick={() => {
                             const selected = compareStep?.params.checkpoint_id;
                             setCheckpoint(typeof selected === 'string' ? selected : null);
-                            setCleanupOpen((value) => !value);
+                            setCleanupOpen(true);
+                            if (compareStep) setSelectedStep(compareStep.id);
                           }}>
                           {cleanupOpen ? '收起检查点清理' : '清理其他检查点'}
                         </button>
@@ -373,20 +385,6 @@ export function RunCard({ run, files, caps, schema, online, onChanged, onNote, o
                       )}
                     </div>
                   )}
-                  {s.kind !== 'dataset_review' && s.kind !== 'checkpoint_compare' && audio.length > 0 && (
-                    <div class="tts-previews">
-                      {audio.map((f) => (
-                        <figure class="tts-preview" key={f.id}>
-                          <figcaption><span title={f.name}>{audioLabel(f.name)}</span><span>{fmtBytes(f.size)}</span></figcaption>
-                          <TtsAudio file={f} online={online} onChanged={onChanged} />
-                        </figure>
-                      ))}
-                    </div>
-                  )}
-                  {s.kind !== 'train' && others.length > 0 && (
-                    <p class="small muted">产物：{others.map((f) => `${f.name}（${fmtBytes(f.size)}）`).join('、')}</p>
-                  )}
-
                   {s.kind === GATE_STEP && gateWaiting && (
                     <div class="tts-gate">
                       <div class="tts-gate-head">
@@ -414,7 +412,9 @@ export function RunCard({ run, files, caps, schema, online, onChanged, onNote, o
                             为同一关卡发一次新试听：旧产物保留，试听成功后会重新等待确认。
                           </p>
                           <ParamsEditor
-                            schema={schema}
+                            schema={run.target === 'train_cover' ? {
+                              [GATE_STEP]: (schema[GATE_STEP] ?? []).filter((spec) => spec.key !== 'model'),
+                            } : schema}
                             kinds={[GATE_STEP]}
                             values={gateValues}
                             caps={caps}
@@ -443,6 +443,33 @@ export function RunCard({ run, files, caps, schema, online, onChanged, onNote, o
               );
             })}
           </ul>
+          <aside class="tts-run-files" aria-label="按步骤分组的文件">
+            <h4>文件</h4>
+            {run.steps.map((step) => {
+              if (step.kind === 'dataset_review') return null;
+              const out = previewFiles(files, step);
+              if (!out.length) return null;
+              return <details key={step.id} open={step.id === displayedStep || undefined}>
+                <summary>{STEP_LABEL[step.kind as TtsStepKind] ?? step.kind} · {out.length}</summary>
+                <ul>
+                  {out.map((file) => {
+                    const label = audioLabel(file.name);
+                    const variants = out.filter((item) => item.name === file.name);
+                    const suffix = variants.length > 1 ? ` · 版本 ${variants.indexOf(file) + 1}` : '';
+                    return <li key={file.id}>
+                      <div class="tts-file-caption">
+                        <span title={file.name}>{label}{suffix}</span>
+                        <span>{fmtBytes(file.size)}</span>
+                      </div>
+                      {isAudio(file.name) && player(file)}
+                    </li>;
+                  })}
+                </ul>
+              </details>;
+            })}
+            {!run.steps.some((step) => step.output_ids.length > 0) && <p class="small muted">暂无产物</p>}
+          </aside>
+          </div>
         </div>
       )}
     </article>

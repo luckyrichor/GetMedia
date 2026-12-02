@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import uuid
+import pytest
 
 from sqlalchemy import text
 
@@ -672,7 +673,7 @@ def test_schema_describes_advanced_params_with_groups_types_and_ranges(tts_env):
     assert convert["proposed_pitch_threshold"]["min"] == 50
     assert convert["proposed_pitch_threshold"]["max"] == 1199
     assert convert["sid"]["type"] == "integer"
-    assert convert["formant_shifting"]["min"] == -2 and convert["formant_shifting"]["max"] == 2
+    assert convert["formant_shifting"]["type"] == "boolean"
     assert convert["formant_qfrency"]["min"] == 0 and convert["formant_qfrency"]["max"] == 2
 
 
@@ -684,7 +685,7 @@ def test_separation_params_are_limited_to_the_model_architecture(tts_env):
         "separate_vocals": {"model": "sep-mdx", "normalization": 0.8,
                             "mdx_overlap": 0.4, "vr_aggression": 9},
         "convert": {"model": "voice-a", "f0_autotune": True,
-                    "f0_autotune_strength": 0.7, "formant_shifting": -0.5},
+                    "f0_autotune_strength": 0.7, "formant_shifting": True, "formant_timbre": 0.5},
     })
     assert r.status_code == 201, r.text
     steps = _by_kind(r.json())
@@ -697,7 +698,8 @@ def test_separation_params_are_limited_to_the_model_architecture(tts_env):
     assert params["mdx_enable_denoise"] is False  # 布尔默认值显式落盘，便于重放
     assert steps["convert"]["params"]["f0_autotune"] is True
     assert steps["convert"]["params"]["f0_autotune_strength"] == 0.7
-    assert steps["convert"]["params"]["formant_shifting"] == -0.5
+    assert steps["convert"]["params"]["formant_shifting"] is True
+    assert steps["convert"]["params"]["formant_timbre"] == 0.5
 
     action = _poll(env)
     assert action["job"]["kind"] == "separate_vocals"
@@ -841,3 +843,85 @@ def test_training_disabled_gates_pass_all_clips_and_retain_unreviewed_files(tts_
     assert len(after["checkpoints"]) == 2
     assert register["job"]["input_ids"][0] == after["checkpoints"][-1]["id"]
     assert register["job"]["params"]["reviewed"] is False
+
+
+@pytest.mark.parametrize("disabled", range(8))
+def test_train_cover_three_gates_and_new_model_handoff(tts_env, disabled):
+    env = tts_env
+    _heartbeat(env)
+    task, fid = _prepare(env)
+    same_folder = env.client.put(f"/v2/tts/tasks/{task['id']}/files", headers=env.h,
+                                 params={"name": "cover.mp4"}, content=b"another-song").json()["id"]
+    upload = _poll(env)
+    assert upload["type"] == "upload"
+    _finish(env, upload["id"], path="input/cover.mp4")
+    create = _create(env, task["id"], fid, target="train_cover", cover_input_id=same_folder,
+                     gate_enabled=not disabled & 4,
+                     gates={"dataset_review": not disabled & 1, "checkpoint_compare": not disabled & 2},
+                     skip_steps=["remove_backing", "remove_reverb"],
+                     params={"train": {"name": "新音色", "pretrained": "none", "epochs": 1, "save_every": 1}})
+    assert create.status_code == 201, create.text
+    rid = create.json()["id"]
+
+    def control(action, kind, **params):
+        step = _by_kind(_run(env, rid))[kind]
+        response = env.client.post(f"/v2/tts/runs/{rid}/control", headers=env.h,
+                                   json={"action": action, "step_id": step["id"], "params": params})
+        assert response.status_code == 200, response.text
+
+    assert _step(env, "extract_audio", ["audio-001.wav"])["job"]["input_ids"] == [fid]
+    _step(env, "separate_vocals", ["vocals.wav", "instrumental.wav"])
+    _step(env, "prepare_dataset", ["clip-001.wav"])
+    if not disabled & 1:
+        assert _poll(env) is None
+        control("continue", "dataset_review", excluded_ids=[])
+    _step(env, "train", ["G_1.pth", "D_1.pth", "voice_1e_1s.pth", "voice.index"])
+    if not disabled & 2:
+        assert _poll(env) is None
+        control("preview", "checkpoint_compare")
+        _step(env, "checkpoint_compare", ["preview-001.wav"])
+        assert _poll(env) is None
+        control("continue", "checkpoint_compare", checkpoint_id=_run(env, rid)["checkpoints"][0]["id"])
+    registration = _step(env, "register_checkpoint", ["registration.json"])
+    new_model_id = "trained-" + registration["job"]["params"]["registration_id"]
+    cover = _step(env, "separate_vocals", ["vocals.wav", "instrumental.wav"])
+    assert cover["job"]["input_ids"] == [same_folder]
+    if not disabled & 4:
+        preview = _step(env, "preview_clip", ["converted.wav"])
+        assert preview["job"]["params"]["model"] == new_model_id
+        assert _poll(env) is None
+        control("skip", "preview_clip")
+    convert = _step(env, "convert", ["converted.wav"])
+    assert convert["job"]["params"]["model"] == new_model_id
+    _step(env, "mix", ["mix.wav"])
+    final = _run(env, rid)
+    assert final["status"] == "succeeded"
+    assert len([s for s in final["steps"] if s["kind"] == "separate_vocals"]) == 2
+    for kind, bit in (("dataset_review", 1), ("checkpoint_compare", 2), ("preview_clip", 4)):
+        assert (_by_kind(final)[kind].get("decision") == "auto") == bool(disabled & bit)
+
+
+def test_vocal_processing_fixed_order_useful_roles_and_denoise_model(tts_env):
+    env = tts_env
+    add_denoise = {"id": "sep-denoise", "label": "Noise reduction", "purposes": ["denoise"]}
+    _heartbeat(env, {**CAPS, "separation": [*CAPS["separation"], add_denoise]})
+    task, fid = _prepare(env)
+    bad = _create(env, task["id"], fid, target="vocals", steps=["denoise"],
+                  params={"denoise": {"model": "sep-generic"}})
+    assert bad.status_code == 422
+    invalid_mix = _create(env, task["id"], fid, target="custom", steps=["extract_audio", "mix"])
+    assert invalid_mix.status_code == 422
+    result = _create(env, task["id"], fid, target="vocals",
+                     steps=["denoise", "extract_audio", "remove_reverb"])
+    assert result.status_code == 201, result.text
+    rid = result.json()["id"]
+    assert [step["kind"] for step in result.json()["steps"]] == ["extract_audio", "remove_reverb", "denoise"]
+    _step(env, "extract_audio", ["audio-001.wav"])
+    audio_id = _by_kind(_run(env, rid))["extract_audio"]["output_ids"][0]
+    cleaned = _step(env, "remove_reverb", ["vocals.wav"])
+    assert cleaned["job"]["input_ids"] == [audio_id]
+    dry_id = _by_kind(_run(env, rid))["remove_reverb"]["output_ids"][0]
+    noise = _step(env, "denoise", ["vocals.wav"])
+    assert noise["job"]["params"]["model"] == add_denoise["id"]
+    assert noise["job"]["input_ids"] == [dry_id]
+    assert _run(env, rid)["status"] == "succeeded"

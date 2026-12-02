@@ -254,7 +254,7 @@ def test_waiting_gate_snapshot_keeps_queue_empty(tts_env):
     snapshot = (response.get("runs") or [])[0]
     assert snapshot["run"]["status"] == "waiting_user"
     gate = next(step for step in snapshot["run"]["steps"] if step["kind"] == "preview_clip")
-    assert gate["status"] == "waiting_user" and gate["decision"] == "manual"
+    assert gate["status"] == "waiting_user" and gate.get("decision") is None
 
 
 # ---------------- 清单重建 ----------------
@@ -361,7 +361,7 @@ def test_inventory_preserves_waiting_gate_for_continue(tts_env):
     rebuilt = _run(env, run["id"])
     assert rebuilt["status"] == "waiting_user"
     gate = _by_kind(rebuilt)["preview_clip"]
-    assert gate["status"] == "waiting_user" and gate["decision"] == "manual"
+    assert gate["status"] == "waiting_user" and gate.get("decision") is None
     assert _count_actions(env, "pending", "claimed") == 0
 
     r = env.client.post(f"/v2/tts/runs/{run['id']}/control", headers=env.h,

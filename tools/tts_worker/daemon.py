@@ -116,6 +116,7 @@ class Worker:
         self.acks_lock = threading.Lock()
         self.run_acks: dict[str, int] = {}
         self.last_contact = time.monotonic()
+        self.last_model_scan = 0.0
 
     def take_run_acks(self) -> list[dict]:
         with self.acks_lock:
@@ -154,10 +155,11 @@ class Worker:
 
     def refresh(self):
         caps = self.models.capabilities()
-        caps["f0_methods"] = ["rmvpe", "crepe", "fcpe"]
         caps["formats"] = [fmt.lower() for fmt in caps["formats"]]
+        caps["min_free_bytes"] = self.config.min_free_bytes
         with self.caps_lock:
             self.caps = caps
+        self.last_model_scan = time.monotonic()
 
     def heartbeat(self):
         while not self.stop.wait(self.config.heartbeat_interval):
@@ -342,6 +344,8 @@ class Worker:
         if local is None and kind in {"task", "upload"}:
             local = self.store.create_task(tid, task["name"])
         if kind == "task":
+            if isinstance(task.get("archived"), bool) and local.get("archived") != task["archived"]:
+                self.store.save({**local, "archived": task["archived"]})
             return {"status": "succeeded"}
         if kind == "delete_task":
             self.store.delete_task(tid)
@@ -389,6 +393,8 @@ class Worker:
                         for index in range(0, len(inventory), 100):
                             self.client.json("/inventory", {"tasks": inventory[index:index + 100]})
                         announced = True
+                    if time.monotonic() - self.last_model_scan >= self.config.heartbeat_interval * 3:
+                        self.refresh()
                     sent = self.take_run_acks()
                     payload = self.telemetry()
                     if sent:

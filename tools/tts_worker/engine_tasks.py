@@ -11,7 +11,7 @@ from threading import Event
 from . import training_pipeline
 from .config import WorkerConfig
 from .manifest import PIPELINE_JOB_KINDS
-from .models import ModelRegistry
+from .models import F0_METHODS, ModelRegistry
 from .paths import assert_chain_safe, atomic_write_json, copy_file_atomic, ensure_dir, is_reparse_point
 from .process import ProcessResult, ProcessRunner
 from .safezip import ZipLimits, extract_zip
@@ -39,8 +39,8 @@ _SEPARATION_NUMERIC = {
     "vr_aggression": (5, 0, 20, int),
     "vr_post_process_threshold": (0.2, 0.0, 1.0, (int, float)),
     "mdxc_segment_size": (256, 32, 1024, int),
-    "mdxc_overlap": (0.25, 0.0, 0.99, (int, float)),
-    "mdxc_batch_size": (1, 1, 8, int),
+    "mdxc_overlap": (None, 1, 16, int),
+    "mdxc_batch_size": (None, 1, 8, int),
     "mdxc_pitch_shift": (0, -12, 12, int),
 }
 _SEPARATION_BOOLEAN = {
@@ -72,10 +72,10 @@ _VOICE_NUMERIC = {
     "f0_autotune_strength": (1.0, 0.0, 1.0, (int, float)),
     "proposed_pitch_threshold": (155, 50, 1199, int),
     "sid": (0, 0, 99, int),
-    "formant_shifting": (0.0, -2.0, 2.0, (int, float)),
+    "formant_timbre": (1.0, 0.0, 2.0, (int, float)),
     "formant_qfrency": (1.0, 0.0, 2.0, (int, float)),
 }
-_VOICE_BOOLEAN = {"f0_autotune": False, "proposed_pitch": False}
+_VOICE_BOOLEAN = {"f0_autotune": False, "proposed_pitch": False, "formant_shifting": False}
 
 CUDA_SEPARATOR = (
     "import sys,torch,onnxruntime as ort;"
@@ -304,6 +304,7 @@ _STEP_LABELS = {
     "separate_vocals": "人声分离",
     "remove_backing": "去和声",
     "remove_reverb": "去除混响",
+    "denoise": "降噪",
     "preview_clip": "试听剪辑",
     "mix": "混音",
 }
@@ -311,14 +312,16 @@ _STEP_PURPOSE = {
     "separate_vocals": "separation",
     "remove_backing": "backing",
     "remove_reverb": "reverb",
+    "denoise": "denoise",
 }
-_ROLE_NAMES = {"vocals": "人声", "instrumental": "伴奏", "dry": "干声"}
+_ROLE_NAMES = {"vocals": "人声", "instrumental": "伴奏", "dry": "干声", "denoised": "降噪后人声"}
 _ROLE_ORDER = {
     "vocals": ("vocals", "vocal", "voice", "lead vocal", "lead vocals",
                "dry vocal", "dry vocals", "main vocal", "main vocals", "dry"),
     "instrumental": ("instrumental", "instrument", "inst", "karaoke", "backing",
                      "accompaniment", "music", "no vocals"),
     "dry": ("dry", "no reverb", "dereverb", "de reverb", "dry vocal", "dry vocals"),
+    "denoised": ("no noise", "denoised", "clean", "vocals", "vocal"),
 }
 
 
@@ -344,6 +347,8 @@ def _label_roles(label: str) -> set[str]:
         roles.add("dry")
     if label in {"no dry", "reverb", "wet", "with reverb"}:
         roles.add("reverb")
+    if label in {"no noise", "denoised", "clean", "vocals", "vocal"}:
+        roles.add("denoised")
     if label == "dry":
         roles.add("vocals")
     return roles
@@ -504,7 +509,7 @@ def _spec_bool(params: dict, key: str, default: bool) -> bool:
 def _voice_argv(app_command: list[str], model: dict, source: Path, target: Path,
                 params: dict) -> list[str]:
     f0 = str(params.get("f0_method", "rmvpe"))
-    if f0 not in METHODS:
+    if f0 not in F0_METHODS:
         raise ValueError("音高算法不受支持")
     arguments = [*app_command, "infer", "--input-path", str(source),
                  "--output-path", str(target),
@@ -514,10 +519,14 @@ def _voice_argv(app_command: list[str], model: dict, source: Path, target: Path,
                  "--index-rate", _number(params, "index_rate", 0.75, 0, 1, (int, float)),
                  "--protect", _number(params, "protect", 0.5, 0, 0.5, (int, float)),
                  "--f0-method", f0]
-    for key in ("volume_envelope", "formant_shifting", "formant_qfrency", "sid"):
+    for key in ("volume_envelope", "sid"):
         number = _spec_number(params, key, _VOICE_NUMERIC[key])
         if number is not None:
             arguments += [f"--{key.replace('_', '-')}", number]
+    if _spec_bool(params, "formant_shifting", _VOICE_BOOLEAN["formant_shifting"]):
+        arguments.extend(("--formant-shifting",
+                          "--formant-qfrency", _spec_number(params, "formant_qfrency", _VOICE_NUMERIC["formant_qfrency"]),
+                          "--formant-timbre", _spec_number(params, "formant_timbre", _VOICE_NUMERIC["formant_timbre"])))
     if _spec_bool(params, "f0_autotune", _VOICE_BOOLEAN["f0_autotune"]):
         arguments.append("--f0-autotune")
         arguments += ["--f0-autotune-strength",
@@ -596,9 +605,9 @@ def _run_separation(config: WorkerConfig, models: ModelRegistry, kind: str, para
         ]
     # remove_backing keeps the dry vocal channel (5_HP-Karaoke-UVR's target is
     # the instrumental, so position-based selection would be wrong).
-    role = "vocals" if kind == "remove_backing" else "dry"
+    role = {"remove_backing": "vocals", "remove_reverb": "dry", "denoise": "denoised"}[kind]
     chosen = _pick_stem(produced, role, kind)
-    emit(97, "整理产物")
+    emit(min(97, bounds[1]), "整理产物")
     return [_copy_output(config, chosen, out / "vocals.wav")]
 
 

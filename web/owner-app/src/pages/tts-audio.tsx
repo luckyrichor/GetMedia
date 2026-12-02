@@ -8,7 +8,12 @@ const ROLE_NAMES: Record<string, string> = {
 };
 
 export function audioLabel(name: string): string {
-  return ROLE_NAMES[name.toLowerCase()] ?? name;
+  const lower = name.toLowerCase();
+  const numbered = /^(audio|vocals|instrumental|clip|preview|silence|short)-(\d+)\.wav$/.exec(lower);
+  if (!numbered) return ROLE_NAMES[lower] ?? name;
+  const labels: Record<string, string> = { audio: '音轨', vocals: '人声', instrumental: '伴奏',
+    clip: '片段', preview: '试听', silence: '已排除的静音片段', short: '已排除的短片段' };
+  return `${labels[numbered[1] ?? "audio"]} ${Number(numbered[2])}`;
 }
 
 export function TtsAudio({ file, online, onChanged }: {

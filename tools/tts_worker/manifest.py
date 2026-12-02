@@ -139,8 +139,8 @@ def normalize_file(raw: dict[str, Any], *, job_id: str | None = None) -> dict[st
         "job_id": (str(raw.get("job_id")) if raw.get("job_id") else job_id),
         "staged": bool(raw.get("staged", False)),
     }
-    duration = _as_float(raw.get("duration_seconds"))
-    if duration is not None and 0 < duration <= 86400:
+    duration = raw.get("duration_seconds")
+    if type(duration) in (int, float) and 0 < duration <= 86400:
         result["duration_seconds"] = duration
     if result["job_id"]:
         result["job_id"] = validate_job_id(result["job_id"])
@@ -386,6 +386,7 @@ class TaskStore:
         return {
             "id": task_id,
             "name": name,
+            **({"archived": raw["archived"]} if isinstance(raw.get("archived"), bool) else {}),
             "created_at": _as_int(raw.get("created_at"), now_epoch()),
             "files": files,
             "jobs": jobs,

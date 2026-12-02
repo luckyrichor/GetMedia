@@ -37,6 +37,7 @@ import {
   Status,
   stateTone,
   ALL_STEP_KINDS,
+  defaultValues,
   TASK_STATE,
   toParamsPayload,
   type TtsDraft,
@@ -234,8 +235,12 @@ export function ProjectCard({ index, task, runs, archived, caps, schema, presets
         input_ids: inputIds,
         skip_steps: d.skipSteps.filter((k) => SKIPPABLE.has(k as typeof GATE_STEP)),
         gate_enabled: d.gate,
+        ...(d.goal === 'vocals' || d.goal === 'custom' ? { steps: d.chosenSteps } : {}),
         ...(d.goal === 'train' || d.goal === 'train_cover' ? { gates: d.trainingGates } : {}),
-        params: toParamsPayload(schema, d.values, goalKinds(d.goal)),
+        ...(d.goal === 'train_cover' && d.coverInputId ? { cover_input_id: d.coverInputId } : {}),
+        params: toParamsPayload(schema, d.goal === 'train_cover' ? {
+          ...d.values, convert: { ...d.values.convert, model: '' }, preview_clip: { ...d.values.preview_clip, model: '' },
+        } : d.values, goalKinds(d.goal)),
       };
       await ownerApi.ttsCreateRun(task.id, body);
       setWizardOpen(false);
@@ -540,7 +545,7 @@ export function ProjectCard({ index, task, runs, archived, caps, schema, presets
                            online={online} onChanged={onChanged} onNote={setNote}
                            onReselect={() => {
                              const fresh = newDraft(schema, goalOf(run.target));
-                             setDraft({ ...fresh, selectedIds: run.input_ids });
+                             setDraft({ ...fresh, selectedIds: run.input_ids, coverInputId: run.cover_input_id ?? null });
                              setWizardOpen(true);
                            }} />
                 ))}
@@ -558,7 +563,21 @@ export function ProjectCard({ index, task, runs, archived, caps, schema, presets
                 online={online}
                 busy={busy}
                 err=""
-                onChange={(patch) => setDraft((d) => ({ ...d, ...patch }))}
+                onChange={(patch) => setDraft((current) => {
+                  if (!patch.goal || patch.goal === current.goal) return { ...current, ...patch };
+                  const kinds = goalKinds(patch.goal);
+                  const original = new Set(goalKinds(current.goal));
+                  const values = defaultValues(schema, kinds);
+                  for (const kind of kinds) {
+                    if (original.has(kind) && current.values[kind]) values[kind] = current.values[kind];
+                  }
+                  const removed = [...original].some((kind) => !kinds.includes(kind));
+                  if (removed) setNote('已重置原目标专用步骤。素材和共有步骤的参数已保留。');
+                  return { ...current, ...patch, values,
+                    coverInputId: patch.goal === 'train_cover' ? current.coverInputId : null,
+                    chosenSteps: current.chosenSteps.filter((kind) => kinds.includes(kind)),
+                  };
+                })}
                 onSubmit={(payload) => void submitRun(payload)}
                 onCancel={() => setWizardOpen(false)}
               />

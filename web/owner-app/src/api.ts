@@ -659,6 +659,7 @@ export interface TtsFile {
   job_id: string | null;
   staged: boolean;
   duration_seconds?: number;
+  windows_only?: boolean;
   transfer_error?: string | null;
 }
 
@@ -747,6 +748,7 @@ export interface TtsCapabilities {
   formats: string[];
   model_library_bytes?: number | null;
   disk_free_bytes?: number | null;
+  min_free_bytes?: number;
 }
 
 export interface TtsWorker {
@@ -797,6 +799,7 @@ export interface TtsRun {
   preset: TtsPreset | string;
   status: string;
   input_ids: string[];
+  cover_input_id?: string;
   steps: TtsRunStep[];
   training_disk_bytes?: number | null;
   checkpoints?: {
@@ -823,6 +826,7 @@ export interface TtsParamSpec {
   max?: number | null;
   choices?: (string | { value: string; label: string })[] | null;
   group?: string | null;
+  arch?: string;
   level: 'common' | 'advanced';
   description?: string | null;
 }
@@ -842,6 +846,8 @@ export interface TtsRunBody {
   target: TtsGoal;
   preset: TtsPreset;
   input_ids: string[];
+  cover_input_id?: string;
+  steps?: TtsStepKind[];
   skip_steps: string[];
   gate_enabled: boolean;
   gates?: Partial<Record<'dataset_review' | 'checkpoint_compare' | 'preview_clip', boolean>>;

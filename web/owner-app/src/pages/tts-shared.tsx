@@ -28,18 +28,9 @@ export const GOAL_LABEL: Record<TtsGoal, string> = {
 export const GOAL_DESC: Record<TtsGoal, string> = {
   train: '用素材训练一个新音色，训练完成后登记为可用模型。',
   cover: '把人声换成已有模型的声音，保留伴奏并混出成品。',
-  train_cover: '先训练新音色，再用它翻唱同一首歌。',
+  train_cover: '先训练新音色，再用它翻唱指定歌曲。',
   vocals: '只做人声分离与清理，不转换音色。',
   custom: '自己挑步骤和参数，适合排查问题或做特殊处理。',
-};
-
-/** 本阶段只有 cover 能真正提交；其余目标可以进向导、保存草稿，但提交键明确禁用。 */
-export const GOAL_SUBMITTABLE: Record<TtsGoal, boolean> = {
-  train: true,
-  cover: true,
-  train_cover: false,
-  vocals: false,
-  custom: false,
 };
 
 /** 顺序按用户给的入口顺序：训练、翻唱、训练并翻唱、只处理人声、自定义。 */
@@ -82,6 +73,10 @@ export const TRAIN_STEP_ORDER: TtsStepKind[] = [
   'extract_audio', 'separate_vocals', 'remove_backing', 'remove_reverb',
   'prepare_dataset', 'dataset_review', 'train', 'checkpoint_compare', 'register_checkpoint',
 ];
+export const VOCAL_STEP_ORDER: TtsStepKind[] = [
+  'extract_audio', 'separate_vocals', 'remove_backing', 'remove_reverb', 'denoise',
+];
+export const CUSTOM_STEP_ORDER: TtsStepKind[] = [...VOCAL_STEP_ORDER, 'convert', 'mix'];
 export const ALL_STEP_KINDS = [...new Set([...STEP_ORDER, ...TRAIN_STEP_ORDER, 'denoise' as const])];
 
 /** 可被「跳过步骤」勾掉的步骤（关卡是单独的开关，不在这里）。 */
@@ -232,6 +227,8 @@ export interface TtsDraft {
   goal: TtsGoal;
   /** 已有项目里选中的就绪素材。 */
   selectedIds: string[];
+  coverInputId: string | null;
+  chosenSteps: TtsStepKind[];
   /** 新项目草稿：第一次有有效名称和文件时创建的任务；取消后也保留为未提交草稿。 */
   taskId: string | null;
   uploads: TtsDraftUpload[];
@@ -240,7 +237,7 @@ export interface TtsDraft {
   trainingGates: Record<'dataset_review' | 'checkpoint_compare', boolean>;
   skipSteps: string[];
   values: Record<string, Record<string, string>>;
-  step: 'material' | 'settings';
+  step: 'target' | 'material' | 'settings';
 }
 
 export function uploadKey(f: File): string {
@@ -359,6 +356,8 @@ export function newDraft(schema: TtsParamSchema, goal: TtsGoal = 'cover'): TtsDr
     name: '',
     goal,
     selectedIds: [],
+    coverInputId: null,
+    chosenSteps: ['extract_audio', 'separate_vocals'],
     taskId: null,
     uploads: [],
     preset: 'standard',
@@ -366,7 +365,7 @@ export function newDraft(schema: TtsParamSchema, goal: TtsGoal = 'cover'): TtsDr
     trainingGates: { dataset_review: true, checkpoint_compare: true },
     skipSteps: [],
     values: presetValues(undefined, 'standard', schema, ALL_STEP_KINDS),
-    step: 'material',
+    step: 'target',
   };
 }
 
@@ -420,19 +419,21 @@ export function choicesFor(
   caps: TtsCapabilities,
   step: TtsStepKind,
 ): { value: string; label: string }[] {
-  if (spec.choices && spec.choices.length > 0) {
-    return spec.choices.map((c) => typeof c === 'string' ? { value: c, label: c } : c);
-  }
+  const requested = spec.choices;
   if (spec.type === 'model') {
-    if (step === 'convert') {
-      return caps.voice.map((v) => ({ value: v.id, label: v.label }));
+    if (step === 'convert' || step === 'preview_clip') {
+      return caps.voice.filter((item) => !requested || requested.includes(item.id))
+        .map((item) => ({ value: item.id, label: item.label }));
     }
-    if (step === 'separate_vocals' || step === 'remove_backing' || step === 'remove_reverb') {
-      return caps.separation.map((s) => ({ value: s.id, label: s.label }));
+    const purpose = ({ separate_vocals: 'separation', remove_backing: 'backing',
+      remove_reverb: 'reverb', denoise: 'denoise' } as Partial<Record<TtsStepKind, string>>)[step];
+    if (purpose) {
+      return caps.separation.filter((item) => requested
+        ? requested.includes(item.id) : (item.purposes ?? [item.purpose]).includes(purpose))
+        .map((item) => ({ value: item.id, label: item.label }));
     }
-    return caps.pretrained.map((p) => ({ value: p.id, label: `${p.label}（${p.sample_rate} Hz）` }));
   }
-  return [];
+  return (requested ?? []).map((item) => typeof item === 'string' ? { value: item, label: item } : item);
 }
 
 export function ParamField({ spec, step, value, onChange, caps, disabled }: {
@@ -518,8 +519,13 @@ export function ParamsEditor({ schema, kinds, values, onChange, caps, disabled }
     <div class="tts-param-groups">
       {groups.map(({ kind, specs }) => {
         const common = specs.filter((s) => s.level !== 'advanced');
-        const advanced = specs.filter((s) => s.level === 'advanced');
         const row = values[kind] ?? {};
+        const selected = row.model ?? specs.find((spec) => spec.key === 'model')?.default;
+        const architecture = caps.separation.find((model) => model.id === selected)?.architecture?.toLowerCase();
+        const family = architecture === 'mdx-net' ? 'mdx'
+          : architecture === 'mdx-c' || architecture === 'mdxc' ? 'mdxc'
+          : architecture?.includes('vr') ? 'vr' : architecture;
+        const advanced = specs.filter((item) => item.level === 'advanced' && (!item.arch || item.arch === family));
         return (
           <section class="tts-param-group" key={kind}>
             <h5>{STEP_LABEL[kind]}</h5>
@@ -568,7 +574,7 @@ export function ParamsEditor({ schema, kinds, values, onChange, caps, disabled }
   );
 }
 
-/** 五个入口。不可提交的目标照样能选中配置，只把「后续开放」和不可提交说清楚。 */
+/** 按处理目标进入向导。 */
 export function GoalPicker({ goal, onChange, disabled }: {
   goal: TtsGoal;
   onChange: (g: TtsGoal) => void;
@@ -590,7 +596,6 @@ export function GoalPicker({ goal, onChange, disabled }: {
           >
             <span class="tts-goal-name">{GOAL_LABEL[g]}</span>
             <span class="tts-goal-desc">{GOAL_DESC[g]}</span>
-            {!GOAL_SUBMITTABLE[g] && <span class="tts-goal-badge">后续开放</span>}
           </button>
         );
       })}

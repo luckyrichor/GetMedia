@@ -245,6 +245,9 @@ export function TtsPage() {
     const next = { ...draft, ...patch };
     if (patch.goal && patch.goal !== draft.goal) {
       const kinds = goalKinds(patch.goal);
+      if (patch.goal !== 'train_cover') next.coverInputId = null;
+      next.chosenSteps = next.chosenSteps.filter((kind) => kinds.includes(kind));
+      if (!next.chosenSteps.length) next.chosenSteps = ['extract_audio', 'separate_vocals'];
       next.values = defaultValues(pipeline?.schema ?? {}, kinds);
       const original = new Set(goalKinds(draft.goal));
       for (const kind of kinds) {
@@ -278,7 +281,7 @@ export function TtsPage() {
   async function submitDraft({ draft: d }: { draft: TtsDraft }) {
     if (busy || !d.taskId) return;
     const ids = d.uploads.flatMap((upload) => upload.status === 'ready' && upload.fileId ? [upload.fileId] : []);
-    if (!ids.length || ids.length !== d.uploads.length || (d.goal === 'cover' && ids.length !== 1)) {
+    if (!ids.length || ids.length !== d.uploads.length || (['cover', 'vocals', 'custom'].includes(d.goal) && ids.length !== 1)) {
       setDraftErr('请选择当前目标所需且已同步到 Windows 的素材。');
       return;
     }
@@ -291,11 +294,16 @@ export function TtsPage() {
       const body: TtsRunBody = {
         target: d.goal,
         preset: d.preset,
-        input_ids: ids,
+        input_ids: d.goal === 'train_cover' && ids.length > 1
+          ? ids.filter((id) => id !== d.coverInputId) : ids,
         skip_steps: d.skipSteps.filter((kind) => SKIPPABLE.has(kind as typeof GATE_STEP)),
         gate_enabled: d.gate,
+        ...(d.goal === 'vocals' || d.goal === 'custom' ? { steps: d.chosenSteps } : {}),
         ...(d.goal === 'train' || d.goal === 'train_cover' ? { gates: d.trainingGates } : {}),
-        params: toParamsPayload(pipeline?.schema ?? {}, d.values, goalKinds(d.goal)),
+        ...(d.goal === 'train_cover' && d.coverInputId ? { cover_input_id: d.coverInputId } : {}),
+        params: toParamsPayload(pipeline?.schema ?? {}, d.goal === 'train_cover' ? {
+          ...d.values, convert: { ...d.values.convert, model: '' }, preview_clip: { ...d.values.preview_clip, model: '' },
+        } : d.values, goalKinds(d.goal)),
       };
       await ownerApi.ttsCreateRun(taskId, body);
       newTask.current = taskId;

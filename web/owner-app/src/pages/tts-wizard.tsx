@@ -21,7 +21,6 @@ import {
   choicesFor,
   GOAL_DESC,
   GOAL_LABEL,
-  GOAL_SUBMITTABLE,
   GATE_STEP,
   GoalPicker,
   ParamsEditor,
@@ -33,6 +32,8 @@ import {
   STEP_LABEL,
   STEP_ORDER,
   TRAIN_STEP_ORDER,
+  VOCAL_STEP_ORDER,
+  CUSTOM_STEP_ORDER,
   VIDEO_RE,
   type TtsDraft,
   type TtsDraftUpload,
@@ -72,7 +73,7 @@ function materialProblem(draft: TtsDraft, mode: 'draft' | 'project', count: numb
   if (count === 0) {
     return mode === 'draft' ? '先选择至少一个要上传的素材文件。' : '先选择至少一个已就绪的素材。';
   }
-  if ((draft.goal === 'cover' || draft.goal === 'vocals') && count > 1) {
+  if (['cover', 'vocals', 'custom'].includes(draft.goal) && count > 1) {
     return '这个目标一次只处理一个素材。';
   }
   return '';
@@ -92,13 +93,14 @@ export function goalKinds(goal: TtsGoal): TtsStepKind[] {
   // 训练目标不经过翻唱流水线；只处理人声不需要转换音色与试听关卡。
   if (goal === 'train') return TRAIN_STEP_ORDER;
   if (goal === 'train_cover') return [...new Set([...TRAIN_STEP_ORDER, ...STEP_ORDER])];
-  if (goal === 'vocals') return ['separate_vocals', 'remove_backing', 'remove_reverb', 'mix'];
+  if (goal === 'vocals') return VOCAL_STEP_ORDER;
+  if (goal === 'custom') return CUSTOM_STEP_ORDER;
   return STEP_ORDER;
 }
 
 /** 只有会「转换音色」的目标才有关卡；训练与纯人声处理没有可试听的转换结果。 */
 export function goalHasGate(goal: TtsGoal): boolean {
-  return goal === 'cover' || goal === 'train_cover' || goal === 'custom';
+  return goal === 'cover' || goal === 'train_cover';
 }
 
 export function TtsWizard({ mode, draft, available, caps, schema, presets, online, busy, err,
@@ -123,6 +125,8 @@ export function TtsWizard({ mode, draft, available, caps, schema, presets, onlin
 }) {
   const fileRef = useRef<HTMLInputElement | null>(null);
   const kinds = goalKinds(draft.goal);
+  const processing = draft.goal === 'vocals' || draft.goal === 'custom';
+  const selectedKinds = processing ? kinds.filter((kind) => draft.chosenSteps.includes(kind)) : kinds;
   const count = mode === 'draft' ? draft.uploads.length : draft.selectedIds.length;
 
   const options = available
@@ -140,7 +144,14 @@ export function TtsWizard({ mode, draft, available, caps, schema, presets, onlin
   const unsynced = mode === 'draft'
     ? draft.uploads.filter((u) => u.status !== 'ready').length
     : 0;
-  const modelIssue = activeKinds(draft, kinds)
+  const combined = draft.goal === 'train_cover';
+  const coverOptions = mode === 'draft'
+    ? draft.uploads.flatMap((item) => item.status === 'ready' && item.fileId
+      ? [{ value: item.fileId, label: item.file.name }] : [])
+    : options;
+  const missingCover = combined && !coverOptions.some((option) => option.value === draft.coverInputId);
+  const modelIssue = activeKinds(draft, selectedKinds)
+    .filter((kind) => !combined || (kind !== 'preview_clip' && kind !== 'convert'))
     .map((kind) => missingModel(kind, caps, schema))
     .find(Boolean) ?? '';
   const training = draft.goal === 'train' || draft.goal === 'train_cover';
@@ -163,6 +174,10 @@ export function TtsWizard({ mode, draft, available, caps, schema, presets, onlin
   const wizardSchema = training ? {
     ...schema,
     dataset_review: [],
+    ...(combined ? {
+      convert: (schema.convert ?? []).filter((spec) => spec.key !== 'model'),
+      preview_clip: (schema.preview_clip ?? []).filter((spec) => spec.key !== 'model'),
+    } : {}),
     checkpoint_compare: (schema.checkpoint_compare ?? []).filter((spec) => spec.key !== 'checkpoint_id'),
     train: (schema.train ?? []).map((spec) => spec.key === 'pretrained' ? {
       ...spec,
@@ -173,17 +188,19 @@ export function TtsWizard({ mode, draft, available, caps, schema, presets, onlin
       ],
     } : spec),
   } : schema;
-  const submitReason = !GOAL_SUBMITTABLE[draft.goal]
-    ? `「${GOAL_LABEL[draft.goal]}」将在后续阶段开放，现在只能保存草稿。`
-    : material
-      || (mode === 'draft' && !nameLocked && nameIssue)
-      || (mode === 'draft' && !draft.taskId ? '项目还没有创建：先填写有效名称并选择素材。' : '')
-      || (unsynced > 0 ? `还有 ${unsynced} 个素材在传输，等工作机同步为就绪后才能提交。` : '')
-      || (noVoice ? '还没有可用的音色模型。' : '')
-      || (training && !trainValues.name?.trim() ? '请输入登记后的模型名。' : '')
-      || baseProblem
-      || modelIssue
-      || (!online ? 'Worker 离线，暂时不能提交。' : '');
+  const workflowIssue = processing && !selectedKinds.length ? '请选择至少一个处理步骤。'
+    : processing && selectedKinds.includes('mix') &&
+      (!selectedKinds.includes('separate_vocals') || !selectedKinds.includes('convert'))
+      ? '混音需要先分离伴奏并转换人声。' : '';
+  const submitReason = material
+    || (mode === 'draft' && !nameLocked && nameIssue)
+    || (mode === 'draft' && !draft.taskId ? '项目还没有创建，请填写名称并选择素材。' : '')
+    || (unsynced > 0 ? `还有 ${unsynced} 个素材在传输。` : '')
+    || (missingCover ? '请选择一首已同步的翻唱歌曲。' : '')
+    || (noVoice ? '还没有可用的音色模型。' : '')
+    || (training && !trainValues.name?.trim() ? '请输入登记后的模型名。' : '')
+    || baseProblem || workflowIssue || modelIssue
+    || (!online ? 'Worker 离线，暂时不能提交。' : '');
 
   function addLocal(files: FileList | null) {
     if (!files) return;
@@ -205,14 +222,21 @@ export function TtsWizard({ mode, draft, available, caps, schema, presets, onlin
   return (
     <div class="tts-wizard">
       <div class="tts-wizard-steps" aria-label="向导进度">
+        <button type="button" class="text-btn" aria-current={draft.step === 'target' ? 'step' : undefined}
+                disabled={busy} onClick={() => onChange({ step: 'target' })}>1 目标</button>
         <button type="button" class="text-btn" aria-current={draft.step === 'material' ? 'step' : undefined}
-                disabled={busy} onClick={() => onChange({ step: 'material' })}>1 素材与目标</button>
-        <span class={draft.step === 'settings' ? 'on' : ''}>2 设定</span>
+                disabled={busy || draft.step === 'target'} onClick={() => onChange({ step: 'material' })}>2 素材</button>
+        <span aria-current={draft.step === 'settings' ? 'step' : undefined}>3 流程与参数</span>
       </div>
 
       {err && <div class="tts-feedback tts-feedback-bad" role="alert">{err}</div>}
 
-      {draft.step === 'material' ? (
+      {draft.step === 'target' ? (
+        <div class="tts-wizard-body">
+          <GoalPicker goal={draft.goal} onChange={(goal) => onChange({ goal, step: 'material' })} />
+          {onCancel && <button type="button" class="btn btn-ghost" disabled={busy} onClick={onCancel}>取消</button>}
+        </div>
+      ) : draft.step === 'material' ? (
         <div class="tts-wizard-body">
           {mode === 'draft' && (
             <label class="field">
@@ -234,8 +258,6 @@ export function TtsWizard({ mode, draft, available, caps, schema, presets, onlin
             </label>
           )}
 
-          <GoalPicker goal={draft.goal} onChange={(goal) => onChange({ goal, step: 'material' })} />
-
           <div class="tts-material">
             <div class="tts-material-head">
               <strong>素材</strong>
@@ -246,7 +268,7 @@ export function TtsWizard({ mode, draft, available, caps, schema, presets, onlin
               </span>
               {count > 0 && (
                 <button type="button" class="text-btn" disabled={busy}
-                        onClick={() => onChange({ selectedIds: [], uploads: [] })}>清空重选</button>
+                        onClick={() => onChange({ selectedIds: [], uploads: [], coverInputId: null })}>清空重选</button>
               )}
             </div>
 
@@ -292,7 +314,7 @@ export function TtsWizard({ mode, draft, available, caps, schema, presets, onlin
               <>
                 {options.length === 0 ? (
                   <p class="small muted">这个项目还没有适用于「{GOAL_LABEL[draft.goal]}」的就绪素材；先在上面的素材区上传并等它就绪。</p>
-                ) : draft.goal === 'cover' || draft.goal === 'vocals' ? (
+                ) : draft.goal === 'cover' || processing ? (
                   <div class="field">
                     <span>选择一个素材</span>
                     <Select
@@ -317,18 +339,22 @@ export function TtsWizard({ mode, draft, available, caps, schema, presets, onlin
                 )}
               </>
             )}
+            {combined && (
+              <div class="field">
+                <span>翻唱歌曲</span>
+                <Select ariaLabel="翻唱歌曲" value={draft.coverInputId ?? ''} options={coverOptions}
+                        placeholder="选择一份已同步的歌曲" disabled={coverOptions.length === 0}
+                        onChange={(value) => onChange({ coverInputId: value })} />
+                <small class="muted">登记本次训练的模型后，自动翻唱这首歌。</small>
+              </div>
+            )}
           </div>
-
-          {!GOAL_SUBMITTABLE[draft.goal] && (
-            <div class="alert info small">
-              <strong>「{GOAL_LABEL[draft.goal]}」将在后续阶段开放。</strong>{' '}
-              可以先选素材、调参数；切回「用已有模型翻唱」时会保留这些设定。
-            </div>
-          )}
 
           <div class="tts-wizard-foot">
             <span class="tts-muted">{material || (mode === 'draft' && nameProblem) || ''}</span>
             <div class="tts-wizard-acts">
+              <button type="button" class="btn btn-ghost" disabled={busy}
+                      onClick={() => onChange({ step: 'target' })}>上一步</button>
               {onCancel && (
                 <button type="button" class="btn btn-ghost" disabled={busy} onClick={onCancel}>取消</button>
               )}
@@ -346,14 +372,10 @@ export function TtsWizard({ mode, draft, available, caps, schema, presets, onlin
               <strong>{GOAL_LABEL[draft.goal]}</strong>
               <span class="small muted">{GOAL_DESC[draft.goal]}</span>
             </div>
-            <button type="button" class="text-btn" disabled={busy} onClick={() => onChange({ step: 'material' })}>
+            <button type="button" class="text-btn" disabled={busy} onClick={() => onChange({ step: 'target' })}>
               返回重选
             </button>
           </div>
-
-          {!GOAL_SUBMITTABLE[draft.goal] && (
-            <div class="alert info small">当前目标可保存草稿，暂未开放提交。</div>
-          )}
 
           {noVoice && (
             <div class="alert warn small" role="alert">
@@ -384,7 +406,17 @@ export function TtsWizard({ mode, draft, available, caps, schema, presets, onlin
             <section class="tts-wizard-section">
               <h5>步骤</h5>
               <div class="tts-skip-row">
-                {kinds.filter((kind) => SKIPPABLE.has(kind)).map((kind) => (
+                {processing && kinds.map((kind) => {
+                  const checked = draft.chosenSteps.includes(kind);
+                  return <label class={checked ? 'tts-check on' : 'tts-check'} key={kind}>
+                    <input type="checkbox" checked={checked} onChange={(event) => onChange({
+                      chosenSteps: event.currentTarget.checked ? [...draft.chosenSteps, kind]
+                        : draft.chosenSteps.filter((item) => item !== kind),
+                    })} />
+                    <span><strong>{STEP_LABEL[kind]}</strong></span>
+                  </label>;
+                })}
+                {!processing && kinds.filter((kind) => SKIPPABLE.has(kind)).map((kind) => (
                   <label class={draft.skipSteps.includes(kind) ? 'tts-check on' : 'tts-check'} key={kind}>
                     <input type="checkbox"
                            checked={draft.skipSteps.includes(kind)}
@@ -425,9 +457,11 @@ export function TtsWizard({ mode, draft, available, caps, schema, presets, onlin
                 preset: plan.preset,
                 values: presetValues({ [plan.preset]: { params: plan.values } }, plan.preset, schema, kinds),
               })} />
-              <ParamsEditor
+              <details class="tts-advanced" open={training ? true : undefined}>
+                <summary>调整参数</summary>
+                <ParamsEditor
                 schema={wizardSchema}
-                kinds={kinds}
+                kinds={selectedKinds}
                 values={draft.values}
                 caps={caps}
                 onChange={(kind, key, value) => onChange({
@@ -440,7 +474,8 @@ export function TtsWizard({ mode, draft, available, caps, schema, presets, onlin
                     },
                   },
                 })}
-              />
+                />
+              </details>
             </section>
           )}
 
@@ -448,7 +483,7 @@ export function TtsWizard({ mode, draft, available, caps, schema, presets, onlin
             <span class="tts-muted">{submitReason}</span>
             <div class="tts-wizard-acts">
               <button type="button" class="btn btn-ghost" disabled={busy}
-                      onClick={() => onChange({ step: 'material' })}>返回重选</button>
+                      onClick={() => onChange({ step: 'material' })}>上一步</button>
               <button type="button" class="btn tts-primary"
                       disabled={busy || Boolean(submitReason)}
                       onClick={() => onSubmit({ draft, inputIds: mode === 'project' ? draft.selectedIds : [] })}>
@@ -456,7 +491,6 @@ export function TtsWizard({ mode, draft, available, caps, schema, presets, onlin
               </button>
             </div>
           </div>
-          {submitReason && <p class="small muted">{submitReason}</p>}
         </div>
       )}
     </div>

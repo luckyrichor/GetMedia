@@ -32,7 +32,7 @@ const HELLO = 'hello';
 const HELLO_SHA = '2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824';
 
 const CAPS: TtsCapabilities = {
-  separation: [{ id: 'sep-1', label: 'MDX 分离', stems: ['vocals', 'instrumental'] }],
+  separation: [{ id: 'sep-1', label: 'MDX 分离', purpose: 'separation', stems: ['vocals', 'instrumental'] }],
   voice: [{ id: 'v1', label: '测试音色', index: true }],
   pretrained: [{ id: 'p1', label: '基础底模', sample_rate: 44100 }],
   f0_methods: ['rmvpe'],
@@ -280,7 +280,7 @@ describe('历史作业', () => {
 });
 
 describe('草稿与目标切换', () => {
-  test('切到未开放目标提示、切回 cover 保留项目名与设定；没素材不能提交', async () => {
+  test('切换目标并返回后保留项目名；没素材不能提交', async () => {
     server(ttsRoutes({
       [STATE]: { json: state([]) },
       [PIPE]: { json: pipeline({ schema: PREVIEW_SCHEMA }) },
@@ -291,19 +291,17 @@ describe('草稿与目标切换', () => {
     await click(button('＋ 新建项目'));
     await until(() => text().includes('新建项目草稿'));
 
-    await click(document.querySelector('[data-goal="train_cover"]')!);
+    await click(document.querySelector('[data-goal="custom"]')!);
     await typeInto(document.querySelector('input[placeholder*="某个歌手"]') as HTMLInputElement, '草稿项目');
-    expect(text()).toContain('将在后续阶段开放');
 
     await click(button('下一步：设定'));
-    await until(() => text().includes('当前目标可保存草稿'));
+    await until(() => text().includes('提取音轨'));
     expect(button('提交并开始').disabled).toBe(true);
 
     await click(button('返回重选'));
     await click(document.querySelector('[data-goal="cover"]')!);
     const nameInput = document.querySelector('input[placeholder*="某个歌手"]') as HTMLInputElement;
     expect(nameInput.value).toBe('草稿项目');
-    expect(text()).not.toContain('将在后续阶段开放');
 
     await click(button('下一步：设定'));
     expect(button('提交并开始').disabled).toBe(true);
@@ -329,6 +327,7 @@ describe('草稿与目标切换', () => {
     mount('/tts');
     await until(() => text().includes('＋ 新建项目'));
     await click(button('＋ 新建项目'));
+    await click(document.querySelector('[data-goal="cover"]')!);
     await typeInto(document.querySelector('input[placeholder*="某个歌手"]') as HTMLInputElement, '翻唱项目');
 
     const picker = document.querySelector('input[aria-label="选择素材文件"]') as HTMLInputElement;
@@ -450,6 +449,7 @@ describe('归档与缺失模型', () => {
     mount('/tts');
     await until(() => text().includes('＋ 新建项目'));
     await click(button('＋ 新建项目'));
+    await click(document.querySelector('[data-goal="cover"]')!);
     await click(button('下一步：设定'));
     await until(() => text().includes('还没有可用的音色模型'));
     expect(button('提交并开始').disabled).toBe(true);
@@ -488,6 +488,7 @@ test('上传保留未提交草稿，改选目标不新建项目，也不发运�
   mount('/tts');
   await until(() => text().includes('新建项目'));
   await click(button('＋ 新建项目'));
+  await click(document.querySelector('[data-goal="cover"]')!);
   await typeInto(document.querySelector('input[placeholder="例如：某个歌手的三首歌"]')!, '跨目标验收');
   const input = document.querySelector('input[aria-label="选择素材文件"]') as HTMLInputElement;
   const source = new File([HELLO], 'clip.wav', { type: 'audio/wav' });
@@ -499,7 +500,7 @@ test('上传保留未提交草稿，改选目标不新建项目，也不发运�
   expect(calls.filter((item) => item.method === 'POST' && item.path === '/v2/tts/tasks')).toHaveLength(1);
   await click(button('下一步：设定'));
   expect((button('提交并开始') as HTMLButtonElement).disabled).toBe(true);
-  await click(button('1 素材与目标'));
+  await click(button('1 目标'));
   const vocals = [...document.querySelectorAll('[role="radio"]')].find((el) => el.textContent?.includes('只处理人声'));
   await click(vocals!);
   expect(text()).toContain('clip.wav');
