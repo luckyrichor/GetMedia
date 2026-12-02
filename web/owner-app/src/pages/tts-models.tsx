@@ -56,7 +56,7 @@ export function TtsModels({ caps }: { caps: TtsCapabilities }) {
           <ul>
             {caps.voice.map((model) => (
               <li key={model.id}>
-                <strong>{model.label}</strong> · 推理 {size(model.inference_bytes)} · 训练状态 {model.training_bytes === 0 ? '无' : size(model.training_bytes)} · 总占用 {size(model.total_bytes)}
+                <strong>{model.label}</strong>{model.reviewed === false && <span>（未经试听挑选）</span>} · 推理 {size(model.inference_bytes)} · 训练状态 {model.training_bytes === 0 ? '无' : size(model.training_bytes)} · 总占用 {size(model.total_bytes)}
                 <Files rows={model.files} />
               </li>
             ))}

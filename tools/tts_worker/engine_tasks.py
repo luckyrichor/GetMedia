@@ -8,10 +8,11 @@ from pathlib import Path
 import shutil
 from threading import Event
 
+from . import training_pipeline
 from .config import WorkerConfig
 from .manifest import PIPELINE_JOB_KINDS
 from .models import ModelRegistry
-from .paths import assert_chain_safe, copy_file_atomic, ensure_dir, is_reparse_point
+from .paths import assert_chain_safe, atomic_write_json, copy_file_atomic, ensure_dir, is_reparse_point
 from .process import ProcessResult, ProcessRunner
 from .safezip import ZipLimits, extract_zip
 
@@ -19,10 +20,62 @@ from .safezip import ZipLimits, extract_zip
 AUDIO = frozenset({".wav", ".flac", ".mp3", ".m4a", ".ogg", ".aac", ".opus", ".aiff", ".wma"})
 FORMATS = frozenset({"wav", "mp3", "flac", "ogg", "m4a"})
 METHODS = frozenset({"rmvpe", "crepe", "fcpe"})
-# ``convert`` is shared with the legacy page and is already handled by the
-# original branch; the goal pipeline adds these five steps.
-PIPELINE_KINDS = PIPELINE_JOB_KINDS - {"convert"}
+PIPELINE_KINDS = PIPELINE_JOB_KINDS - training_pipeline.RUN_KINDS
 PIPELINE_INPUTS = AUDIO | {".mp4"}
+
+# audio-separator 0.48 的进阶参数。服务端的下发是白名单，这里再按同一份范围
+# 校验一次；键名与 CLI 开关同名（下划线形式），默认值与 Windows 实测基线一致。
+_SEPARATION_NUMERIC = {
+    "normalization": (0.9, 0.0, 1.0, (int, float)),
+    "amplification": (0.0, -20.0, 20.0, (int, float)),
+    "chunk_duration": (None, 1.0, 600.0, (int, float)),
+    "sample_rate": (None, 8000, 48000, int),
+    "mdx_segment_size": (256, 32, 1024, int),
+    "mdx_overlap": (0.25, 0.0, 0.99, (int, float)),
+    "mdx_batch_size": (1, 1, 8, int),
+    "mdx_hop_length": (1024, 256, 8192, int),
+    "vr_batch_size": (1, 1, 8, int),
+    "vr_window_size": (512, 320, 1024, int),
+    "vr_aggression": (5, 0, 20, int),
+    "vr_post_process_threshold": (0.2, 0.0, 1.0, (int, float)),
+    "mdxc_segment_size": (256, 32, 1024, int),
+    "mdxc_overlap": (0.25, 0.0, 0.99, (int, float)),
+    "mdxc_batch_size": (1, 1, 8, int),
+    "mdxc_pitch_shift": (0, -12, 12, int),
+}
+_SEPARATION_BOOLEAN = {
+    "invert_spect": False,
+    "mdx_enable_denoise": False,
+    "vr_enable_tta": False,
+    "vr_high_end_process": False,
+    "vr_enable_post_process": False,
+    "mdxc_override_model_segment_size": False,
+}
+_SEPARATION_COMMON = ("normalization", "amplification", "invert_spect",
+                      "chunk_duration", "sample_rate")
+# Demucs 的开关在上游 argparse 里是 store_true 且默认值不可逆，没法安全传 False；
+# 因此不暴露 Demucs 专属参数，只走通用项与上游默认值。
+_SEPARATION_FAMILY_KEYS = {
+    "mdx": ("mdx_segment_size", "mdx_overlap", "mdx_batch_size",
+            "mdx_hop_length", "mdx_enable_denoise"),
+    "vr": ("vr_batch_size", "vr_window_size", "vr_aggression", "vr_enable_tta",
+           "vr_high_end_process", "vr_enable_post_process", "vr_post_process_threshold"),
+    "mdxc": ("mdxc_segment_size", "mdxc_override_model_segment_size", "mdxc_overlap",
+             "mdxc_batch_size", "mdxc_pitch_shift"),
+    "demucs": (),
+    "roformer": (),
+}
+
+# Applio infer 在原有参数之外的进阶项；范围与服务器 schema 保持一致。
+_VOICE_NUMERIC = {
+    "volume_envelope": (1.0, 0.0, 1.0, (int, float)),
+    "f0_autotune_strength": (1.0, 0.0, 1.0, (int, float)),
+    "proposed_pitch_threshold": (155, 50, 1199, int),
+    "sid": (0, 0, 99, int),
+    "formant_shifting": (0.0, -2.0, 2.0, (int, float)),
+    "formant_qfrency": (1.0, 0.0, 2.0, (int, float)),
+}
+_VOICE_BOOLEAN = {"f0_autotune": False, "proposed_pitch": False}
 
 CUDA_SEPARATOR = (
     "import sys,torch,onnxruntime as ort;"
@@ -50,6 +103,59 @@ faiss.write_index = write_unicode_index
 sys.argv = sys.argv[1:]
 runpy.run_path(sys.argv[0], run_name="__main__")
 """
+EXPORT_SAVED_CHECKPOINTS = r"""
+import json
+import re
+import sys
+from pathlib import Path
+
+import torch
+from rvc.train.process.extract_model import extract_model
+from rvc.train.utils import HParams
+
+project = Path(sys.argv[1])
+vocoder = sys.argv[2]
+with (project / "config.json").open(encoding="utf-8") as handle:
+    config = HParams(**json.load(handle))
+for generator in sorted(project.glob("G_*.pth")):
+    match = re.fullmatch(r"G_(\d+)\.pth", generator.name)
+    if not match:
+        continue
+    step = int(match[1])
+    if not (project / f"D_{step}.pth").is_file():
+        raise RuntimeError(f"Missing D_{step}.pth")
+    state = torch.load(generator, map_location="cpu", weights_only=True)
+    epoch = int(state["iteration"])
+    target = project / f"voice_{epoch}e_{step}s.pth"
+    if not target.exists():
+        extract_model(state["model"], config.data.sample_rate, "voice", str(target),
+                      epoch, step, config, vocoder)
+    if not target.is_file() or target.stat().st_size == 0:
+        raise RuntimeError(f"Failed to export {target.name}")
+    del state
+"""
+
+VERIFY_CHECKPOINT = """
+import sys
+from pathlib import Path
+import faiss
+import numpy
+import torch
+
+weight, index, generator, discriminator = map(Path, sys.argv[1:])
+inference = torch.load(weight, map_location="cpu", weights_only=True)
+if not isinstance(inference, dict) or not inference.get("weight") or not inference.get("config"):
+    raise ValueError("Inference weight lacks the expected Applio tensors and config")
+for path in (generator, discriminator):
+    state = torch.load(path, map_location="cpu", weights_only=True)
+    if not isinstance(state, dict) or not state.get("model"):
+        raise ValueError("Training checkpoint lacks model state")
+    del state
+parsed = faiss.deserialize_index(numpy.frombuffer(index.read_bytes(), dtype=numpy.uint8).copy())
+if parsed.ntotal <= 0:
+    raise ValueError("FAISS index is empty")
+"""
+
 TRAIN_ENTRY = """
 import os
 import subprocess
@@ -65,6 +171,15 @@ def create_index(model_name, algorithm):
     return "Index generated"
 
 core.run_index_script = create_index
+if os.environ.get("GETMEDIA_TTS_KEEP_CHECKPOINTS") == "1":
+    train = core.run_train_script
+
+    def retain_all_checkpoints(**kwargs):
+        kwargs["save_only_latest"] = False
+        kwargs["save_every_weights"] = True
+        return train(**kwargs)
+
+    core.run_train_script = retain_all_checkpoints
 core.cli()
 """
 
@@ -141,7 +256,7 @@ def _copy_reference(root: Path, source: Path, target: Path) -> None:
 
 
 def _pretrained_train_options(config: WorkerConfig, models: ModelRegistry,
-                              pretrained: str, rate: int) -> list[str]:
+                              pretrained: str, rate: int, vocoder: str = "HiFi-GAN") -> list[str]:
     """Translate the page's pretrained choice into explicit Applio flags.
 
     ``default`` and ``none`` keep their historical meaning.  Any registry id
@@ -162,6 +277,9 @@ def _pretrained_train_options(config: WorkerConfig, models: ModelRegistry,
                 )
         return ["--pretrained"]
     base = models.resolve_pretrained(pretrained)
+    architecture = base.get("architecture")
+    if architecture and architecture != vocoder:
+        raise ValueError("底模架构与所选声码器不一致")
     label = str(base.get("label") or pretrained)
     base_rate = int(base.get("sample_rate") or 0)
     if not base_rate:
@@ -329,16 +447,58 @@ def _extract_argv(config: WorkerConfig, source: Path, target: Path) -> list[str]
 
 
 def _separator_argv(command: list[str], model: dict, source: Path,
-                    directory: Path) -> list[str]:
+                    directory: Path, params: dict | None = None) -> list[str]:
+    params = params or {}
     model_path = Path(model["resolved_path"])
     arguments = [*command, "-c", CUDA_SEPARATOR, str(source), "-m", model_path.name,
                  "--model_file_dir", str(model_path.parent), "--output_dir", str(directory),
                  "--output_format", "WAV"]
-    if model_path.suffix.lower() == ".onnx":
-        arguments += ["--mdx_segment_size", "256", "--mdx_overlap", "0.25", "--mdx_batch_size", "1"]
-    elif model_path.suffix.lower() == ".pth":
-        arguments += ["--vr_window_size", "512", "--vr_aggression", "5"]
+    family = _separation_family(model_path)
+    keys = (*_SEPARATION_COMMON, *_SEPARATION_FAMILY_KEYS.get(family or "", ()))
+    for key in keys:
+        if key in _SEPARATION_BOOLEAN:
+            value = params.get(key, _SEPARATION_BOOLEAN[key])
+            if not isinstance(value, bool):
+                raise ValueError(f"参数 {key} 必须是布尔值")
+            if value:
+                arguments.append(f"--{key}")
+        else:
+            number = _spec_number(params, key, _SEPARATION_NUMERIC[key])
+            if number is not None:
+                arguments += [f"--{key}", number]
     return arguments
+
+
+def _separation_family(model_path: Path) -> str | None:
+    """按模型文件名/扩展名归类，与服务端上报的 architecture 保持一致。"""
+    name = model_path.name.casefold()
+    if "demucs" in name:
+        return "demucs"
+    if "roformer" in name:
+        return "roformer"
+    return {
+        ".onnx": "mdx",
+        ".pth": "vr",
+        ".ckpt": "mdxc",
+    }.get(model_path.suffix.lower())
+
+
+def _spec_number(params: dict, key: str, spec) -> str | None:
+    """按 (默认值, 最小, 最大, 数值类型) 校验可选数值；None 表示沿用上游默认。"""
+    default, minimum, maximum, numeric_type = spec
+    value = params.get(key, default)
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, numeric_type) or not minimum <= value <= maximum:
+        raise ValueError(f"参数 {key} 超出允许范围")
+    return str(value)
+
+
+def _spec_bool(params: dict, key: str, default: bool) -> bool:
+    value = params.get(key, default)
+    if not isinstance(value, bool):
+        raise ValueError(f"参数 {key} 必须是布尔值")
+    return value
 
 
 def _voice_argv(app_command: list[str], model: dict, source: Path, target: Path,
@@ -346,14 +506,29 @@ def _voice_argv(app_command: list[str], model: dict, source: Path, target: Path,
     f0 = str(params.get("f0_method", "rmvpe"))
     if f0 not in METHODS:
         raise ValueError("音高算法不受支持")
-    return [*app_command, "infer", "--input-path", str(source),
-            "--output-path", str(target),
-            "--pth-path", str(model["resolved_path"]),
-            "--index-path", str(model["resolved_index"] or ""),
-            "--pitch", _number(params, "pitch", 0, -24, 24, int),
-            "--index-rate", _number(params, "index_rate", 0.75, 0, 1, (int, float)),
-            "--protect", _number(params, "protect", 0.5, 0, 0.5, (int, float)),
-            "--f0-method", f0, "--export-format", "WAV"]
+    arguments = [*app_command, "infer", "--input-path", str(source),
+                 "--output-path", str(target),
+                 "--pth-path", str(model["resolved_path"]),
+                 "--index-path", str(model["resolved_index"] or ""),
+                 "--pitch", _number(params, "pitch", 0, -24, 24, int),
+                 "--index-rate", _number(params, "index_rate", 0.75, 0, 1, (int, float)),
+                 "--protect", _number(params, "protect", 0.5, 0, 0.5, (int, float)),
+                 "--f0-method", f0]
+    for key in ("volume_envelope", "formant_shifting", "formant_qfrency", "sid"):
+        number = _spec_number(params, key, _VOICE_NUMERIC[key])
+        if number is not None:
+            arguments += [f"--{key.replace('_', '-')}", number]
+    if _spec_bool(params, "f0_autotune", _VOICE_BOOLEAN["f0_autotune"]):
+        arguments.append("--f0-autotune")
+        arguments += ["--f0-autotune-strength",
+                      _spec_number(params, "f0_autotune_strength",
+                                   _VOICE_NUMERIC["f0_autotune_strength"])]
+    if _spec_bool(params, "proposed_pitch", _VOICE_BOOLEAN["proposed_pitch"]):
+        arguments.append("--proposed-pitch")
+        arguments += ["--proposed-pitch-threshold",
+                      _spec_number(params, "proposed_pitch_threshold",
+                                   _VOICE_NUMERIC["proposed_pitch_threshold"])]
+    return [*arguments, "--export-format", "WAV"]
 
 
 def _bool_param(params: dict, key: str, default: bool) -> bool:
@@ -408,13 +583,13 @@ def _run_separation(config: WorkerConfig, models: ModelRegistry, kind: str, para
     assert_chain_safe(config.root, raw)
     _check_free_space(config, folder, source.stat().st_size * 3)
     passes = 2 if Path(model["resolved_path"]).suffix.lower() == ".onnx" else 1
-    run(_separator_argv(command, model, source, raw), "GPU 分离", bounds,
+    run(_separator_argv(command, model, source, raw, params), "GPU 分离", bounds,
         cwd=config.root, reporter=emit, progress_passes=passes)
     produced = _audio_files(raw)
     if kind == "separate_vocals":
         vocals = _pick_stem(produced, "vocals", kind)
         instrumental = _pick_stem(produced, "instrumental", kind)
-        emit(97, "整理产物")
+        emit(min(97, bounds[1]), "整理产物")
         return [
             _copy_output(config, vocals, out / "vocals.wav"),
             _copy_output(config, instrumental, out / "instrumental.wav"),
@@ -487,6 +662,19 @@ def _run_mix(config: WorkerConfig, params: dict, inputs: list[Path], folder: Pat
 def _run_pipeline(config: WorkerConfig, models: ModelRegistry, kind: str, params: dict,
                   inputs: list[Path], folder: Path, out: Path, command: list[str],
                   run, emit) -> list[Path]:
+    if kind in {"separate_vocals", "remove_backing", "remove_reverb", "denoise"} and len(inputs) > 1:
+        if len(inputs) > 16 or any(source.suffix.lower() != ".wav" for source in inputs):
+            raise ValueError("批量分离需要 2–16 个已经提取的 WAV 文件")
+        files = []
+        for index, source in enumerate(inputs, start=1):
+            scratch = ensure_dir(folder / f"source-{index:03d}")
+            for artifact in _run_separation(
+                config, models, kind, params, source, scratch, scratch, command, run, emit,
+                (95 * (index - 1) // len(inputs), 95 * index // len(inputs)),
+            ):
+                target = out / f"{artifact.stem}-{index:03d}.wav"
+                files.append(_copy_output(config, artifact, target))
+        return files
     expected = 2 if kind == "mix" else 1
     if len(inputs) != expected:
         raise ValueError(
@@ -510,9 +698,18 @@ def _run_pipeline(config: WorkerConfig, models: ModelRegistry, kind: str, params
                 cwd=folder, reporter=emit)
             source = temporary
         base = 8 if temporary is not None else 0
-        if kind in {"separate_vocals", "remove_backing", "remove_reverb"}:
+        if kind in {"separate_vocals", "remove_backing", "remove_reverb", "denoise"}:
             return _run_separation(config, models, kind, params, source, folder, out,
                                    command, run, emit, (base, 96))
+        if kind == "convert":
+            model = models.resolve_voice(params["model"])
+            target = out / "converted.wav"
+            assert_chain_safe(config.root, target)
+            run(_voice_argv([*command, str(config.applio_core)], model, source, target, params),
+                "声音转换", (base, 96), reporter=emit)
+            if not target.is_file():
+                _adopt_convert_output(target)
+            return [_check_output(config, target)]
         return _run_preview(config, models, params, source, folder, out, command, run,
                             emit, base=base)
     finally:
@@ -569,7 +766,7 @@ def run_engine(config: WorkerConfig, models: ModelRegistry, job: dict, inputs: l
             progress_state["last"] = value
         report(value, phase)
 
-    if kind in {"separate", "convert"}:
+    if kind == "separate" or (kind == "convert" and not params.get("_pipeline")):
         if len(inputs) != 1 or inputs[0].suffix.lower() not in AUDIO | {".mp4"}:
             raise ValueError("请选择一个音频文件或带音轨的 MP4")
         fmt = str(params.get("format", "wav")).lower()
@@ -643,31 +840,75 @@ def run_engine(config: WorkerConfig, models: ModelRegistry, job: dict, inputs: l
                 shutil.copyfile(source, dataset / f"sample-{index}{source.suffix.lower()}")
             else:
                 raise ValueError("训练只接受音频或 ZIP")
-        logs = ensure_dir(folder / "training")
+        pipeline = params.get("_pipeline") is True
+        logs = out if pipeline else ensure_dir(folder / "training")
         _copy_reference(config.root, config.applio_root / "logs/reference", logs / "reference")
         rate = params.get("sample_rate", 40000)
         if rate not in (32000, 40000, 48000):
             raise ValueError("采样率不受支持")
         train_opts = [*command, "-c", f"INDEX_ENTRY = {INDEX_ENTRY!r}\n{TRAIN_ENTRY}",
                       "train", "--model-name", "voice", "--sample-rate", str(rate)]
+        precut, extraction, setup = [], [], []
+        vocoder = "HiFi-GAN"
+        if pipeline:
+            for key, options in {
+                "cut_preprocess": ("Automatic", "Skip", "Simple"),
+                "normalization_mode": ("none", "pre", "post"),
+                "chunk_len": tuple(str(i / 2) for i in range(1, 11)),
+                "overlap_len": tuple(str(i / 10) for i in range(5)),
+            }.items():
+                if key in params:
+                    if params[key] not in options:
+                        raise ValueError(f"参数 {key} 的选项不合法")
+                    precut.extend((f"--{key.replace('_', '-')}", params[key]))
+            if _bool_param(params, "process_effects", False):
+                precut.append("--process-effects")
+            method = params.get("f0_method", "rmvpe")
+            if method not in METHODS:
+                raise ValueError("音高提取算法不受支持")
+            extraction = ["--include-mutes", _number(params, "include_mutes", 2, 0, 10, int)]
+            vocoder = params.get("vocoder", "HiFi-GAN")
+            if vocoder not in ("HiFi-GAN", "RefineGAN", "MRF HiFi-GAN"):
+                raise ValueError("声码器不受支持")
+            algorithm = params.get("index_algorithm", "Auto")
+            if algorithm not in ("Auto", "Faiss", "KMeans"):
+                raise ValueError("索引算法不受支持")
+            setup += ["--vocoder", vocoder, "--index-algorithm", algorithm]
+            if _bool_param(params, "cache_data_in_gpu", False):
+                setup.append("--cache-data-in-gpu")
+        else:
+            method = "rmvpe"
+        if not pipeline or _bool_param(params, "checkpointing", True):
+            setup.append("--checkpointing")
         pretrained = params.get("pretrained", "default")
-        train_opts += _pretrained_train_options(config, models, str(pretrained), rate)
+        train_opts += _pretrained_train_options(config, models, str(pretrained), rate, vocoder)
         extra = {"APPLIO_LOGS_DIR": str(logs)}
+        if pipeline:
+            extra["GETMEDIA_TTS_KEEP_CHECKPOINTS"] = "1"
         common = ["--model-name", "voice", "--sample-rate", str(rate), "--cpu-cores", str(config.cpu_cores)]
-        run([*app_command, "preprocess", *common, "--dataset-path", str(dataset)],
+        run([*app_command, "preprocess", *common, "--dataset-path", str(dataset), *precut],
             "数据预处理", (0, 12), extra=extra)
-        run([*app_command, "extract", *common, "--gpu", "0", "--f0-method", "rmvpe"],
+        run([*app_command, "extract", *common, "--gpu", "0", "--f0-method", method, *extraction],
             "特征提取", (12, 32), extra=extra)
         epochs = _number(params, "epochs", 20, 1, 10000, int)
         interval = min(int(epochs), int(_number(params, "save_every", 5, 1, 100, int)))
         run([*train_opts, "--gpu", "0", "--total-epoch", epochs, "--save-every-epoch", str(interval),
-             "--batch-size", _number(params, "batch_size", 2, 1, 16, int),
-             "--save-every-weights", "--checkpointing"], "训练模型", (32, 96),
+             "--batch-size", _number(params, "batch_size", 2, 1, 50 if pipeline else 16, int),
+             "--save-every-weights", *setup], "训练模型", (32, 96),
             extra=extra, total_epochs=int(epochs))
         project = logs / "voice"
         exports = list(project.glob("voice_*.pth"))
         if not exports:
             raise RuntimeError("训练未生成可用于推理的模型")
+        if pipeline:
+            run([*command, "-c", EXPORT_SAVED_CHECKPOINTS, str(project), vocoder],
+                "核对每个保存点的推理权重", (96, 98), extra=extra, reporter=emit)
+            files = []
+            for item in sorted(project.iterdir()):
+                if item.suffix.lower() not in {".pth", ".index"}:
+                    continue
+                files.append(_check_output(config, item))
+            return files
         model = max(exports, key=lambda p: p.stat().st_mtime_ns)
         index = max(project.glob("*.index"), key=lambda p: p.stat().st_mtime_ns, default=None)
         if index is None or not index.stat().st_size:
@@ -676,6 +917,23 @@ def run_engine(config: WorkerConfig, models: ModelRegistry, job: dict, inputs: l
         shutil.copyfile(model, out / "model.pth")
         assert_chain_safe(config.root, index)
         shutil.copyfile(index, out / "model.index")
+    elif kind == "register_checkpoint":
+        model_id = "trained-" + str(params.get("registration_id", ""))
+        def verify(files):
+            run([*command, "-c", VERIFY_CHECKPOINT, *map(str, files)],
+                "验证已复制的权重和索引", (10, 95), cwd=folder, reporter=emit)
+        entry = models.register_training_checkpoint(
+            inputs, model_id=model_id, label=params["label"], sample_rate=params["sample_rate"],
+            reviewed=params["reviewed"], verify=verify,
+        )
+        result = out / "registration.json"
+        atomic_write_json(result, {"model_id": entry["id"], "reviewed": entry["reviewed"]})
+        return [result]
+    elif kind in training_pipeline.RUN_KINDS:
+        return training_pipeline.run_training_step(
+            config, kind, params, inputs, folder, out, run, emit,
+            command=command, input_ids=job.get("input_ids"),
+        )
     elif kind in PIPELINE_KINDS:
         return _run_pipeline(config, models, kind, params, inputs, folder, out,
                              command, run, emit)

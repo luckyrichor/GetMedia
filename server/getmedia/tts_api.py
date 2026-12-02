@@ -48,9 +48,10 @@ class RunBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     target: str = Field(min_length=1, max_length=16)
     preset: str = Field(default="standard", max_length=16)
-    input_ids: list[str] = Field(min_length=1, max_length=1)
+    input_ids: list[str] = Field(min_length=1, max_length=16)
     skip_steps: list[str] = Field(default_factory=list, max_length=8)
     gate_enabled: bool = True
+    gates: dict | None = None
     params: dict = Field(default_factory=dict)
 
 

@@ -296,7 +296,7 @@ describe('草稿与目标切换', () => {
     expect(text()).toContain('将在后续阶段开放');
 
     await click(button('下一步：设定'));
-    await until(() => text().includes('本阶段的提交目标只有'));
+    await until(() => text().includes('当前目标可保存草稿'));
     expect(button('提交并开始').disabled).toBe(true);
 
     await click(button('返回重选'));

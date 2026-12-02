@@ -3,6 +3,7 @@
  * 只放「TTS 自己」的东西：标签、步骤顺序、参数编辑器、草稿的默认值与序列化。
  * 页面、项目卡、Run 卡、向导都从这里拿同一套定义，避免各写一份同义词。
  */
+import { useState } from 'preact/hooks';
 import { Select } from '../select';
 import { fmtBytes } from '../ui';
 import type {
@@ -34,7 +35,7 @@ export const GOAL_DESC: Record<TtsGoal, string> = {
 
 /** 本阶段只有 cover 能真正提交；其余目标可以进向导、保存草稿，但提交键明确禁用。 */
 export const GOAL_SUBMITTABLE: Record<TtsGoal, boolean> = {
-  train: false,
+  train: true,
   cover: true,
   train_cover: false,
   vocals: false,
@@ -63,12 +64,25 @@ export const STEP_LABEL: Record<TtsStepKind, string> = {
   preview_clip: '试听关卡',
   convert: '转换音色',
   mix: '混音',
+  extract_audio: '提取音轨',
+  prepare_dataset: '准备数据集',
+  dataset_review: '质检试听',
+  train: '训练模型',
+  checkpoint_compare: '检查点对比',
+  register_checkpoint: '登记模型',
+  denoise: '降噪',
 };
 
 /** 契约里固定的步骤顺序；Run 卡按这个顺序画步骤条。 */
 export const STEP_ORDER: TtsStepKind[] = [
   'separate_vocals', 'remove_backing', 'remove_reverb', 'preview_clip', 'convert', 'mix',
 ];
+
+export const TRAIN_STEP_ORDER: TtsStepKind[] = [
+  'extract_audio', 'separate_vocals', 'remove_backing', 'remove_reverb',
+  'prepare_dataset', 'dataset_review', 'train', 'checkpoint_compare', 'register_checkpoint',
+];
+export const ALL_STEP_KINDS = [...new Set([...STEP_ORDER, ...TRAIN_STEP_ORDER, 'denoise' as const])];
 
 /** 可被「跳过步骤」勾掉的步骤（关卡是单独的开关，不在这里）。 */
 export const SKIPPABLE = new Set<TtsStepKind>(['remove_backing', 'remove_reverb']);
@@ -223,6 +237,7 @@ export interface TtsDraft {
   uploads: TtsDraftUpload[];
   preset: TtsPreset;
   gate: boolean;
+  trainingGates: Record<'dataset_review' | 'checkpoint_compare', boolean>;
   skipSteps: string[];
   values: Record<string, Record<string, string>>;
   step: 'material' | 'settings';
@@ -317,6 +332,8 @@ export function toParamsPayload(
         if (Number.isFinite(n) && raw !== '') params[spec.key] = n;
       } else if (spec.type === 'boolean') {
         params[spec.key] = raw === 'true' || raw === '1';
+      } else if (kind === 'train' && spec.key === 'sample_rate' && raw !== '') {
+        params[spec.key] = Number(raw);
       } else if (raw !== '') {
         params[spec.key] = raw;
       }
@@ -346,8 +363,9 @@ export function newDraft(schema: TtsParamSchema, goal: TtsGoal = 'cover'): TtsDr
     uploads: [],
     preset: 'standard',
     gate: true,
+    trainingGates: { dataset_review: true, checkpoint_compare: true },
     skipSteps: [],
-    values: presetValues(undefined, 'standard', schema, STEP_ORDER),
+    values: presetValues(undefined, 'standard', schema, ALL_STEP_KINDS),
     step: 'material',
   };
 }
@@ -488,6 +506,8 @@ export function ParamsEditor({ schema, kinds, values, onChange, caps, disabled }
   caps: TtsCapabilities;
   disabled?: boolean;
 }) {
+  const [search, setSearch] = useState('');
+  const query = search.trim().toLowerCase();
   const groups = kinds
     .map((kind) => ({ kind, specs: schema[kind] ?? [] }))
     .filter((g) => g.specs.length > 0);
@@ -515,13 +535,30 @@ export function ParamsEditor({ schema, kinds, values, onChange, caps, disabled }
             {advanced.length > 0 && (
               <details class="tts-advanced">
                 <summary>高级参数（{advanced.length}）</summary>
-                <div class="tts-fields">
-                  {advanced.map((spec) => (
-                    <ParamField key={spec.key} spec={spec} step={kind} caps={caps} disabled={disabled}
-                                value={row[spec.key] ?? specDefault(spec)}
-                                onChange={(v) => onChange(kind, spec.key, v)} />
-                  ))}
-                </div>
+                <label class="field">
+                  <span>搜索高级参数</span>
+                  <input value={search} type="search" onInput={(event) => setSearch(event.currentTarget.value)} />
+                </label>
+                {Array.from(new Set(advanced.map((spec) => spec.group ?? '其他'))).map((group) => {
+                  const matches = advanced.filter((spec) => (spec.group ?? '其他') === group &&
+                    [spec.key, spec.label, spec.description].some((text) => text?.toLowerCase().includes(query)));
+                  if (!matches.length) return null;
+                  return <details key={group} open={Boolean(query) || undefined}>
+                    <summary>{group}</summary>
+                    <div class="tts-fields">
+                      {matches.map((spec) => (
+                        <div key={spec.key}>
+                          <ParamField spec={spec} step={kind} caps={caps} disabled={disabled}
+                                      value={row[spec.key] ?? specDefault(spec)}
+                                      onChange={(v) => onChange(kind, spec.key, v)} />
+                          <small class="muted">{spec.description} 默认 {specDefault(spec) || '空白'}</small>
+                          <button type="button" class="text-btn small" disabled={disabled}
+                                  onClick={() => onChange(kind, spec.key, specDefault(spec))}>恢复默认</button>
+                        </div>
+                      ))}
+                    </div>
+                  </details>;
+                })}
               </details>
             )}
           </section>

@@ -28,6 +28,7 @@ from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
 from .config import Settings
+from . import tts_training as training
 
 # ---------- 常量 ----------
 
@@ -49,8 +50,9 @@ EMPTY_CAPABILITIES = {
 # ---------- 目标流水线（阶段 1 只做目标 B「翻唱」） ----------
 
 PIPELINE_KINDS = ("separate_vocals", "remove_backing", "remove_reverb",
-                  "preview_clip", "convert", "mix")
-PIPELINE_TARGETS = frozenset({"cover"})
+                  "preview_clip", "convert", "mix", "extract_audio", "prepare_dataset",
+                  "dataset_review", "train", "checkpoint_compare", "register_checkpoint")
+PIPELINE_TARGETS = frozenset({"cover", "train"})
 SKIPPABLE_KINDS = frozenset({"remove_backing", "remove_reverb", "preview_clip"})
 RUN_STATUSES = frozenset({"queued", "running", "paused", "waiting_user",
                           "succeeded", "failed", "cancelled", "interrupted"})
@@ -62,6 +64,8 @@ STEP_TERMINAL = frozenset({"succeeded", "skipped", "failed", "cancelled", "inter
 # Worker 上 runs/<run uuid>.json 的结构版本；服务端与工作机各自校验，未知版本跳过。
 SNAPSHOT_SCHEMA = 1
 SNAPSHOT_MAX_STEPS = 32
+SNAPSHOT_MAX_FILES = 4096
+TRAIN_FILE_LIMIT = 8 * 1024**3
 SNAPSHOT_BATCH = 50
 PRESETS = ("fast", "standard", "quality")
 
@@ -298,15 +302,6 @@ def validate_params(kind: str, params) -> dict:
 
 # ---------- 流水线参数：描述（给页面）+ 服务端白名单（真正执行时校验） ----------
 
-_PIPELINE_KEYS = {
-    "separate_vocals": ("model",),
-    "remove_backing": ("model",),
-    "remove_reverb": ("model",),
-    "preview_clip": _CONVERT_KEYS + ("start_seconds", "duration_seconds"),
-    "convert": _CONVERT_KEYS,
-    "mix": ("vocals_db", "instrumental_db", "reverb", "normalize"),
-}
-
 _SEPARATION_PURPOSE = {
     "separate_vocals": "separation",
     "remove_backing": "backing",
@@ -318,6 +313,221 @@ _PURPOSE_ALIASES = {
     "backing": "backing", "remove_backing": "backing",
     "reverb": "reverb", "dereverb": "reverb", "remove_reverb": "reverb",
 }
+
+# 分离器高级参数：默认值取自 Windows 实测的 audio-separator 0.48 基线。
+# 每个族只在下发给 Worker 时保留与该模型架构相符的键；Worker 仍会再校验一遍。
+# 不给路径类、系统/GPU 检查或任意命令行参数留口子。
+_SEPARATION_COMMON_SPECS = {
+    "normalization": {
+        "label": "响度归一化", "type": "number", "default": 0.9, "min": 0.0, "max": 1.0,
+        "group": "通用", "level": "advanced",
+        "description": "输出响度归一化强度，0 表示不处理",
+    },
+    "amplification": {
+        "label": "输出增益", "type": "number", "default": 0.0, "min": -20.0, "max": 20.0,
+        "group": "通用", "level": "advanced",
+        "description": "分离结果的额外增益（dB），0 表示保持原音量",
+    },
+    "invert_spect": {
+        "label": "反相频谱", "type": "boolean", "default": False,
+        "group": "通用", "level": "advanced",
+        "description": "反转频谱相位，仅当模型说明要求时开启",
+    },
+    "chunk_duration": {
+        "label": "分块时长", "type": "number", "default": None, "min": 1.0, "max": 600.0,
+        "group": "通用", "level": "advanced",
+        "description": "长音频分块处理的秒数，留空使用工作机默认值",
+    },
+    "sample_rate": {
+        "label": "输出采样率", "type": "integer", "default": None, "min": 8000, "max": 48000,
+        "group": "通用", "level": "advanced",
+        "description": "输出采样率（Hz），留空使用工作机默认值",
+    },
+}
+
+_SEPARATION_FAMILY_SPECS = {
+    "mdx": {
+        "mdx_segment_size": {
+            "label": "分段长度", "type": "integer", "default": 256, "min": 32, "max": 1024,
+            "group": "MDX 参数", "level": "advanced",
+            "description": "MDX 分段帧长，越大越吃显存，通常保持默认",
+        },
+        "mdx_overlap": {
+            "label": "分段重叠", "type": "number", "default": 0.25, "min": 0.0, "max": 0.99,
+            "group": "MDX 参数", "level": "advanced",
+            "description": "相邻分段的重叠比例，越大越平滑但更慢",
+        },
+        "mdx_batch_size": {
+            "label": "批大小", "type": "integer", "default": 1, "min": 1, "max": 8,
+            "group": "MDX 参数", "level": "advanced",
+            "description": "一次处理的分段数量，增大可提速但更吃显存",
+        },
+        "mdx_hop_length": {
+            "label": "跳长", "type": "integer", "default": 1024, "min": 256, "max": 8192,
+            "group": "MDX 参数", "level": "advanced",
+            "description": "MDX 频谱跳长，通常保持默认",
+        },
+        "mdx_enable_denoise": {
+            "label": "分离前去噪", "type": "boolean", "default": False,
+            "group": "MDX 参数", "level": "advanced",
+            "description": "分离前先做一次降噪，可能损失细节",
+        },
+    },
+    "vr": {
+        "vr_batch_size": {
+            "label": "批大小", "type": "integer", "default": 1, "min": 1, "max": 8,
+            "group": "VR 参数", "level": "advanced",
+            "description": "一次处理的分段数量，增大可提速但更吃显存",
+        },
+        "vr_window_size": {
+            "label": "窗口大小", "type": "integer", "default": 512, "min": 320, "max": 1024,
+            "group": "VR 参数", "level": "advanced",
+            "description": "VR 推理窗口，通常保持 512",
+        },
+        "vr_aggression": {
+            "label": "激进程度", "type": "integer", "default": 5, "min": 0, "max": 20,
+            "group": "VR 参数", "level": "advanced",
+            "description": "去伴奏强度，过大会伤到人声",
+        },
+        "vr_enable_tta": {
+            "label": "TTA 增强", "type": "boolean", "default": False,
+            "group": "VR 参数", "level": "advanced",
+            "description": "测试时增强，质量更好但耗时成倍增加",
+        },
+        "vr_high_end_process": {
+            "label": "高频补偿", "type": "boolean", "default": False,
+            "group": "VR 参数", "level": "advanced",
+            "description": "补回分离损失的高频",
+        },
+        "vr_enable_post_process": {
+            "label": "后处理", "type": "boolean", "default": False,
+            "group": "VR 参数", "level": "advanced",
+            "description": "按阈值再过滤一遍残留伴奏",
+        },
+        "vr_post_process_threshold": {
+            "label": "后处理阈值", "type": "number", "default": 0.2, "min": 0.0, "max": 1.0,
+            "group": "VR 参数", "level": "advanced",
+            "description": "后处理判定的阈值，仅在后处理开启时有意义",
+        },
+    },
+    "mdxc": {
+        "mdxc_segment_size": {
+            "label": "分段长度", "type": "integer", "default": 256, "min": 32, "max": 1024,
+            "group": "MDX-C 参数", "level": "advanced",
+            "description": "MDX-C 分段帧长，越大越吃显存",
+        },
+        "mdxc_override_model_segment_size": {
+            "label": "覆盖模型分段", "type": "boolean", "default": False,
+            "group": "MDX-C 参数", "level": "advanced",
+            "description": "用上面的分段长度覆盖模型自带设置",
+        },
+        "mdxc_overlap": {
+            "label": "分段重叠", "type": "number", "default": 0.25, "min": 0.0, "max": 0.99,
+            "group": "MDX-C 参数", "level": "advanced",
+            "description": "相邻分段的重叠比例",
+        },
+        "mdxc_batch_size": {
+            "label": "批大小", "type": "integer", "default": 1, "min": 1, "max": 8,
+            "group": "MDX-C 参数", "level": "advanced",
+            "description": "一次处理的分段数量",
+        },
+        "mdxc_pitch_shift": {
+            "label": "音高偏移", "type": "integer", "default": 0, "min": -12, "max": 12,
+            "group": "MDX-C 参数", "level": "advanced",
+            "description": "分离时的音高偏移（半音），0 表示不变",
+        },
+    },
+    # Demucs 的开关在上游 argparse 里是 store_true 且默认值不可逆，无法安全地
+    # 传 False 关闭；这里保留空表，只用默认参数，不暴露半开半闭的开关。
+    "demucs": {},
+    "roformer": {},
+}
+
+# 转换（Applio infer）在原有参数之外的进阶项。默认值对齐 Applio 的既有行为。
+_VOICE_ADVANCED_SPECS = {
+    "volume_envelope": {
+        "label": "音量包络", "type": "number", "default": 1.0, "min": 0.0, "max": 1.0,
+        "group": "细节", "level": "advanced",
+        "description": "按原唱音量包络缩放，1 表示完全跟随",
+    },
+    "f0_autotune": {
+        "label": "音高自动校准", "type": "boolean", "default": False,
+        "group": "音高", "level": "advanced",
+        "description": "把音高吸附到半音，适合走音明显的素材",
+    },
+    "f0_autotune_strength": {
+        "label": "校准强度", "type": "number", "default": 1.0, "min": 0.0, "max": 1.0,
+        "group": "音高", "level": "advanced",
+        "description": "自动校准的作用强度，仅在开启校准后使用",
+    },
+    "proposed_pitch": {
+        "label": "音高建议", "type": "boolean", "default": False,
+        "group": "音高", "level": "advanced",
+        "description": "使用模型给出的音高建议",
+    },
+    "proposed_pitch_threshold": {
+        "label": "建议阈值", "type": "integer", "default": 155, "min": 50, "max": 1199,
+        "group": "音高", "level": "advanced",
+        "description": "音高建议的判定阈值，仅在开启建议后使用",
+    },
+    "sid": {
+        "label": "说话人编号", "type": "integer", "default": 0, "min": 0, "max": 99,
+        "group": "细节", "level": "advanced",
+        "description": "多说话人模型的音色编号，单说话人保持 0",
+    },
+    "formant_shifting": {
+        "label": "共振峰偏移", "type": "number", "default": 0.0, "min": -2.0, "max": 2.0,
+        "group": "音色", "level": "advanced",
+        "description": "整体抬高或压低共振峰，0 表示不变",
+    },
+    "formant_qfrency": {
+        "label": "共振峰频率", "type": "number", "default": 1.0, "min": 0.0, "max": 2.0,
+        "group": "音色", "level": "advanced",
+        "description": "共振峰频率系数，影响音色（timbre），1 表示不变",
+    },
+}
+
+_VOICE_KEYS = _CONVERT_KEYS + tuple(_VOICE_ADVANCED_SPECS)
+_SEPARATION_SPECS = {
+    **_SEPARATION_COMMON_SPECS,
+    **{key: spec for specs in _SEPARATION_FAMILY_SPECS.values() for key, spec in specs.items()},
+}
+_ARCH_TO_FAMILY = {
+    "mdx-net": "mdx", "mdx": "mdx",
+    "vr": "vr",
+    "mdx-c": "mdxc", "mdxc": "mdxc",
+    "demucs": "demucs",
+    "roformer": "roformer",
+}
+
+
+def _separation_all_keys() -> tuple[str, ...]:
+    keys = tuple(_SEPARATION_COMMON_SPECS)
+    for specs in _SEPARATION_FAMILY_SPECS.values():
+        keys += tuple(specs)
+    return ("model",) + keys
+
+
+_SEPARATION_KEYS = _separation_all_keys()
+
+_PIPELINE_KEYS = {
+    "separate_vocals": _SEPARATION_KEYS,
+    "remove_backing": _SEPARATION_KEYS,
+    "remove_reverb": _SEPARATION_KEYS,
+    "preview_clip": _VOICE_KEYS + ("start_seconds", "duration_seconds"),
+    "convert": _VOICE_KEYS,
+    "mix": ("vocals_db", "instrumental_db", "reverb", "normalize"),
+}
+
+
+def _separation_family(caps, model_id: str) -> str | None:
+    """从 Worker 上报的 architecture 判断该模型适用哪组参数。"""
+    for entry in _caps_list(caps, "separation"):
+        if not isinstance(entry, dict) or entry.get("id") != model_id:
+            continue
+        architecture = str(entry.get("architecture") or "").strip().casefold()
+        return _ARCH_TO_FAMILY.get(architecture)
+    return None
 
 
 def _caps_list(caps, key: str) -> list:
@@ -371,8 +581,12 @@ def pipeline_schema(caps) -> dict:
     def separation(kind: str) -> list[dict]:
         purpose = _SEPARATION_PURPOSE[kind]
         label = {"separation": "分离模型", "backing": "去和声模型", "reverb": "去混响模型"}[purpose]
-        return [_model_descriptor(label, _separation_choices(caps, purpose), "模型",
-                                  "从工作机已就绪的模型中选择；页面不传递任何路径")]
+        params = [_model_descriptor(label, _separation_choices(caps, purpose), "模型",
+                                    "从工作机已就绪的模型中选择；页面不传递任何路径")]
+        params += [{"key": key, **spec} for key, spec in _SEPARATION_COMMON_SPECS.items()]
+        for family, specs in _SEPARATION_FAMILY_SPECS.items():
+            params += [{"key": key, **spec, "arch": family} for key, spec in specs.items()]
+        return params
 
     voice = _voice_choices(caps)
     convert_params = [
@@ -389,7 +603,7 @@ def pipeline_schema(caps) -> dict:
         {"key": "protect", "label": "辅音保护", "type": "number", "default": 0.5,
          "min": 0, "max": 0.5, "group": "细节", "level": "advanced",
          "description": "保护清辅音与呼吸声"},
-    ]
+    ] + [{"key": key, **spec} for key, spec in _VOICE_ADVANCED_SPECS.items()]
     preview_params = [dict(item) for item in convert_params] + [
         {"key": "start_seconds", "label": "试听起点", "type": "number", "default": None,
          "min": 0, "max": 3600, "group": "试听范围", "level": "common",
@@ -435,6 +649,7 @@ def _default_pipeline_params(kind: str, caps) -> dict:
         out = {"model": (_voice_choices(caps) or [""])[0],
                "f0_method": "rmvpe" if "rmvpe" in f0 else f0[0],
                "pitch": 0, "index_rate": 0.75, "protect": 0.5}
+        out.update({key: spec["default"] for key, spec in _VOICE_ADVANCED_SPECS.items()})
         if kind == "preview_clip":
             out.update({"start_seconds": None, "duration_seconds": 15})
         return out
@@ -447,6 +662,27 @@ def _check_number(key: str, value, low, high, *, integer: bool = False):
     if not low <= value <= high:
         raise TtsError(422, "invalid_params", f"参数 {key} 超出允许范围")
     return int(value) if integer else float(value)
+
+
+def _check_spec(key: str, value, spec: dict):
+    """按 schema 描述校验一个标量；布尔不接受 0/1，数字不接受字符串。"""
+    kind = spec.get("type")
+    if value is None and spec.get("default") is None:
+        return None  # 可选项留空 = 不传，交给工作机用上游默认值
+    if kind == "boolean":
+        if not isinstance(value, bool):
+            raise TtsError(422, "invalid_params", f"参数 {key} 类型不正确")
+        return value
+    return _check_number(key, value, spec["min"], spec["max"], integer=(kind == "integer"))
+
+
+def _separation_param_values(params: dict) -> dict:
+    """先按 schema 校验所有出现的键（包括别的架构的），供后续按架构筛选。"""
+    values: dict = {}
+    for key, spec in _SEPARATION_SPECS.items():
+        if key in params and params[key] is not None:
+            values[key] = _check_spec(key, params[key], spec)
+    return values
 
 
 def normalize_pipeline_params(kind: str, params, caps, *, strict: bool = True) -> dict:
@@ -477,7 +713,20 @@ def normalize_pipeline_params(kind: str, params, caps, *, strict: bool = True) -
                 raise TtsError(422, "model_unavailable", "工作机尚未上报可用的分离模型")
             if model not in choices:
                 raise TtsError(422, "invalid_params", "所选分离模型不在工作机当前可用列表中")
-        out["model"] = model
+        provided = _separation_param_values(params)
+        family = _separation_family(caps, model) if model else None
+        # 只保留下发后真正会执行的键：通用 + 所选模型架构对应的一组。
+        # 其他架构的键即使被前端送来也已经逐项校验过，这里不再向下传递。
+        applicable = [*_SEPARATION_COMMON_SPECS,
+                      *_SEPARATION_FAMILY_SPECS.get(family or "", {})]
+        result = {"model": model}
+        for key in applicable:
+            spec = _SEPARATION_SPECS[key]
+            if key in provided:
+                result[key] = provided[key]
+            elif spec["default"] is not None:
+                result[key] = spec["default"]
+        out = result
     elif kind in ("preview_clip", "convert"):
         choices = _voice_choices(caps)
         model = params.get("model", out["model"])
@@ -498,6 +747,8 @@ def normalize_pipeline_params(kind: str, params, caps, *, strict: bool = True) -
             "index_rate": _check_number("index_rate", params.get("index_rate", out["index_rate"]), 0, 1),
             "protect": _check_number("protect", params.get("protect", out["protect"]), 0, 0.5),
         })
+        for key, spec in _VOICE_ADVANCED_SPECS.items():
+            out[key] = _check_spec(key, params.get(key, out[key]), spec)
         if kind == "preview_clip":
             start = params.get("start_seconds", out["start_seconds"])
             out.update({
@@ -562,6 +813,7 @@ class TtsService:
             "sha256": m["sha256"], "ready": bool(m["ready"]), "kind": m["kind"],
             "job_id": m["job_id"], "staged": bool(m["staged"]),
             "transfer_error": m["transfer_error"],
+            **({"duration_seconds": m["duration_seconds"]} if m["duration_seconds"] is not None else {}),
         }
 
     def _job_json(self, row, *, include_log: bool = False) -> dict:
@@ -582,6 +834,7 @@ class TtsService:
             "started_at": m["started_at"], "ended_at": m["ended_at"], "error": error,
             "params": params, "input_ids": input_ids, "cancel_requested": bool(m["cancel_requested"]),
             "register_name": m["register_name"], "registered_at": m["registered_at"],
+            **({"disk_bytes": m["disk_bytes"]} if m["disk_bytes"] is not None else {}),
         }
         if include_log:
             out["log"] = m["log"] or ""
@@ -616,7 +869,7 @@ class TtsService:
             text("SELECT * FROM tts_jobs WHERE task_id=:t ORDER BY created_at, rowid"), {"t": m["id"]})]
         return {
             "id": m["id"], "name": m["name"], "created_at": m["created_at"],
-            "files": files, "jobs": jobs, "status": self._task_status(files, jobs),
+            "updated_at": m["updated_at"], "files": files, "jobs": jobs, "status": self._task_status(files, jobs),
         }
 
     def _job_by_id(self, c, job_id: str):
@@ -650,7 +903,7 @@ class TtsService:
             used = int(c.execute(text("SELECT COALESCE(SUM(size),0) FROM tts_files WHERE staged=1")).scalar_one())
             worker = c.execute(text("SELECT * FROM tts_workers ORDER BY last_seen_at DESC LIMIT 1")).first()
             tasks = [self._task_json(c, r) for r in c.execute(
-                text("SELECT * FROM tts_tasks WHERE delete_requested=0 ORDER BY created_at DESC, rowid DESC"))]
+                text("SELECT * FROM tts_tasks WHERE delete_requested=0 ORDER BY updated_at DESC, rowid DESC"))]
             active_job = None
             online = False
             gpu, caps = None, dict(EMPTY_CAPABILITIES)
@@ -817,6 +1070,8 @@ class TtsService:
             if not m["ready"] and not (m["kind"] == "input" and m["staged"]):
                 raise TtsError(409, "file_not_ready", "文件尚未在 Windows 校验完成")
             action = "restore" if m["ready"] else "upload"
+            if m["size"] > self.s.tts_max_file_bytes:
+                raise TtsError(413, "transfer_limit", "文件已保存在 Windows，大小超过服务器暂存上限")
             if m["ready"] and m["staged"]:
                 return {"queued": False, "file": self._file_json(row)}
             existing = c.execute(text(
@@ -980,12 +1235,19 @@ class TtsService:
 
     def _run_json(self, c, row) -> dict:
         m = row._mapping
+        trained = None
+        if m["target"] == "train":
+            trained = c.execute(text("SELECT j.disk_bytes FROM tts_steps s JOIN tts_jobs j ON j.id=s.job_id"
+                                     " WHERE s.run_id=:r AND s.kind='train'"), {"r": m["id"]}).first()
         return {
             "id": m["id"], "task_id": m["task_id"], "target": m["target"],
             "preset": m["preset"], "status": m["status"],
             "gate_enabled": bool(m["gate_enabled"]),
             "input_ids": self._loads(m["input_ids"], []),
             "steps": [self._step_json(step) for step in self._steps(c, m["id"])],
+            **({"checkpoints": self._training_checkpoints(c, m["id"]),
+                "training_disk_bytes": trained[0] if trained is not None else None}
+               if m["target"] == "train" else {}),
             "error": m["error"],
             "version": int(m["version"] or 0),
             "created_at": m["created_at"], "updated_at": m["updated_at"],
@@ -1100,8 +1362,8 @@ class TtsService:
         gate = run.get("gate_enabled", True)
         if not isinstance(gate, bool):
             raise TtsError(422, "invalid_snapshot", "Run 快照关卡开关不合法")
-        inputs = self._snapshot_ids(run.get("input_ids"), "输入文件编号", 1)
-        if len(inputs) != 1:
+        inputs = self._snapshot_ids(run.get("input_ids"), "输入文件编号", 16)
+        if not inputs or (target == "cover" and len(inputs) != 1):
             raise TtsError(422, "invalid_snapshot", "Run 快照必须只有一个输入")
         params = run.get("params") or {}
         if not isinstance(params, dict):
@@ -1115,7 +1377,7 @@ class TtsService:
         raw_steps = run.get("steps")
         if not isinstance(raw_steps, list) or not 1 <= len(raw_steps) <= SNAPSHOT_MAX_STEPS:
             raise TtsError(422, "invalid_snapshot", "Run 快照步骤数量不合法")
-        steps, positions, kinds, step_ids = [], set(), set(), set()
+        steps, positions, step_ids = [], set(), set()
         for item in raw_steps:
             if not isinstance(item, dict):
                 raise TtsError(422, "invalid_snapshot", "Run 快照步骤格式不正确")
@@ -1127,7 +1389,7 @@ class TtsService:
             if (isinstance(position, bool) or not isinstance(position, int)
                     or not 0 <= position < SNAPSHOT_MAX_STEPS):
                 raise TtsError(422, "invalid_snapshot", "Run 快照步骤顺序不合法")
-            if step_id in step_ids or kind in kinds or position in positions:
+            if step_id in step_ids or position in positions:
                 raise TtsError(422, "invalid_snapshot", "Run 快照步骤重复")
             step_status = item.get("status")
             if step_status not in STEP_STATUSES:
@@ -1150,13 +1412,12 @@ class TtsService:
             steps.append({
                 "id": step_id, "kind": kind, "position": position, "status": step_status,
                 "params": step_params,
-                "input_ids": self._snapshot_ids(item.get("input_ids"), "输入文件编号", 16),
-                "output_ids": self._snapshot_ids(item.get("output_ids"), "产物编号", 32),
+                "input_ids": self._snapshot_ids(item.get("input_ids"), "输入文件编号", SNAPSHOT_MAX_FILES),
+                "output_ids": self._snapshot_ids(item.get("output_ids"), "产物编号", SNAPSHOT_MAX_FILES),
                 "job_id": job_id, "error": clean_text(item.get("error"), 2000, fallback="") or None,
                 "decision": decision, "created_at": step_created, "updated_at": step_updated,
             })
             step_ids.add(step_id)
-            kinds.add(kind)
             positions.add(position)
         snapshot = {
             "schema": SNAPSHOT_SCHEMA, "version": version,
@@ -1233,7 +1494,8 @@ class TtsService:
             archived = [r._mapping["id"] for r in c.execute(text(
                 "SELECT id FROM tts_tasks WHERE archived=1 ORDER BY updated_at DESC, rowid DESC"))]
             return {"runs": runs, "archived": archived,
-                    "schema": pipeline_schema(caps), "presets": pipeline_presets()}
+                    "schema": {**training.train_pipeline_schema(caps), **pipeline_schema(caps)},
+                    "presets": pipeline_presets()}
 
     def get_run(self, run_id: str) -> dict:
         self._ensure_ready()
@@ -1268,8 +1530,10 @@ class TtsService:
         if not isinstance(body, dict):
             raise TtsError(422, "invalid_body", "提交内容格式不正确")
         target = body.get("target")
-        if target not in PIPELINE_TARGETS:
-            raise TtsError(422, "invalid_target", "目前只支持翻唱目标")
+        if target == "train":
+            return self._create_training_run(task_id, body)
+        if target != "cover":
+            raise TtsError(422, "invalid_target", "当前不支持这个流水线目标")
         preset = body.get("preset") or "standard"
         if preset not in PRESETS:
             raise TtsError(422, "invalid_preset", "预设不存在")
@@ -1285,7 +1549,7 @@ class TtsService:
                 raise TtsError(422, "invalid_skip", "只能跳过去和声、去混响或试听关卡")
             skip_steps.add(item)
         raw_params = body.get("params") or {}
-        if not isinstance(raw_params, dict) or set(raw_params) - set(PIPELINE_KINDS):
+        if not isinstance(raw_params, dict) or set(raw_params) - {"separate_vocals", "remove_backing", "remove_reverb", "preview_clip", "convert", "mix"}:
             raise TtsError(422, "invalid_params", "包含不支持的步骤参数")
         input_ids = body.get("input_ids")
         if not isinstance(input_ids, list) or len(input_ids) != 1:
@@ -1311,7 +1575,7 @@ class TtsService:
             preset_params = _PRESET_DEFINITIONS[preset]["params"]
             convert_seed = {**preset_params.get("convert", {}), **raw_params.get("convert", {})}
             convert = normalize_pipeline_params("convert", convert_seed, caps)
-            preview_seed = {**{k: convert[k] for k in _CONVERT_KEYS},
+            preview_seed = {**{k: convert[k] for k in _VOICE_KEYS},
                             **preset_params.get("preview_clip", {}),
                             **raw_params.get("preview_clip", {})}
             preview = normalize_pipeline_params("preview_clip", preview_seed, caps,
@@ -1362,6 +1626,80 @@ class TtsService:
             self._touch_task(c, task_id, now)
             return self._run_json(c, self._run_by_id(c, run_id))
 
+    def _training_params(self, kind: str, value, caps, *, strict: bool = True) -> dict:
+        if kind in ("separate_vocals", "remove_backing", "remove_reverb"):
+            return normalize_pipeline_params(kind, value, caps, strict=strict)
+        if kind == "register_checkpoint":
+            if value:
+                raise TtsError(422, "invalid_params", "登记参数由训练选择生成")
+            return {}
+        try:
+            normalized = training.normalize_train_step_params(kind, value, caps, strict=strict)
+            if kind == "train":
+                pretrained = training.resolve_pretrained(
+                    normalized["pretrained"], caps, normalized["sample_rate"], architecture=normalized["vocoder"])
+                normalized["pretrained"] = pretrained["id"] or "none"
+            return normalized
+        except training.TrainingError as exc:
+            raise TtsError(exc.status, exc.code, exc.detail) from exc
+
+    def _create_training_run(self, task_id: str, body: dict) -> dict:
+        preset = body.get("preset") or "standard"
+        if preset not in PRESETS:
+            raise TtsError(422, "invalid_preset", "预设不存在")
+        raw_ids = body.get("input_ids")
+        if not isinstance(raw_ids, list) or not 1 <= len(raw_ids) <= 16:
+            raise TtsError(422, "invalid_inputs", "训练需要 1–16 个就绪素材")
+        ids = [validate_id(fid, "输入文件编号") for fid in raw_ids]
+        if len(set(ids)) != len(ids):
+            raise TtsError(422, "invalid_inputs", "请勿重复选择素材")
+        raw_params = body.get("params") or {}
+        if not isinstance(raw_params, dict) or set(raw_params) - (training.TRAIN_KINDS - {"register"}):
+            raise TtsError(422, "invalid_params", "包含不支持的步骤参数")
+        if any(not isinstance(value, dict) for value in raw_params.values()):
+            raise TtsError(422, "invalid_params", "步骤参数格式不正确")
+        for gate in ("dataset_review", "checkpoint_compare"):
+            if "excluded_ids" in (raw_params.get(gate) or {}) or "checkpoint_id" in (raw_params.get(gate) or {}):
+                raise TtsError(422, "invalid_params", "训练期间才能选择片段和检查点")
+        try:
+            plan = training.train_step_plan(gates=body.get("gates"), skip_steps=body.get("skip_steps") or [])
+        except training.TrainingError as exc:
+            raise TtsError(exc.status, exc.code, exc.detail) from exc
+        now, run_id = self.now(), new_id()
+        with self.engine.begin() as c:
+            self._task_by_id(c, task_id)
+            busy = c.execute(text(
+                "SELECT 1 FROM tts_runs WHERE task_id=:t AND status IN"
+                " ('queued','running','paused','waiting_user') LIMIT 1"), {"t": task_id}).first()
+            if busy is not None:
+                raise TtsError(409, "run_active", "该项目已有未结束的运行，请先取消或等待完成")
+            for fid in ids:
+                self._pipeline_source(c, task_id, fid)
+            caps = self._capabilities(c)
+            params = {}
+            for item in plan:
+                kind = item["kind"]
+                if kind == "register":
+                    item["kind"] = kind = "register_checkpoint"
+                params[kind] = self._training_params(kind, raw_params.get(kind, {}), caps,
+                                                     strict=item["status"] != "skipped")
+            params_json = json.dumps(params, ensure_ascii=False, sort_keys=True)
+            c.execute(text(
+                "INSERT INTO tts_runs(id,task_id,target,preset,status,gate_enabled,input_ids,"
+                "params_json,created_at,updated_at) VALUES(:i,:t,'train',:p,'queued',1,:ins,:pa,:n,:n)"),
+                {"i": run_id, "t": task_id, "p": preset, "ins": json.dumps(ids), "pa": params_json, "n": now})
+            for position, item in enumerate(plan):
+                kind = item["kind"]
+                c.execute(text(
+                    "INSERT INTO tts_steps(id,run_id,kind,position,status,params_json,"
+                    "created_at,updated_at,decision) VALUES(:i,:r,:k,:o,:s,:p,:n,:n,:d)"),
+                    {"i": new_id(), "r": run_id, "k": kind, "o": position, "s": item["status"],
+                     "p": json.dumps(params[kind], ensure_ascii=False, sort_keys=True), "n": now,
+                     "d": item["decision"]})
+            self._advance(c, run_id, now)
+            self._touch_task(c, task_id, now)
+            return self._run_json(c, self._run_by_id(c, run_id))
+
     def archive_task(self, task_id: str, archived) -> dict:
         self._ensure_ready()
         task_id = validate_id(task_id, "任务编号")
@@ -1377,7 +1715,7 @@ class TtsService:
                     params: dict | None = None) -> dict:
         self._ensure_ready()
         run_id = validate_id(run_id, "运行编号")
-        if action not in ("pause", "resume", "cancel", "retry", "continue", "skip", "preview"):
+        if action not in ("pause", "resume", "cancel", "retry", "continue", "skip", "preview", "cleanup"):
             raise TtsError(422, "invalid_action", "不支持的操作")
         now = self.now()
         with self.engine.begin() as c:
@@ -1396,6 +1734,8 @@ class TtsService:
                 self._continue_run(c, run, step, params, now)
             elif action == "skip":
                 self._skip_step(c, run, step, now)
+            elif action == "cleanup":
+                self._manual_checkpoint_cleanup(c, run, params, now)
             else:
                 self._preview_step(c, run, step, params, now)
             self._touch_task(c, run._mapping["task_id"], now)
@@ -1438,7 +1778,7 @@ class TtsService:
     @staticmethod
     def _role_of(row) -> str:
         name = str(row._mapping["name"] or "").replace("\\", "/").rsplit("/", 1)[-1].lower()
-        return _ROLE_BY_NAME.get(name, "")
+        return TtsService._output_role(name)
 
     def _find_role(self, c, steps, before_position: int, role: str):
         for step in reversed(steps):
@@ -1478,10 +1818,97 @@ class TtsService:
                        " WHERE id=:r"),
                   {"s": status, "e": error, "n": now, "r": run_id})
 
+    def _training_checkpoints(self, c, run_id: str) -> list[dict]:
+        trained = next((step for step in self._steps(c, run_id)
+                        if step._mapping["kind"] == "train"), None)
+        if trained is None:
+            return []
+        files = {file["name"]: file for row in self._role_files(c, trained)
+                 if (file := self._file_json(row))["ready"]}
+        index = files.get("voice.index") or files.get("model.index")
+        if index is None:
+            return []
+        checkpoints = []
+        for name, inference in files.items():
+            matched = re.fullmatch(r"voice_(\d+)e_(\d+)s\.pth", name)
+            if not matched:
+                continue
+            epoch, step = map(int, matched.groups())
+            g, d = files.get(f"G_{step}.pth"), files.get(f"D_{step}.pth")
+            if g is not None and d is not None:
+                checkpoints.append({"id": inference["id"], "epoch": epoch, "step": step,
+                                    "inference": inference, "index": index, "g": g, "d": d})
+        return sorted(checkpoints, key=lambda item: (item["epoch"], item["step"]))
+
+    def _training_inputs(self, c, run, step, steps) -> list[str]:
+        sm, rm = step._mapping, run._mapping
+        kind, position = sm["kind"], sm["position"]
+        earlier = {row._mapping["kind"]: row for row in steps if row._mapping["position"] < position}
+
+        def files_for(previous, expected):
+            row = earlier.get(previous)
+            if row is None or row._mapping["status"] not in ("succeeded", "waiting_user"):
+                return []
+            files = [self._file_json(item) for item in self._role_files(c, row)]
+            return [file["id"] for file in files
+                    if file["ready"] and self._output_role(file["name"]) == expected]
+
+        if kind == "extract_audio":
+            ids = self._loads(rm["input_ids"], [])
+            try:
+                for fid in ids:
+                    self._pipeline_source(c, rm["task_id"], fid)
+            except TtsError as exc:
+                raise _StepUnavailable(exc.detail) from exc
+            return ids
+        if kind == "separate_vocals":
+            return files_for("extract_audio", "audio")
+        if kind in ("remove_backing", "remove_reverb", "prepare_dataset"):
+            for previous in ("remove_reverb", "remove_backing", "separate_vocals"):
+                if ids := files_for(previous, "vocals"):
+                    return ids
+        if kind == "dataset_review":
+            return files_for("prepare_dataset", "clip")
+        if kind in ("train", "checkpoint_compare"):
+            excluded = set()
+            if review := earlier.get("dataset_review"):
+                excluded.update(self._loads(review._mapping["params_json"], {}).get("excluded_ids", []))
+            clips = [fid for fid in files_for("prepare_dataset", "clip") if fid not in excluded]
+            if kind == "train" or not clips:
+                return clips
+            choices = self._training_checkpoints(c, rm["id"])
+            if choices:
+                return [clips[0], choices[0]["index"]["id"], *[item["id"] for item in choices]]
+        if kind == "register_checkpoint":
+            choices = self._training_checkpoints(c, rm["id"])
+            compare = earlier.get("checkpoint_compare")
+            params = self._loads(compare._mapping["params_json"], {}) if compare is not None else {}
+            register_params = self._loads(sm["params_json"], {})
+            selected_id = register_params.get("checkpoint_id") or params.get("checkpoint_id")
+            selected = next((item for item in choices if item["id"] == selected_id), None)
+            if not selected_id and choices:
+                selected = choices[-1]
+            if selected:
+                selected_refs = [selected[key]["id"] for key in ("inference", "index", "g", "d")]
+                return selected_refs + register_params.get("cleanup_ids", [])
+        return []
+
+    @staticmethod
+    def _output_role(name: str) -> str:
+        name = name.lower()
+        if match := re.fullmatch(r"(audio|vocals|instrumental|clip|preview)-\d+\.wav", name):
+            return match[1]
+        return _ROLE_BY_NAME.get(name, "")
+
     def _step_inputs(self, c, run, step) -> list[str]:
         m, rm = step._mapping, run._mapping
         kind, position = m["kind"], int(m["position"])
         steps = self._steps(c, rm["id"])
+        if rm["target"] == "train":
+            ids = self._training_inputs(c, run, step, steps)
+            if not ids:
+                raise _StepUnavailable("缺少上游素材或完整检查点")
+            return ids
         if kind == "separate_vocals":
             ids = self._loads(rm["input_ids"], [])
             if len(ids) != 1:
@@ -1507,10 +1934,25 @@ class TtsService:
     def _create_step_job(self, c, run, step, input_ids: list[str], now: int) -> str:
         sm, rm = step._mapping, run._mapping
         jid = new_id()
+        params_json = sm["params_json"]
+        if sm["kind"] == "convert":
+            params_json = json.dumps({**self._loads(params_json, {}), "_pipeline": True}, ensure_ascii=False)
+        if rm["target"] == "train":
+            params = self._loads(params_json, {})
+            if sm["kind"] == "train":
+                params["_pipeline"] = True
+            if sm["kind"] == "register_checkpoint":
+                steps = {item._mapping["kind"]: item._mapping for item in self._steps(c, rm["id"])}
+                train_params = self._loads(steps["train"]["params_json"], {})
+                compare = steps["checkpoint_compare"]
+                params.update(label=train_params["name"], sample_rate=train_params["sample_rate"],
+                              reviewed=compare["decision"] == "manual")
+                params.setdefault("registration_id", sm["id"])
+            params_json = json.dumps(params, ensure_ascii=False, sort_keys=True)
         c.execute(text(
             "INSERT INTO tts_jobs(id,task_id,kind,status,created_at,params_json,input_ids,updated_at)"
             " VALUES(:i,:t,:k,'queued',:n,:p,:ins,:n)"),
-            {"i": jid, "t": rm["task_id"], "k": sm["kind"], "n": now, "p": sm["params_json"],
+            {"i": jid, "t": rm["task_id"], "k": sm["kind"], "n": now, "p": params_json,
              "ins": json.dumps(input_ids)})
         self._set_step(c, sm["id"], now, status="queued", job_id=jid,
                        input_ids=json.dumps(input_ids), error=None)
@@ -1543,6 +1985,12 @@ class TtsService:
             inputs = self._step_inputs(c, run, step)
         except _StepUnavailable as exc:
             self._fail_step(c, run, step, str(exc), now)
+            return
+        if step._mapping["kind"] in training.TRAIN_GATE_KINDS:
+            outputs = inputs if step._mapping["kind"] == "dataset_review" else []
+            self._set_step(c, step._mapping["id"], now, status="waiting_user",
+                           input_ids=json.dumps(inputs), output_ids=json.dumps(outputs))
+            self._set_run(c, run_id, "waiting_user", now)
             return
         self._create_step_job(c, run, step, inputs, now)
 
@@ -1588,14 +2036,23 @@ class TtsService:
                      for fid in new_ids]
             found = {self._role_of(f) for f in files if f is not None and self._role_of(f)}
             missing = _STEP_REQUIRED_ROLES.get(sm["kind"], frozenset()) - found
+            extra_roles = {"extract_audio": "audio", "prepare_dataset": "clip", "checkpoint_compare": "preview"}
+            if (expected := extra_roles.get(sm["kind"])) and expected not in found:
+                missing = missing | {expected}
+            if rm["target"] == "train" and sm["kind"] == "train" and not self._training_checkpoints(c, rm["id"]):
+                missing = missing | {"完整 G/D、推理权重和索引"}
             if missing:
                 names = {"vocals": "vocals.wav", "instrumental": "instrumental.wav",
                          "converted": "converted.wav", "mix": "mix.wav"}
                 label = "、".join(names.get(role, role) for role in sorted(missing))
                 self._fail_step(c, run, row, f"产物缺少 {label}，无法继续", now)
                 return
+            if sm["kind"] == "checkpoint_compare":
+                self._set_step(c, sm["id"], now, status="waiting_user", error=None)
+                self._set_run(c, rm["id"], "paused" if rm["status"] == "paused" else "waiting_user", now)
+                return
             if sm["kind"] == "preview_clip" and rm["gate_enabled"]:
-                self._set_step(c, sm["id"], now, status="waiting_user", decision="manual",
+                self._set_step(c, sm["id"], now, status="waiting_user", decision=None,
                                error=None)
                 self._set_run(c, rm["id"], "paused" if rm["status"] == "paused" else "waiting_user", now)
                 return
@@ -1610,8 +2067,9 @@ class TtsService:
             self._cancel_remaining(c, rm["id"], int(sm["position"]), now, "运行已取消")
             return
         message = job_error or "工作机中断，作业没有完成"
-        self._set_step(c, sm["id"], now, status="failed", error=message)
-        self._set_run(c, rm["id"], "failed", now, message)
+        failed_status = "interrupted" if status == "interrupted" else "failed"
+        self._set_step(c, sm["id"], now, status=failed_status, error=message)
+        self._set_run(c, rm["id"], failed_status, now, message)
         self._cancel_remaining(c, rm["id"], int(sm["position"]), now, "前序步骤失败")
 
     def _mark_run_running(self, c, job_id: str, now: int) -> None:
@@ -1728,7 +2186,16 @@ class TtsService:
             if not isinstance(params, dict):
                 raise TtsError(422, "invalid_params", "参数格式不正确")
             merged = {**merged, **params}
-        normalized = normalize_pipeline_params(tm["kind"], merged, self._capabilities(c))
+        caps = self._capabilities(c)
+        if rm["target"] == "train":
+            if tm["kind"] in training.TRAIN_GATE_KINDS | {"register_checkpoint"}:
+                normalized = self._loads(tm["params_json"], {})
+                if params:
+                    raise TtsError(422, "invalid_params", "重试时不能改动关卡或登记参数")
+            else:
+                normalized = self._training_params(tm["kind"], merged, caps)
+        else:
+            normalized = normalize_pipeline_params(tm["kind"], merged, caps)
         # 之后尚未执行的步骤回到待执行；原先明确跳过的步骤保持跳过。
         for later in steps:
             lm = later._mapping
@@ -1740,13 +2207,7 @@ class TtsService:
                        params_json=json.dumps(normalized, ensure_ascii=False, sort_keys=True),
                        error=None)
         self._set_run(c, rm["id"], "queued", now)
-        target = self._step_by_id(c, rm["id"], tm["id"])
-        try:
-            inputs = self._step_inputs(c, run, target)
-        except _StepUnavailable as exc:
-            self._fail_step(c, run, target, str(exc), now)
-            return
-        self._create_step_job(c, run, target, inputs, now)
+        self._advance(c, rm["id"], now)
 
     def _continue_run(self, c, run, step, params, now: int) -> None:
         rm = run._mapping
@@ -1759,11 +2220,47 @@ class TtsService:
         if gate is None:
             raise TtsError(409, "no_gate", "没有等待确认的试听关卡")
         gm = gate._mapping
+        if gm["kind"] in training.TRAIN_GATE_KINDS and gm["status"] == "waiting_user":
+            params = {} if params is None else params
+            if not isinstance(params, dict):
+                raise TtsError(422, "invalid_params", "关卡参数格式不正确")
+            saved = self._loads(gm["params_json"], {})
+            if gm["kind"] == "dataset_review":
+                if set(params) - {"excluded_ids"}:
+                    raise TtsError(422, "invalid_params", "质检只接受排除的片段编号")
+                try:
+                    saved["excluded_ids"] = training.normalize_excluded_ids(
+                        params.get("excluded_ids", []), self._loads(gm["input_ids"], []))
+                except training.TrainingError as exc:
+                    raise TtsError(exc.status, exc.code, exc.detail) from exc
+            else:
+                if not gm["output_ids"] or not self._loads(gm["output_ids"], []):
+                    raise TtsError(409, "preview_not_ready", "请先生成对比试听，或跳过关卡")
+                if "checkpoint_id" not in params or set(params) - {"checkpoint_id", "cleanup_ids"} or not any(
+                    item["id"] == params.get("checkpoint_id")
+                    for item in self._training_checkpoints(c, rm["id"])
+                ):
+                    raise TtsError(422, "invalid_checkpoint", "请选择本次训练的完整检查点")
+                checkpoint_id = params["checkpoint_id"]
+                saved["checkpoint_id"] = checkpoint_id
+                if "cleanup_ids" in params:
+                    groups = self._training_checkpoints(c, rm["id"])
+                    selected = next(item for item in groups if item["id"] == checkpoint_id)
+                    cleanup = self._cleanup_confirmation(groups, selected, params["cleanup_ids"], now)
+                    registration = next(item for item in self._steps(c, rm["id"])
+                                        if item._mapping["kind"] == "register_checkpoint")
+                    self._set_step(c, registration._mapping["id"], now,
+                                   params_json=json.dumps(cleanup, ensure_ascii=False))
+            self._set_step(c, gm["id"], now, status="succeeded", decision="manual",
+                           params_json=json.dumps(saved, ensure_ascii=False), error=None)
+            self._set_run(c, rm["id"], "queued", now)
+            self._advance(c, rm["id"], now)
+            return
         if gm["kind"] != "preview_clip" or gm["status"] != "waiting_user":
             raise TtsError(409, "no_gate", "该步骤不是等待确认的试听关卡")
         # 确认后 convert 复用刚才试听的参数；试听产物保留，不发送 ACK。
         preview_params = self._loads(gm["params_json"], {})
-        convert_params = {k: preview_params[k] for k in _CONVERT_KEYS}
+        convert_params = {k: preview_params[k] for k in _VOICE_KEYS if k in preview_params}
         if params is not None:
             if not isinstance(params, dict):
                 raise TtsError(422, "invalid_params", "参数格式不正确")
@@ -1779,6 +2276,42 @@ class TtsService:
         self._set_run(c, rm["id"], "queued", now)
         self._advance(c, rm["id"], now)
 
+    def _manual_checkpoint_cleanup(self, c, run, params, now: int) -> None:
+        rm = run._mapping
+        if rm["target"] != "train" or rm["status"] != "succeeded":
+            raise TtsError(409, "cleanup_unavailable", "训练和首次登记完成后可清理其他检查点")
+        if not isinstance(params, dict) or set(params) != {"checkpoint_id", "cleanup_ids"}:
+            raise TtsError(422, "invalid_cleanup", "需要选择保留项并二次确认待删文件")
+        groups = self._training_checkpoints(c, rm["id"])
+        chosen = next((item for item in groups if item["id"] == params["checkpoint_id"]), None)
+        if chosen is None or len(groups) < 2:
+            raise TtsError(409, "cleanup_unavailable", "没有可清理的其他完整检查点")
+        steps = {item._mapping["kind"]: item for item in self._steps(c, rm["id"])}
+        previous = self._loads(steps["checkpoint_compare"]._mapping["params_json"], {}).get("checkpoint_id")
+        if previous and previous != chosen["id"]:
+            raise TtsError(409, "checkpoint_locked", "必须保留此前确认的检查点")
+        confirmation = self._cleanup_confirmation(groups, chosen, params["cleanup_ids"], now)
+        confirmation.update(checkpoint_id=chosen["id"], registration_id=new_id())
+        step_id = steps["register_checkpoint"]._mapping["id"]
+        self._set_step(c, step_id, now, params_json=json.dumps(confirmation, ensure_ascii=False),
+                       status="pending", job_id=None, error=None)
+        self._set_run(c, rm["id"], "queued", now)
+        self._advance(c, rm["id"], now)
+
+    @staticmethod
+    def _cleanup_confirmation(groups, selected, requested, now: int) -> dict:
+        expected = {item[role]["id"]: item[role] for item in groups if item["id"] != selected["id"]
+                    for role in ("inference", "g", "d")}
+        if not isinstance(requested, list) or any(not isinstance(fid, str) for fid in requested):
+            raise TtsError(422, "invalid_cleanup", "确认的待删文件编号不合法")
+        if len(requested) != len(expected) or set(requested) != set(expected):
+            raise TtsError(409, "cleanup_changed", "检查点清单已变更，请重新查看并确认")
+        return {"cleanup_ids": requested, "confirmed_by": "luckyrichor", "confirmed_at": now,
+                "kept_epoch": selected["epoch"], "cleanup_files": [
+                    {"id": file["id"], "name": file["name"], "size": file["size"], "sha256": file["sha256"]}
+                    for file in expected.values()
+                ], "cleanup_bytes": sum(file["size"] for file in expected.values())}
+
     def _skip_step(self, c, run, step, now: int) -> None:
         rm = run._mapping
         if rm["status"] in RUN_TERMINAL:
@@ -1793,7 +2326,7 @@ class TtsService:
         if target is None:
             raise TtsError(409, "nothing_to_skip", "没有可跳过的步骤")
         tm = target._mapping
-        if tm["kind"] not in SKIPPABLE_KINDS:
+        if tm["kind"] not in SKIPPABLE_KINDS | training.TRAIN_GATE_KINDS:
             raise TtsError(422, "not_skippable", "该步骤不能跳过")
         if tm["status"] in ("queued", "running"):
             raise TtsError(409, "step_busy", "步骤正在排队或运行，不能跳过")
@@ -1816,6 +2349,15 @@ class TtsService:
         if gate is None:
             raise TtsError(409, "no_gate", "没有等待确认的试听关卡")
         gm = gate._mapping
+        if gm["kind"] == "checkpoint_compare" and gm["status"] == "waiting_user":
+            if gm["job_id"] or params:
+                raise TtsError(409, "preview_already_requested", "检查点试听已生成或参数不合法")
+            try:
+                inputs = self._step_inputs(c, run, gate)
+            except _StepUnavailable as exc:
+                raise TtsError(409, "missing_outputs", str(exc)) from exc
+            self._create_step_job(c, run, gate, inputs, now)
+            return
         if gm["kind"] != "preview_clip" or gm["status"] != "waiting_user":
             raise TtsError(409, "no_gate", "只有等待确认的试听关卡可以重新试听")
         merged = self._loads(gm["params_json"], {})
@@ -2075,6 +2617,17 @@ class TtsService:
                 job = self._job_by_id(c, a["job_id"])
                 for item in body.get("outputs") or []:
                     self._upsert_output(c, job, item, now)
+                jm = job._mapping
+                disk = body.get("disk_bytes")
+                if jm["kind"] == "train" and type(disk) is int and 0 <= disk <= 1 << 52:
+                    c.execute(text("UPDATE tts_jobs SET disk_bytes=:d WHERE id=:j"), {"d": disk, "j": jm["id"]})
+                if (status == "succeeded" and jm["kind"] == "register_checkpoint" and
+                        any(item.get("name") == "cleanup.json" for item in body.get("outputs") or [])):
+                    params = self._loads(jm["params_json"], {})
+                    for deleted in params.get("cleanup_ids", []):
+                        c.execute(text("DELETE FROM tts_files WHERE id=:f AND task_id=:t"),
+                                  {"f": deleted, "t": jm["task_id"]})
+                        self._staging_path(jm["task_id"], deleted).unlink(missing_ok=True)
                 self._finish_job(c, job, status, error, now)
             elif a["type"] == "task" and status != "succeeded":
                 c.execute(text("UPDATE tts_tasks SET error=:e, updated_at=:n WHERE id=:t"),
@@ -2159,7 +2712,7 @@ class TtsService:
                                    " VALUES(:i,:n,'draft',:c,:u)"),
                               {"i": tid, "n": name, "c": created, "u": now})
                     counts["tasks_added"] += 1
-                for f in (item.get("files") or [])[:200]:
+                for f in (item.get("files") or [])[:SNAPSHOT_MAX_FILES]:
                     try:
                         info = self._inventory_file(f, tid)
                     except (TtsError, TypeError, ValueError, AttributeError):
@@ -2168,7 +2721,7 @@ class TtsService:
                     if c.execute(text("SELECT 1 FROM tts_files WHERE id=:f"), {"f": info["id"]}).first() is None:
                         c.execute(text(
                             "INSERT INTO tts_files(id,task_id,name,path,size,sha256,ready,kind,job_id,"
-                            "staged,created_at,updated_at) VALUES(:i,:t,:n,:p,:s,:h,:r,:k,:j,0,:c,:u)"),
+                            "staged,created_at,updated_at,duration_seconds) VALUES(:i,:t,:n,:p,:s,:h,:r,:k,:j,0,:c,:u,:d)"),
                             {**info, "t": tid, "c": now, "u": now})
                         counts["files_added"] += 1
                 for j in (item.get("jobs") or [])[:200]:
@@ -2182,8 +2735,8 @@ class TtsService:
                         continue
                     c.execute(text(
                         "INSERT INTO tts_jobs(id,task_id,kind,status,progress,phase,created_at,started_at,"
-                        "ended_at,error,params_json,input_ids,log,updated_at) VALUES(:i,:t,:k,:s,:p,:ph,:c,"
-                        ":st,:en,:e,:pa,:ins,:log,:u)"),
+                        "ended_at,error,params_json,input_ids,log,updated_at,disk_bytes) VALUES(:i,:t,:k,:s,:p,:ph,:c,"
+                        ":st,:en,:e,:pa,:ins,:log,:u,:disk)"),
                         {**info, "t": tid, "u": now})
                     counts["jobs_added"] += 1
                 # Run/Step/决策只从该项目的 runs/*.json 恢复；服务器已有的 Run 不覆盖。
@@ -2261,6 +2814,8 @@ class TtsService:
             j = c.execute(text("SELECT * FROM tts_jobs WHERE id=:j"), {"j": m["job_id"]}).first()
             if j is not None:
                 out["job"] = self._job_json(j)
+                if out["job"]["kind"] == "train" and out["job"]["params"].get("_pipeline") is True:
+                    out["job"]["transfer_limit_bytes"] = self.s.tts_max_file_bytes
         if m["name"]:
             out["name"] = m["name"]
         return out
@@ -2332,29 +2887,35 @@ class TtsService:
         fid = validate_id(item.get("id"), "产物编号")
         name = validate_name(item.get("name"), "产物名")
         size = item.get("size")
-        if not isinstance(size, int) or size < 0 or size > self.s.tts_max_file_bytes:
+        jm = job._mapping
+        is_checkpoint = (jm["kind"] == "train" and self._loads(jm["params_json"], {}).get("_pipeline")
+                         and Path(name).suffix.lower() in {".pth", ".index"})
+        limit = max(self.s.tts_max_file_bytes, TRAIN_FILE_LIMIT) if is_checkpoint else self.s.tts_max_file_bytes
+        if type(size) is not int or not 0 <= size <= limit:
             raise TtsError(422, "invalid_size", "产物大小不合法")
         sha = validate_sha(item.get("sha256"))
-        jm = job._mapping
         path = safe_rel_path(item.get("path"), job_id=jm["id"])
         ready = True if item.get("ready") is None else bool(item.get("ready"))
+        duration = item.get("duration_seconds")
+        if type(duration) not in (int, float) or not 0 < duration <= 86400:
+            duration = None
         existing = c.execute(text("SELECT * FROM tts_files WHERE id=:f"), {"f": fid}).first()
         if existing is None:
             c.execute(text(
                 "INSERT INTO tts_files(id,task_id,name,path,size,sha256,ready,kind,job_id,staged,"
-                "created_at,updated_at) VALUES(:i,:t,:n,:p,:s,:h,:r,'output',:j,0,:now,:now)"),
+                "created_at,updated_at,duration_seconds) VALUES(:i,:t,:n,:p,:s,:h,:r,'output',:j,0,:now,:now,:d)"),
                 {"i": fid, "t": jm["task_id"], "n": name, "p": path, "s": size, "h": sha,
-                 "r": 1 if ready else 0, "j": jm["id"], "now": now})
+                 "r": 1 if ready else 0, "j": jm["id"], "now": now, "d": duration})
             return
         em = existing._mapping
         if em["job_id"] != jm["id"]:
             raise TtsError(409, "output_conflict", "产物编号已被其他作业占用")
         if em["staged"] and (int(em["size"] or 0) != size or em["sha256"] != sha or em["path"] != path):
             raise TtsError(409, "output_conflict", "已暂存的产物不能被覆盖")
-        c.execute(text("UPDATE tts_files SET name=:n, path=:p, size=:s, sha256=:h, ready=:r, updated_at=:u"
+        c.execute(text("UPDATE tts_files SET name=:n, path=:p, size=:s, sha256=:h, ready=:r, updated_at=:u, duration_seconds=COALESCE(:d,duration_seconds)"
                        " WHERE id=:f"),
                   {"n": name, "p": path, "s": size, "h": sha, "r": 1 if ready else 0,
-                   "u": now, "f": fid})
+                   "u": now, "f": fid, "d": duration})
 
     def _inventory_file(self, item, task_id: str) -> dict:
         if not isinstance(item, dict):
@@ -2364,13 +2925,17 @@ class TtsService:
         if kind not in FILE_KINDS:
             kind = "output" if item.get("job_id") else "input"
         size = item.get("size")
-        if not isinstance(size, int) or size < 0 or size > self.s.tts_max_file_bytes:
+        name = validate_name(item.get("name"), "文件名")
+        checkpoint = kind == "output" and Path(name).suffix.lower() in {".pth", ".index"}
+        limit = max(self.s.tts_max_file_bytes, TRAIN_FILE_LIMIT) if checkpoint else self.s.tts_max_file_bytes
+        if type(size) is not int or not 0 <= size <= limit:
             raise TtsError(422, "invalid_size", "文件大小不合法")
         path = item.get("path")
         path = safe_rel_path(path) if path else (f"input/{fid}" if kind == "input" else None)
         sha = item.get("sha256")
-        name = validate_name(item.get("name"), "文件名")
+        duration = item.get("duration_seconds")
         return {
+            "d": duration if type(duration) in (int, float) and 0 < duration <= 86400 else None,
             "id": fid, "i": fid, "name": name, "n": name, "path": path, "p": path,
             "s": size, "h": validate_sha(sha) if sha else None, "r": 1 if item.get("ready") else 0,
             "k": kind, "j": validate_id(item.get("job_id"), "作业编号") if item.get("job_id") else None,
@@ -2395,13 +2960,15 @@ class TtsService:
         input_ids = item.get("input_ids") or []
         if not isinstance(params, dict) or not isinstance(input_ids, list):
             raise TtsError(422, "invalid_inventory", "作业清单格式不正确")
-        for fid in input_ids[:16]:
+        for fid in input_ids[:SNAPSHOT_MAX_FILES]:
             validate_id(fid, "输入编号")
         progress = item.get("progress")
         if progress is not None and (not isinstance(progress, int) or not 0 <= progress <= 100):
             progress = None
         log = str(item.get("log") or "")[-int(self.s.tts_log_tail_chars):]
+        disk_bytes = item.get("disk_bytes")
         return {
+            "disk": disk_bytes if type(disk_bytes) is int and 0 <= disk_bytes <= 1 << 52 else None,
             "id": jid, "status": status,
             "i": jid, "k": kind, "s": status, "p": progress,
             "ph": clean_text(item.get("phase"), 200) or None,

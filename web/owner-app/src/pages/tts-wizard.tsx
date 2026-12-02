@@ -4,6 +4,7 @@
  * 只有真正提交时才创建 task（新项目）或 Run（已有项目）。本阶段只有「用已有模型翻唱」
  * 能提交，其余目标可以配置、保存草稿，但提交键明确禁用。
  */
+import { TtsParameterPlans } from './tts-presets';
 import { useRef } from 'preact/hooks';
 import { taskNameProblem } from '@shared/validate';
 import { MultiSelect, Select } from '../select';
@@ -31,7 +32,7 @@ import {
   SKIPPABLE,
   STEP_LABEL,
   STEP_ORDER,
-  TRAIN_RE,
+  TRAIN_STEP_ORDER,
   VIDEO_RE,
   type TtsDraft,
   type TtsDraftUpload,
@@ -48,6 +49,7 @@ export interface WizardSubmit {
 function activeKinds(draft: TtsDraft, kinds: TtsStepKind[]): TtsStepKind[] {
   return kinds.filter((kind) => {
     if (draft.skipSteps.includes(kind)) return false;
+    if (kind === 'dataset_review' || kind === 'checkpoint_compare' || kind === 'register_checkpoint') return false;
     if (kind === GATE_STEP && !draft.gate) return false;
     return true;
   });
@@ -63,9 +65,7 @@ function missingModel(kind: TtsStepKind, caps: TtsCapabilities, schema: TtsParam
 }
 
 function allowedFor(goal: TtsGoal, name: string): boolean {
-  if (goal === 'train' || goal === 'train_cover') return TRAIN_RE.test(name);
-  if (goal === 'custom') return TRAIN_RE.test(name) || VIDEO_RE.test(name);
-  return AUDIO_RE.test(name) || VIDEO_RE.test(name);
+  return AUDIO_RE.test(name) || /\.mp4$/i.test(name) || (goal === 'custom' && VIDEO_RE.test(name));
 }
 
 function materialProblem(draft: TtsDraft, mode: 'draft' | 'project', count: number): string {
@@ -90,7 +90,8 @@ function uploadText(upload: TtsDraftUpload): string {
 
 export function goalKinds(goal: TtsGoal): TtsStepKind[] {
   // 训练目标不经过翻唱流水线；只处理人声不需要转换音色与试听关卡。
-  if (goal === 'train') return [];
+  if (goal === 'train') return TRAIN_STEP_ORDER;
+  if (goal === 'train_cover') return [...new Set([...TRAIN_STEP_ORDER, ...STEP_ORDER])];
   if (goal === 'vocals') return ['separate_vocals', 'remove_backing', 'remove_reverb', 'mix'];
   return STEP_ORDER;
 }
@@ -142,8 +143,36 @@ export function TtsWizard({ mode, draft, available, caps, schema, presets, onlin
   const modelIssue = activeKinds(draft, kinds)
     .map((kind) => missingModel(kind, caps, schema))
     .find(Boolean) ?? '';
-  const noVoice = (draft.goal === 'cover' || draft.goal === 'train_cover') && caps.voice.length === 0;
-  const noPretrained = (draft.goal === 'train' || draft.goal === 'train_cover') && caps.pretrained.length === 0;
+  const training = draft.goal === 'train' || draft.goal === 'train_cover';
+  const noVoice = draft.goal === 'cover' && caps.voice.length === 0;
+  const trainValues = draft.values.train ?? {};
+  const rate = Number(trainValues.sample_rate || 40000);
+  const vocoder = trainValues.vocoder || "HiFi-GAN";
+  const matchingBases = caps.pretrained.filter((entry) => entry.sample_rate === rate &&
+    entry.architecture === vocoder && entry.compatible !== false);
+  const completeBases = matchingBases.filter((entry) => entry.available !== false &&
+    entry.g_present === true && entry.d_present === true);
+  const chosenBase = trainValues.pretrained || 'default';
+  const missingFiles = [
+    ...(!matchingBases.some((entry) => entry.g_present) ? [`f0G${rate / 1000}k.pth`] : []),
+    ...(!matchingBases.some((entry) => entry.d_present) ? [`f0D${rate / 1000}k.pth`] : []),
+  ];
+  const baseProblem = training && chosenBase !== 'none' &&
+    !completeBases.some((entry) => chosenBase === 'default' || entry.id === chosenBase)
+    ? `${rate / 1000} kHz 没有所选的完整 ${vocoder} 底模。请检查 ${missingFiles.join('、') || 'G/D 配对'}，放在 E:\\TTS\\applio\\rvc\\models\\pretraineds\\${vocoder === 'RefineGAN' ? 'refinegan' : 'hifi-gan'}\\。` : '';
+  const wizardSchema = training ? {
+    ...schema,
+    dataset_review: [],
+    checkpoint_compare: (schema.checkpoint_compare ?? []).filter((spec) => spec.key !== 'checkpoint_id'),
+    train: (schema.train ?? []).map((spec) => spec.key === 'pretrained' ? {
+      ...spec,
+      choices: [
+        ...(completeBases.length > 0 ? [{ value: 'default', label: '自动选择完整配对' }] : []),
+        ...completeBases.map((entry) => ({ value: entry.id, label: entry.label })),
+        { value: 'none', label: '从零训练' },
+      ],
+    } : spec),
+  } : schema;
   const submitReason = !GOAL_SUBMITTABLE[draft.goal]
     ? `「${GOAL_LABEL[draft.goal]}」将在后续阶段开放，现在只能保存草稿。`
     : material
@@ -151,7 +180,8 @@ export function TtsWizard({ mode, draft, available, caps, schema, presets, onlin
       || (mode === 'draft' && !draft.taskId ? '项目还没有创建：先填写有效名称并选择素材。' : '')
       || (unsynced > 0 ? `还有 ${unsynced} 个素材在传输，等工作机同步为就绪后才能提交。` : '')
       || (noVoice ? '还没有可用的音色模型。' : '')
-      || (noPretrained ? '没有可用的预训练底模。' : '')
+      || (training && !trainValues.name?.trim() ? '请输入登记后的模型名。' : '')
+      || baseProblem
       || modelIssue
       || (!online ? 'Worker 离线，暂时不能提交。' : '');
 
@@ -169,7 +199,7 @@ export function TtsWizard({ mode, draft, available, caps, schema, presets, onlin
   }
 
   function changePreset(preset: TtsPreset) {
-    onChange({ preset, values: presetValues(presets, preset, schema, STEP_ORDER) });
+    onChange({ preset, values: presetValues(presets, preset, schema, kinds) });
   }
 
   return (
@@ -211,7 +241,7 @@ export function TtsWizard({ mode, draft, available, caps, schema, presets, onlin
               <strong>素材</strong>
               <span class="small muted">
                 {draft.goal === 'train' || draft.goal === 'train_cover'
-                  ? '音频或 ZIP 数据集，可多选。'
+                  ? '音频或带音轨的 MP4，可多选。'
                   : '音频或带音轨的视频，一次一个。'}
               </span>
               {count > 0 && (
@@ -322,16 +352,13 @@ export function TtsWizard({ mode, draft, available, caps, schema, presets, onlin
           </div>
 
           {!GOAL_SUBMITTABLE[draft.goal] && (
-            <div class="alert info small">
-              <strong>本阶段的提交目标只有「用已有模型翻唱」。</strong>{' '}
-              当前设定会保留在草稿里，切回去就能提交。
-            </div>
+            <div class="alert info small">当前目标可保存草稿，暂未开放提交。</div>
           )}
 
           {noVoice && (
             <div class="alert warn small" role="alert">
               <strong>还没有可用的音色模型。</strong>{' '}
-              先用「训练声音模型」训练并登记一个模型；本阶段训练目标暂不可提交，但可以先查看素材和底模清单。
+              可以先用「训练声音模型」训练并登记一个模型。
             </div>
           )}
 
@@ -353,11 +380,11 @@ export function TtsWizard({ mode, draft, available, caps, schema, presets, onlin
             </section>
           )}
 
-          {draft.goal !== 'train' && (
+          {kinds.length > 0 && (
             <section class="tts-wizard-section">
               <h5>步骤</h5>
               <div class="tts-skip-row">
-                {STEP_ORDER.filter((kind) => SKIPPABLE.has(kind)).map((kind) => (
+                {kinds.filter((kind) => SKIPPABLE.has(kind)).map((kind) => (
                   <label class={draft.skipSteps.includes(kind) ? 'tts-check on' : 'tts-check'} key={kind}>
                     <input type="checkbox"
                            checked={draft.skipSteps.includes(kind)}
@@ -365,14 +392,24 @@ export function TtsWizard({ mode, draft, available, caps, schema, presets, onlin
                     <span><strong>跳过「{STEP_LABEL[kind]}」</strong><small>这一步可选；跳过不影响后面。</small></span>
                   </label>
                 ))}
-                <label class={draft.gate ? 'tts-check on' : 'tts-check'}>
+                {goalHasGate(draft.goal) && <label class={draft.gate ? 'tts-check on' : 'tts-check'}>
                   <input type="checkbox" checked={draft.gate}
                          onChange={(e) => onChange({ gate: (e.target as HTMLInputElement).checked })} />
                   <span>
                     <strong>开启试听关卡（{STEP_LABEL[GATE_STEP]}）</strong>
                     <small>试听成功后会停下来等你确认；关闭则自动进入转换。</small>
                   </span>
-                </label>
+                </label>}
+                {training && (['dataset_review', 'checkpoint_compare'] as const).map((gate) => (
+                  <label class="tts-check" key={gate}>
+                    <input type="checkbox" checked={draft.trainingGates[gate]} onChange={(event) => onChange({
+                      trainingGates: { ...draft.trainingGates, [gate]: event.currentTarget.checked },
+                    })} />
+                    <span><strong>{STEP_LABEL[gate]}</strong><small>{gate === 'dataset_review'
+                      ? '关闭后，全部片段参与训练。'
+                      : '关闭后，直接登记最后一个检查点，保留所有检查点。'}</small></span>
+                  </label>
+                ))}
               </div>
             </section>
           )}
@@ -380,13 +417,28 @@ export function TtsWizard({ mode, draft, available, caps, schema, presets, onlin
           {kinds.length > 0 && (
             <section class="tts-wizard-section">
               <h5>参数</h5>
+              {training && <p class="small muted">
+                34.84 秒样本、40 kHz、batch 2 实测首轮约 8 分钟（含启动）。较长素材和后续轮次耗时随数据变化。
+                {Number(trainValues.batch_size || 2) > 4 && <strong> 当前批大小超出实测范围，8 GB 显存可能不足。</strong>}
+              </p>}
+              <TtsParameterPlans draft={draft} apply={(plan) => onChange({
+                preset: plan.preset,
+                values: presetValues({ [plan.preset]: { params: plan.values } }, plan.preset, schema, kinds),
+              })} />
               <ParamsEditor
-                schema={schema}
+                schema={wizardSchema}
                 kinds={kinds}
                 values={draft.values}
                 caps={caps}
                 onChange={(kind, key, value) => onChange({
-                  values: { ...draft.values, [kind]: { ...(draft.values[kind] ?? {}), [key]: value } },
+                  values: {
+                    ...draft.values,
+                    [kind]: {
+                      ...(draft.values[kind] ?? {}),
+                      ...(kind === 'train' && ['sample_rate', 'vocoder'].includes(key) ? { pretrained: 'default' } : {}),
+                      [key]: value,
+                    },
+                  },
                 })}
               />
             </section>

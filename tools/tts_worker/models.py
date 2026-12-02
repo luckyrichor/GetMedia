@@ -183,7 +183,7 @@ class ModelRegistry:
 
         # Voice models are directories with model.pth and an optional index.
         for directory in sorted(self.voice_dir.iterdir()):
-            if is_reparse_point(directory) or not directory.is_dir():
+            if directory.name.startswith(".") or is_reparse_point(directory) or not directory.is_dir():
                 continue
             model = directory / "model.pth"
             if not model.is_file():
@@ -338,7 +338,7 @@ class ModelRegistry:
                     "label": f"{architecture} f0 {kilo} kHz",
                     "builtin": True,
                     "architecture": architecture,
-                    "compatible": architecture == "HiFi-GAN",
+                    "compatible": architecture == "HiFi-GAN" or (architecture == "RefineGAN" and rate == 32000),
                     "f0": True,
                     "sample_rate": rate,
                     "g_name": g_name,
@@ -488,6 +488,7 @@ class ModelRegistry:
                         "id": model_id,
                         "label": str(entry.get("label") or model_id),
                         "index": bool(entry.get("index_path")),
+                        "reviewed": entry.get("reviewed"),
                         "inference_bytes": self._asset_total(inference),
                         "training_bytes": self._asset_total(training),
                         "total_bytes": self._asset_total(inference + training),
@@ -570,7 +571,10 @@ class ModelRegistry:
         if entry.get("builtin"):
             if not entry.get("compatible", True):
                 raise ModelError("该架构的底模只供盘点，当前训练流程尚未启用")
-            directory = self._builtin_dir()
+            architecture = entry.get("architecture", "HiFi-GAN")
+            relative = (PurePosixPath("rvc/models/pretraineds/refinegan") if architecture == "RefineGAN"
+                        else BUILTIN_PRETRAINED_REL)
+            directory = self._builtin_dir(relative)
             if directory is None:
                 raise ModelError(
                     "内置底模目录不可用"
@@ -657,3 +661,49 @@ class ModelRegistry:
         }
         self._save(entries)
         return entries[model_id]
+
+
+    def register_training_checkpoint(
+        self, sources: list[Path], *, model_id: str, label: str, sample_rate: int,
+        reviewed: bool, verify,
+    ) -> dict[str, Any]:
+        if not re.fullmatch(r"trained-[0-9a-f]{32}", model_id) or len(sources) != 4:
+            raise ModelError("检查点登记编号或组成不合法")
+        names = ("model.pth", "index.index", sources[2].name, sources[3].name)
+        if not re.fullmatch(r"G_\d+\.pth", names[2]) or names[3] != "D_" + names[2][2:]:
+            raise ModelError("必须登记同一保存点的完整 G/D")
+        match = re.fullmatch(r"voice_\d+e_(\d+)s\.pth", sources[0].name)
+        if match is None or names[2] != f"G_{match[1]}.pth" or sources[1].suffix != ".index":
+            raise ModelError("推理权重、索引与 G/D 不属于同一保存点")
+        self.ensure_layout()
+        destination = self.voice_dir / model_id
+        pending = self.voice_dir / f".{model_id}"
+        assert_chain_safe(self.voice_dir, destination)
+        assert_chain_safe(self.voice_dir, pending)
+        target = destination if destination.is_dir() else ensure_dir(pending)
+
+        for source, name in zip(sources, names, strict=True):
+            assert_chain_safe(self.root, source)
+            if not source.is_file() or is_reparse_point(source):
+                raise ModelError("检查点源文件不可用")
+            asset = target / name
+            assert_chain_safe(target, asset)
+            if asset.exists():
+                if asset.stat().st_size != source.stat().st_size or sha256_file(asset) != sha256_file(source):
+                    raise ModelError("目标存在不同内容的文件")
+            elif target == pending:
+                copy_file_atomic(source, asset)
+            else:
+                raise ModelError("已登记的模型缺少文件")
+
+        verify([target / name for name in names])
+        if target == pending:
+            pending.rename(destination)
+        entries = self.refresh()
+        entry = entries[model_id]
+        entry.update(
+            label=label, sample_rate=sample_rate, reviewed=reviewed,
+            training_state_paths=[f"voice/{model_id}/{name}" for name in names[2:]],
+        )
+        self._save(entries)
+        return entry

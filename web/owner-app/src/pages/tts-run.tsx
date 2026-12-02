@@ -10,6 +10,7 @@
  * 因此这里不会在「试听成功」时自动 ack 或推进：必须等用户选一条。
  */
 import { audioLabel, TtsAudio } from './tts-audio';
+import { CheckpointReview, DatasetReview, TrainingResultsCard, type TrainingArtifact } from './tts-training';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { messageFor } from '@shared/errors';
 import {
@@ -42,7 +43,7 @@ import {
   stateTone,
   STEP_LABEL,
   STEP_STATE,
-  STEP_ORDER,
+  ALL_STEP_KINDS,
   toParamsPayload,
   defaultValues,
   type Tone,
@@ -94,6 +95,9 @@ export function RunCard({ run, files, caps, schema, online, onChanged, onNote, o
   const [logStep, setLogStep] = useState<string | null>(null);
   const [jobs, setJobs] = useState<Record<string, TtsJob>>({});
   const [logs, setLogs] = useState<Record<string, string>>({});
+  const [excluded, setExcluded] = useState<string[]>([]);
+  const [checkpoint, setCheckpoint] = useState<string | null>(null);
+  const [cleanupOpen, setCleanupOpen] = useState(false);
   const [gateOpen, setGateOpen] = useState(false);
   const [gateValues, setGateValues] = useState<Record<string, Record<string, string>>>({});
   const logView = useRef<HTMLPreElement | null>(null);
@@ -110,6 +114,27 @@ export function RunCard({ run, files, caps, schema, online, onChanged, onNote, o
     || (run.status === 'waiting' && gateStep?.status === 'succeeded' && !gateStep.decision)
   );
   const progress = runProgress(run);
+  const compareStep = run.steps.find((step) => step.kind === 'checkpoint_compare');
+  const reference = files.find((file) => file.id === compareStep?.input_ids[0]);
+
+  function player(file: TtsFile | undefined) {
+    return file ? <TtsAudio file={file} online={online} onChanged={onChanged} /> : null;
+  }
+
+  function describeArtifact(file: TtsFile): TrainingArtifact {
+    const role = file.name.startsWith('G_') ? 'g' : file.name.startsWith('D_') ? 'd'
+      : file.name.endsWith('.index') ? 'index' : file.name.endsWith('.pth') ? 'inference' : 'other';
+    return { id: file.id, name: file.name, path: file.path, bytes: file.size, group: role };
+  }
+
+  const checkpoints = (run.checkpoints ?? []).map((item) => {
+    const order = (compareStep?.input_ids.indexOf(item.id) ?? -1) - 1;
+    const expected = `preview-${String(order).padStart(3, '0')}.wav`;
+    const preview = files.find((file) =>
+      compareStep?.output_ids.includes(file.id) && file.name === expected);
+    return { id: item.id, label: `第 ${item.epoch} 轮`, epoch: item.epoch,
+      player: player(preview), files: [item.inference, item.index, item.g, item.d].map(describeArtifact) };
+  });
 
   // 活动步骤换了，日志灯跟着移过去；用户手动点过就不抢。
   useEffect(() => {
@@ -207,7 +232,7 @@ export function RunCard({ run, files, caps, schema, online, onChanged, onNote, o
 
       <ol class="tts-steps" aria-label="流水线步骤">
         {run.steps.map((s, i) => {
-          const kind = (STEP_ORDER as string[]).includes(s.kind) ? s.kind as TtsStepKind : null;
+          const kind = (ALL_STEP_KINDS as string[]).includes(s.kind) ? s.kind as TtsStepKind : null;
           return (
             <li key={s.id} class={`tts-step-chip tts-step-${stepTone(s)}${s.id === activeStep?.id ? ' current' : ''}`}>
               <span class="tts-step-dot" aria-hidden="true" />
@@ -240,7 +265,7 @@ export function RunCard({ run, files, caps, schema, online, onChanged, onNote, o
                         onClick={() => void control('cancel', undefined, undefined, true)}>取消并重选目标</button>
               </>
             )}
-            {run.status === 'failed' && (
+            {(run.status === 'failed' || run.status === 'interrupted') && (
               <button type="button" class="btn tts-secondary small" disabled={busy || !online}
                       onClick={() => void control('retry', activeStep?.id)}>重试失败步骤</button>
             )}
@@ -248,7 +273,7 @@ export function RunCard({ run, files, caps, schema, online, onChanged, onNote, o
 
           <ul class="tts-run-steps">
             {run.steps.map((s, i) => {
-              const kind = (STEP_ORDER as string[]).includes(s.kind) ? s.kind as TtsStepKind : null;
+              const kind = (ALL_STEP_KINDS as string[]).includes(s.kind) ? s.kind as TtsStepKind : null;
               const out = previewFiles(files, s);
               const audio = out.filter((f) => isAudio(f.name));
               const others = out.filter((f) => !isAudio(f.name));
@@ -275,7 +300,7 @@ export function RunCard({ run, files, caps, schema, online, onChanged, onNote, o
                           {logStep === s.id ? '收起日志' : '日志'}
                         </button>
                       )}
-                      {s.status === 'failed' && (
+                      {(s.status === 'failed' || s.status === 'interrupted') && (
                         <button type="button" class="text-btn" disabled={busy || !online}
                                 onClick={() => void control('retry', s.id)}>重试</button>
                       )}
@@ -283,7 +308,72 @@ export function RunCard({ run, files, caps, schema, online, onChanged, onNote, o
                   </div>
                   {line && <p class="tts-run-params" title={line}>{line}</p>}
                   {s.error && <p class="tts-feedback tts-feedback-bad">{s.error}</p>}
-                  {audio.length > 0 && (
+                  {s.kind === 'dataset_review' && isWaitingStatus(s.status) && (
+                    <div class="tts-gate">
+                      <DatasetReview clips={audio.map((file) => ({
+                        id: file.id, name: file.name, durationSeconds: file.duration_seconds ?? null,
+                        sourceInputId: '', player: player(file),
+                      }))} excludedIds={excluded} onChangeExcluded={setExcluded} disabled={busy} />
+                      <div class="tts-gate-branches">
+                        <button type="button" class="btn tts-primary" disabled={busy || excluded.length >= audio.length}
+                          onClick={() => void control('continue', s.id, { excluded_ids: excluded })}>
+                          确认并开始训练
+                        </button>
+                        <button type="button" class="btn btn-ghost" disabled={busy}
+                          onClick={() => void control('skip', s.id)}>跳过并使用全部片段</button>
+                      </div>
+                    </div>
+                  )}
+                  {s.kind === 'checkpoint_compare' && isWaitingStatus(s.status) && !s.job_id && (
+                    <div class="tts-gate">
+                      <p>生成同一片段的检查点对比，或直接登记最后一个完整检查点。</p>
+                      <button type="button" class="btn tts-primary" disabled={busy || !online}
+                        onClick={() => void control('preview', s.id)}>生成检查点试听</button>
+                      <button type="button" class="btn btn-ghost" disabled={busy}
+                        onClick={() => void control('skip', s.id)}>跳过并保留全部检查点</button>
+                    </div>
+                  )}
+                  {s.kind === 'checkpoint_compare' && ((isWaitingStatus(s.status) && s.job_id) || cleanupOpen) && (
+                    <CheckpointReview
+                      title={cleanupOpen ? '清理其他检查点' : '检查点对比'}
+                      reference={{ name: reference?.name ?? '参考片段', player: player(reference) }}
+                      checkpoints={checkpoints} selectedId={checkpoint} onSelect={setCheckpoint} busy={busy}
+                      onConfirm={(decision) => {
+                        void control(cleanupOpen ? 'cleanup' : 'continue', s.id, {
+                          checkpoint_id: decision.checkpointId,
+                          cleanup_ids: decision.remove.map((file) => file.id),
+                        });
+                        setCleanupOpen(false);
+                      }}
+                      onSkip={cleanupOpen ? undefined : () => void control('skip', s.id)}
+                    />
+                  )}
+                  {s.kind === 'train' && out.length > 0 && (
+                    <TrainingResultsCard artifacts={out.map(describeArtifact)}
+                      diskFreeBytes={caps.disk_free_bytes} diskUsedBytes={run.training_disk_bytes} />
+                  )}
+                  {s.kind === 'register_checkpoint' && s.status === 'succeeded' && (
+                    <div>
+                      {checkpoints.length > 1 && (
+                        <button type="button" class="btn btn-ghost small" disabled={busy}
+                          onClick={() => {
+                            const selected = compareStep?.params.checkpoint_id;
+                            setCheckpoint(typeof selected === 'string' ? selected : null);
+                            setCleanupOpen((value) => !value);
+                          }}>
+                          {cleanupOpen ? '收起检查点清理' : '清理其他检查点'}
+                        </button>
+                      )}
+                      {typeof s.params.cleanup_bytes === 'number' && (
+                        <p class="small muted">已保留第 {String(s.params.kept_epoch)} 轮。
+                          清理 {Array.isArray(s.params.cleanup_ids) ? s.params.cleanup_ids.length : 0} 个文件，
+                          释放 {fmtBytes(s.params.cleanup_bytes)}（{s.params.cleanup_bytes} 字节）。
+                          由 {String(s.params.confirmed_by)} 于 {fmtTime(Number(s.params.confirmed_at))} 确认。
+                        </p>
+                      )}
+                    </div>
+                  )}
+                  {s.kind !== 'dataset_review' && s.kind !== 'checkpoint_compare' && audio.length > 0 && (
                     <div class="tts-previews">
                       {audio.map((f) => (
                         <figure class="tts-preview" key={f.id}>
@@ -293,7 +383,7 @@ export function RunCard({ run, files, caps, schema, online, onChanged, onNote, o
                       ))}
                     </div>
                   )}
-                  {others.length > 0 && (
+                  {s.kind !== 'train' && others.length > 0 && (
                     <p class="small muted">产物：{others.map((f) => `${f.name}（${fmtBytes(f.size)}）`).join('、')}</p>
                   )}
 

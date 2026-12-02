@@ -16,12 +16,13 @@ from urllib.error import HTTPError
 from urllib.parse import urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, HTTPSHandler, ProxyHandler, Request, build_opener
 from uuid import uuid4
+import wave
 
 from .config import load_config
 from .engine_tasks import JobCancelled, run_engine
 from .manifest import ManifestError, TaskStore, default_file_path, now_epoch
 from .models import ModelRegistry
-from .paths import (PathSafetyError, WorkerLock, assert_chain_safe, ensure_dir,
+from .paths import (PathSafetyError, WorkerLock, assert_chain_safe, ensure_dir, is_reparse_point,
                     resolve_transfer_path, sha256_file)
 
 
@@ -195,13 +196,17 @@ class Worker:
 
     def transfer_input(self, action, task, file):
         folder = self.store.find_dir(task["id"])
-        relative = default_file_path(file["id"], file["name"])
+        present = self.store.find_file(self.store.load(task["id"]) or {}, file["id"])
+        relative = present["path"] if present else default_file_path(file["id"], file["name"])
         path = resolve_transfer_path(folder, relative)
         expected = file["sha256"]
         expected_size = file["size"]
         if not 0 < expected_size <= self.config.max_input_bytes:
             raise ValueError("文件大小超限")
-        if not path.is_file() or path.stat().st_size != expected_size or sha256_file(path) != expected:
+        if path.exists() and (not path.is_file() or path.stat().st_size != expected_size
+                              or sha256_file(path) != expected):
+            raise ValueError("已有同路径文件，校验不一致，已保留原件")
+        if not path.is_file():
             ensure_dir(path.parent)
             temporary = path.with_name("." + path.name + ".part")
             assert_chain_safe(folder, temporary)
@@ -228,7 +233,8 @@ class Worker:
         tid, jid = task["id"], job["id"]
         previous = self.store.find_job(task, jid)
         if previous and previous["status"] in {"succeeded", "failed", "cancelled", "interrupted"}:
-            return {"status": previous["status"], "error": previous["error"], "outputs": previous["outputs"]}
+            return {"status": previous["status"], "error": previous["error"], "outputs": previous["outputs"],
+                    **({"disk_bytes": previous["disk_bytes"]} if "disk_bytes" in previous else {})}
         manifest = self.store.add_or_update_job(tid, {**job, "status": "preparing"})
         folder = self.store.job_dir(tid, jid)
         log_path = folder / "log.txt"
@@ -258,21 +264,42 @@ class Worker:
         try:
             paths = [self.store.resolve_file(task, fid) for fid in manifest["input_ids"]]
             self.store.update_job(tid, jid, status="running", started_at=now_epoch())
-            artifacts = run_engine(self.config, self.models, job, paths, folder, self.cancel, progress)
+            is_registration = job["kind"] == "register_checkpoint"
+            engine_paths = paths[:4] if is_registration else paths
+            artifacts = run_engine(self.config, self.models, job, engine_paths, folder, self.cancel, progress)
+            if is_registration:
+                if self.cancel.is_set():
+                    raise JobCancelled("作业已取消")
+                params = job["params"]
+                if len(paths) > 4:
+                    artifacts.extend(self.store.clean_checkpoints(
+                        tid, jid, manifest["input_ids"][:4], params["cleanup_ids"],
+                        confirmed_by=params["confirmed_by"], expected_files=params["cleanup_files"],
+                    ))
+                self.refresh()
             self.store.update_job(tid, jid, status="uploading_result")
             for artifact in artifacts:
                 file = {"id": uuid4().hex, "name": artifact.name,
                         "path": artifact.relative_to(self.store.find_dir(tid)).as_posix(),
                         "size": artifact.stat().st_size, "sha256": sha256_file(artifact),
                         "kind": "output", "job_id": jid, "ready": True, "staged": False}
+                if job["kind"] == "prepare_dataset" and artifact.suffix.lower() == ".wav":
+                    try:
+                        with wave.open(str(artifact), "rb") as audio:
+                            file["duration_seconds"] = audio.getnframes() / audio.getframerate()
+                    except (OSError, EOFError, wave.Error):
+                        log.warning("无法读取训练片段的时长：%s", artifact.name)
                 self.store.add_or_update_file(tid, file)
                 outputs.append(file)
             self.store.update_job(tid, jid, outputs=outputs)
             try:
                 self.report(action, status="uploading_result", progress=98, phase="回传产物", outputs=outputs)
+                transfer_cap = job.get("transfer_limit_bytes")
                 for file in outputs:
                     if self.cancel.is_set():
                         raise JobCancelled("作业已取消")
+                    if isinstance(transfer_cap, int) and file["size"] > transfer_cap:
+                        continue
                     self.client.upload(action, file, self.store.resolve_file(self.store.load(tid), file["id"]))
             except (OSError, TransportError) as exc:
                 error = f"已在 Windows 保存，可重新获取。回传失败（{getattr(exc, 'status', '连接中断')}）"
@@ -289,9 +316,22 @@ class Worker:
                 self.report(action, log=stream.read(16000).decode("utf-8", "replace"))
         except (OSError, TransportError, ValueError):
             pass
+        metrics = {}
+        if job["kind"] == "train" and job["params"].get("_pipeline") and status == "succeeded":
+            try:
+                total = 0
+                for directory, folders, names in os.walk(folder):
+                    folders[:] = [name for name in folders if not is_reparse_point(Path(directory) / name)]
+                    for name in names:
+                        path = Path(directory) / name
+                        assert_chain_safe(folder, path)
+                        total += path.stat().st_size
+                metrics["disk_bytes"] = total
+            except (OSError, PathSafetyError):
+                log.warning("无法读取训练作业磁盘占用，作业 %s", jid)
         self.store.update_job(tid, jid, status=status, phase=status, error=error, ended_at=now_epoch(),
-                              progress=100 if status == "succeeded" else None, outputs=outputs)
-        return {"status": status, "error": error, "outputs": outputs}
+                              progress=100 if status == "succeeded" else None, outputs=outputs, **metrics)
+        return {"status": status, "error": error, "outputs": outputs, **metrics}
 
     def dispatch(self, action):
         task = action["task"]

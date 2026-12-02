@@ -145,8 +145,8 @@ def test_pipeline_schema_choices_and_presets(tts_env):
     _heartbeat(env)
     body = env.client.get("/v2/tts/pipeline", headers=env.h).json()
     assert body["runs"] == [] and body["archived"] == []
-    assert set(body["schema"]) == {"separate_vocals", "remove_backing", "remove_reverb",
-                                   "preview_clip", "convert", "mix"}
+    assert set(body["schema"]) >= {"separate_vocals", "remove_backing", "remove_reverb",
+                                   "preview_clip", "convert", "mix", "train"}
     assert set(body["presets"]) == {"fast", "standard", "quality"}
 
     schema = body["schema"]
@@ -167,8 +167,11 @@ def test_pipeline_schema_choices_and_presets(tts_env):
     assert schema["remove_reverb"][0]["choices"] == ["sep-reverb"]
     convert_model = schema["convert"][0]
     assert convert_model["type"] == "model" and convert_model["choices"] == ["voice-a"]
-    assert {p["key"] for p in schema["convert"]} == {"model", "f0_method", "pitch",
-                                                     "index_rate", "protect"}
+    assert {p["key"] for p in schema["convert"]} >= {"model", "f0_method", "pitch",
+                                                    "index_rate", "protect"}
+    assert {p["key"] for p in schema["convert"]} >= {
+        "volume_envelope", "f0_autotune", "f0_autotune_strength", "proposed_pitch",
+        "proposed_pitch_threshold", "sid", "formant_shifting", "formant_qfrency"}
     assert {p["key"] for p in schema["preview_clip"]} >= {"start_seconds", "duration_seconds"}
     assert {p["key"] for p in schema["mix"]} == {"vocals_db", "instrumental_db", "reverb", "normalize"}
     assert schema["preview_clip"][1]["choices"] == ["rmvpe", "crepe", "fcpe"]
@@ -298,7 +301,7 @@ def test_full_chain_gate_preview_continue_and_reuse(tts_env):
     run = _run(env, run["id"])
     gate = _by_kind(run)["preview_clip"]
     assert run["status"] == "waiting_user"
-    assert gate["status"] == "waiting_user" and gate["decision"] == "manual"
+    assert gate["status"] == "waiting_user" and not gate.get("decision")
     assert len(gate["output_ids"]) == 1
     old_preview_id = gate["output_ids"][0]
     # 等待确认时队列里不能留任何作业动作，也不能自动确认消费暂存。
@@ -484,7 +487,7 @@ def test_missing_role_output_fails_without_advancing(tts_env):
     assert _poll(env) is None
 
 
-def test_lease_expiry_fails_run_and_keeps_queue_clean(tts_env):
+def test_lease_expiry_interrupts_run_and_keeps_queue_clean(tts_env):
     env = tts_env
     _heartbeat(env)
     task, fid = _prepare(env)
@@ -493,8 +496,8 @@ def test_lease_expiry_fails_run_and_keeps_queue_clean(tts_env):
     env.clock.advance(61)
     listed = env.client.get("/v2/tts/pipeline", headers=env.h).json()
     current = next(item for item in listed["runs"] if item["id"] == run["id"])
-    assert current["status"] == "failed"
-    assert _by_kind(current)["separate_vocals"]["status"] == "failed"
+    assert current["status"] == "interrupted"
+    assert _by_kind(current)["separate_vocals"]["status"] == "interrupted"
     assert _poll(env) is None
 
 
@@ -607,3 +610,234 @@ def test_control_rejects_unknown_run_and_bad_actions(tts_env):
                         json={"action": "skip",
                               "step_id": _by_kind(run)["separate_vocals"]["id"]})
     assert r.status_code == 422 and r.json()["code"] == "not_skippable"
+
+
+# ---------------- 进阶参数 schema 与架构筛选 ----------------
+
+ARCH_CAPS = {
+    "separation": [
+        {"id": "sep-mdx", "label": "MDX", "purpose": "separation", "architecture": "MDX-Net"},
+        {"id": "sep-vr", "label": "VR", "purpose": "separation", "architecture": "VR"},
+        {"id": "sep-mdxc", "label": "MDX-C", "purpose": "separation", "architecture": "MDX-C"},
+        {"id": "sep-demucs", "label": "Demucs", "purpose": "separation", "architecture": "Demucs"},
+        {"id": "sep-karaoke", "label": "去和声", "purpose": "backing", "architecture": "VR"},
+        {"id": "sep-reverb", "label": "去混响", "purpose": "reverb", "architecture": "MDX-Net"},
+    ],
+    "voice": [{"id": "voice-a", "label": "模型 A"}],
+    "f0_methods": ["rmvpe", "crepe", "fcpe"],
+    "formats": ["wav"],
+    "pretrained": [],
+}
+
+
+def test_schema_describes_advanced_params_with_groups_types_and_ranges(tts_env):
+    env = tts_env
+    _heartbeat(env, caps=ARCH_CAPS)
+    schema = env.client.get("/v2/tts/pipeline", headers=env.h).json()["schema"]
+
+    separation = {item["key"]: item for item in schema["separate_vocals"]}
+    # 已测基线值直接作为默认值，页面不改也能复现现有效果。
+    assert separation["normalization"]["default"] == 0.9
+    assert separation["amplification"]["default"] == 0.0
+    assert separation["mdx_segment_size"]["default"] == 256
+    assert separation["mdx_overlap"]["default"] == 0.25
+    assert separation["mdx_hop_length"]["default"] == 1024
+    assert separation["vr_window_size"]["default"] == 512
+    assert separation["vr_aggression"]["default"] == 5
+    assert separation["vr_post_process_threshold"]["default"] == 0.2
+    assert separation["mdxc_pitch_shift"]["default"] == 0
+    for key in ("invert_spect", "mdx_enable_denoise", "vr_enable_tta",
+                "vr_high_end_process", "vr_enable_post_process",
+                "mdxc_override_model_segment_size"):
+        assert separation[key]["type"] == "boolean"
+        assert separation[key]["default"] is False
+    for key in ("mdx_segment_size", "vr_aggression", "mdxc_pitch_shift"):
+        assert separation[key]["type"] == "integer"
+        assert separation[key]["min"] < separation[key]["max"]
+    assert separation["mdx_overlap"]["min"] == 0.0 and separation["mdx_overlap"]["max"] == 0.99
+    assert separation["vr_aggression"]["min"] == 0 and separation["vr_aggression"]["max"] == 20
+    assert separation["mdx_segment_size"]["arch"] == "mdx"
+    assert separation["vr_aggression"]["arch"] == "vr"
+    assert separation["mdxc_pitch_shift"]["arch"] == "mdxc"
+    # Demucs 的 bool 开关受上游 argparse 限制，不暴露任何专属参数。
+    assert not any(item.get("arch") == "demucs" for item in separation.values())
+    for item in separation.values():
+        assert item["description"] and item["group"]
+
+    convert = {item["key"]: item for item in schema["convert"]}
+    assert convert["volume_envelope"]["min"] == 0 and convert["volume_envelope"]["max"] == 1
+    assert convert["f0_autotune"]["type"] == "boolean"
+    assert convert["f0_autotune_strength"]["max"] == 1
+    assert convert["proposed_pitch"]["type"] == "boolean"
+    assert convert["proposed_pitch_threshold"]["min"] == 50
+    assert convert["proposed_pitch_threshold"]["max"] == 1199
+    assert convert["sid"]["type"] == "integer"
+    assert convert["formant_shifting"]["min"] == -2 and convert["formant_shifting"]["max"] == 2
+    assert convert["formant_qfrency"]["min"] == 0 and convert["formant_qfrency"]["max"] == 2
+
+
+def test_separation_params_are_limited_to_the_model_architecture(tts_env):
+    env = tts_env
+    _heartbeat(env, caps=ARCH_CAPS)
+    task, fid = _prepare(env)
+    r = _create(env, task["id"], fid, params={
+        "separate_vocals": {"model": "sep-mdx", "normalization": 0.8,
+                            "mdx_overlap": 0.4, "vr_aggression": 9},
+        "convert": {"model": "voice-a", "f0_autotune": True,
+                    "f0_autotune_strength": 0.7, "formant_shifting": -0.5},
+    })
+    assert r.status_code == 201, r.text
+    steps = _by_kind(r.json())
+    params = steps["separate_vocals"]["params"]
+    assert params["model"] == "sep-mdx"
+    assert params["normalization"] == 0.8
+    assert params["mdx_overlap"] == 0.4
+    assert params["mdx_segment_size"] == 256  # 基线默认值
+    assert "vr_aggression" not in params      # 别的架构的键不下发
+    assert params["mdx_enable_denoise"] is False  # 布尔默认值显式落盘，便于重放
+    assert steps["convert"]["params"]["f0_autotune"] is True
+    assert steps["convert"]["params"]["f0_autotune_strength"] == 0.7
+    assert steps["convert"]["params"]["formant_shifting"] == -0.5
+
+    action = _poll(env)
+    assert action["job"]["kind"] == "separate_vocals"
+    job_params = action["job"]["params"]
+    assert job_params == params
+
+
+def test_separation_params_out_of_range_or_wrong_type_are_rejected(tts_env):
+    env = tts_env
+    _heartbeat(env, caps=ARCH_CAPS)
+    task, fid = _prepare(env)
+    bad = [
+        {"model": "sep-mdx", "mdx_overlap": 2},
+        {"model": "sep-vr", "vr_aggression": 99},
+        {"model": "sep-mdxc", "mdxc_pitch_shift": -13},
+        {"model": "sep-mdx", "mdx_segment_size": "256"},
+        {"model": "sep-mdx", "mdx_enable_denoise": 1},
+        {"model": "sep-mdx", "path": "C:\\secret"},
+    ]
+    for params in bad:
+        r = _create(env, task["id"], fid, params={"separate_vocals": params})
+        assert r.status_code == 422, params
+    for params in ({"volume_envelope": 2}, {"f0_autotune": "yes"},
+                   {"proposed_pitch_threshold": 1200}, {"sid": 100}):
+        r = _create(env, task["id"], fid, params={"convert": {"model": "voice-a", **params}})
+        assert r.status_code == 422, params
+
+
+def test_presets_keep_their_baseline_values_through_real_params(tts_env):
+    env = tts_env
+    _heartbeat(env, caps=ARCH_CAPS)
+    expected = {
+        "fast": ("rmvpe", 0.6, 0.35, 10),
+        "standard": ("rmvpe", 0.75, 0.5, 15),
+        "quality": ("fcpe", 0.9, 0.5, 20),
+    }
+    for preset, (f0, index_rate, protect, duration) in expected.items():
+        task, fid = _prepare(env, name=f"preset-{preset}")
+        run = _create(env, task["id"], fid, preset=preset)
+        assert run.status_code == 201, run.text
+        steps = _by_kind(run.json())
+        assert steps["convert"]["params"]["f0_method"] == f0
+        assert steps["convert"]["params"]["index_rate"] == index_rate
+        assert steps["convert"]["params"]["protect"] == protect
+        # 新增的进阶项在预设下保持 Applio 原行为。
+        assert steps["convert"]["params"]["volume_envelope"] == 1.0
+        assert steps["convert"]["params"]["f0_autotune"] is False
+        assert steps["convert"]["params"]["sid"] == 0
+        assert steps["preview_clip"]["params"]["duration_seconds"] == duration
+        # 清掉本轮的排队作业，下一轮 _prepare 才不会先领到上一个 Run 的步骤。
+        action = _poll(env)
+        assert action is not None and action["job"]["kind"] == "separate_vocals"
+        _finish(env, action["id"], status="cancelled")
+
+
+def test_training_review_excludes_files_and_keeps_complete_checkpoint_pairs(tts_env):
+    env = tts_env
+    base = {"id": "base-40", "sample_rate": 40000, "architecture": "HiFi-GAN", "f0": True,
+            "g_present": True, "d_present": True, "available": True}
+    _heartbeat(env, {**CAPS, "pretrained": [base]})
+    task, fid = _prepare(env)
+    result = _create(env, task["id"], fid, target="train",
+                     params={"train": {"name": "训练验收", "epochs": 2, "save_every": 1}},
+                     skip_steps=["remove_backing", "remove_reverb"])
+    assert result.status_code == 201, result.text
+    run = result.json()
+    rid = run["id"]
+
+    def control(action, step, params=None):
+        return env.client.post(f"/v2/tts/runs/{rid}/control", headers=env.h,
+                               json={"action": action, "step_id": step, "params": params})
+
+    _step(env, "extract_audio", ["audio-001.wav"])
+    _step(env, "separate_vocals", ["vocals.wav", "instrumental.wav"])
+    _step(env, "prepare_dataset", ["clip-001.wav", "clip-002.wav", "dataset.json"])
+    gate = _by_kind(_run(env, rid))["dataset_review"]
+    assert gate["status"] == "waiting_user" and _poll(env) is None
+    assert control("continue", gate["id"], {"excluded_ids": gate["input_ids"]}).status_code == 422
+    kept, excluded = gate["input_ids"]
+    assert control("continue", gate["id"], {"excluded_ids": [excluded]}).status_code == 200
+    train = _poll(env)
+    assert train["job"]["kind"] == "train" and train["job"]["input_ids"] == [kept]
+    assert train["job"]["params"]["pretrained"] == "base-40"
+    names = ["G_2.pth", "D_2.pth", "G_4.pth", "D_4.pth", "voice_1e_2s.pth",
+             "voice_2e_4s.pth", "voice.index"]
+    outputs = _outs(train["job"]["id"], names, {})
+    outputs[0]["size"] = 500 * 1024**2
+    _finish(env, train["id"], outputs=outputs)
+    waiting = _by_kind(_run(env, rid))["checkpoint_compare"]
+    assert waiting["status"] == "waiting_user" and _poll(env) is None
+    assert control("preview", waiting["id"]).status_code == 200
+    _step(env, "checkpoint_compare", ["preview-001.wav", "preview-002.wav"])
+    after = _run(env, rid)
+    gate = _by_kind(after)["checkpoint_compare"]
+    assert gate["status"] == "waiting_user" and _poll(env) is None
+    assert len(after["checkpoints"]) == 2 and after["checkpoints"][0]["g"]["size"] == outputs[0]["size"]
+    selection, other = after["checkpoints"]
+    stale = {"checkpoint_id": selection["id"], "cleanup_ids": [selection["g"]["id"]]}
+    assert control("continue", gate["id"], stale).status_code == 409
+    cleanup = [other[role]["id"] for role in ("g", "d", "inference")]
+    assert control("continue", gate["id"], {"checkpoint_id": selection["id"], "cleanup_ids": cleanup}).status_code == 200
+    register = _poll(env)
+    assert register["job"]["kind"] == "register_checkpoint" and register["job"]["params"]["reviewed"]
+    assert register["job"]["input_ids"][4:] == cleanup
+    _finish(env, register["id"], status="failed", error="登记校验失败")
+    assert all(_file(env, fid) for fid in cleanup)
+    assert _file(env, excluded)
+    failed = _by_kind(_run(env, rid))["register_checkpoint"]
+    assert control("retry", failed["id"]).status_code == 200
+    register = _poll(env)
+    _finish(env, register["id"], outputs=_outs(register["job"]["id"], ["cleanup.json"], {}))
+    assert all(_file(env, fid) is None for fid in cleanup)
+    assert _file(env, selection["g"]["id"]) and _file(env, selection["index"]["id"])
+    assert _run(env, rid)["status"] == "succeeded"
+
+
+def test_training_disabled_gates_pass_all_clips_and_retain_unreviewed_files(tts_env):
+    env = tts_env
+    _heartbeat(env)
+    task, fid = _prepare(env)
+    missing = _create(env, task["id"], fid, target="train",
+                      params={"train": {"name": "隔离模型", "epochs": 1, "save_every": 1}})
+    assert missing.status_code == 422 and "底模" in missing.text
+    result = _create(env, task["id"], fid, target="train",
+                     gates={"dataset_review": False, "checkpoint_compare": False},
+                     params={"train": {"name": "隔离模型", "epochs": 1, "save_every": 1, "pretrained": "none"}},
+                     skip_steps=["remove_backing", "remove_reverb"])
+    assert result.status_code == 201, result.text
+    rid = result.json()["id"]
+    _step(env, "extract_audio", ["audio-001.wav"])
+    _step(env, "separate_vocals", ["vocals.wav", "instrumental.wav"])
+    _step(env, "prepare_dataset", ["clip-001.wav", "clip-002.wav", "dataset.json"])
+    train = _step(env, "train", ["G_2.pth", "D_2.pth", "G_4.pth", "D_4.pth",
+                                "voice_1e_2s.pth", "voice_2e_4s.pth", "voice.index"])
+    assert len(train["job"]["input_ids"]) == 2
+    register = _step(env, "register_checkpoint", ["registration.json"])
+    after = _run(env, rid)
+    steps = _by_kind(after)
+    assert after["status"] == "succeeded"
+    assert steps["dataset_review"]["decision"] == steps["checkpoint_compare"]["decision"] == "auto"
+    assert len(after["checkpoints"]) == 2
+    assert register["job"]["input_ids"][0] == after["checkpoints"][-1]["id"]
+    assert register["job"]["params"]["reviewed"] is False

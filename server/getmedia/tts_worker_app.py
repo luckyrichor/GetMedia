@@ -45,6 +45,7 @@ class EventOutput(BaseModel):
     name: str = ""
     path: str | None = None
     size: int = 0
+    duration_seconds: float | None = Field(default=None, gt=0, le=86400)
     sha256: str = ""
     ready: bool | None = None
     kind: str = "output"
@@ -67,6 +68,7 @@ class FinishBody(BaseModel):
     boot_id: str = Field(min_length=1, max_length=128)
     status: str
     error: str | None = None
+    disk_bytes: int | None = Field(default=None, ge=0, le=1 << 52)
     outputs: list[EventOutput] = Field(default_factory=list)
     path: str | None = None
 

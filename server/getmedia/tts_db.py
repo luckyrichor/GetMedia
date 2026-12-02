@@ -119,7 +119,7 @@ _SCHEMA = (
         updated_at INTEGER NOT NULL)""",
     "CREATE INDEX IF NOT EXISTS idx_tts_steps_run ON tts_steps(run_id, position)",
     "CREATE INDEX IF NOT EXISTS idx_tts_steps_job ON tts_steps(job_id)",
-    "CREATE UNIQUE INDEX IF NOT EXISTS uq_tts_steps_kind ON tts_steps(run_id, kind)",
+    "CREATE UNIQUE INDEX IF NOT EXISTS uq_tts_steps_position ON tts_steps(run_id, position)",
 )
 
 
@@ -144,6 +144,10 @@ def make_tts_engine(settings) -> Engine:
             conn.exec_driver_sql(statement)
         # 任务归档：只影响列表展示，不删除任务、文件或历史作业。
         _ensure_column(conn, "tts_tasks", "archived", "archived INTEGER NOT NULL DEFAULT 0")
+        _ensure_column(conn, "tts_files", "duration_seconds", "duration_seconds REAL")
+        _ensure_column(conn, "tts_jobs", "disk_bytes", "disk_bytes INTEGER")
+        # 训练并翻唱可以在不同位置使用同一种处理步骤。
+        conn.exec_driver_sql("DROP INDEX IF EXISTS uq_tts_steps_kind")
         # Run 快照：version 在每次状态变化时递增，snapshot_ack 记下工作机已落盘的版本。
         _ensure_column(conn, "tts_runs", "version", "version INTEGER NOT NULL DEFAULT 0")
         _ensure_column(conn, "tts_runs", "snapshot_ack", "snapshot_ack INTEGER NOT NULL DEFAULT 0")

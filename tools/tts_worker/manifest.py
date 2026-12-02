@@ -30,6 +30,7 @@ from .paths import (
     resolve_under,
     sanitize_component,
     sanitize_filename,
+    sha256_file,
     task_folder_name,
     validate_job_id,
     validate_task_id,
@@ -51,9 +52,16 @@ PIPELINE_JOB_KINDS = frozenset({
     "preview_clip",
     "convert",
     "mix",
+    "extract_audio",
+    "prepare_dataset",
+    "checkpoint_compare",
+    "register_checkpoint",
+    "denoise",
 })
 LEGACY_JOB_KINDS = frozenset({"separate", "convert", "train"})
 JOB_KINDS = LEGACY_JOB_KINDS | PIPELINE_JOB_KINDS
+PIPELINE_STEP_KINDS = PIPELINE_JOB_KINDS | {"train", "dataset_review"}
+RUN_TARGETS = frozenset({"cover", "train", "train_cover", "vocals", "custom"})
 
 # Run snapshots live next to task.json as ``runs/<run uuid>.json``.  They are a
 # durable mirror of the server's Run/Step/decision state, used only when the
@@ -97,9 +105,12 @@ def _as_float(value: Any) -> float | None:
 
 
 def default_file_path(file_id: str, name: str, *, kind: str = "input", job_id: str | None = None) -> str:
-    filename = f"{sanitize_component(file_id, fallback='file', max_len=32)}__{sanitize_filename(name, max_len=48)}"
     if kind == "input":
-        return f"input/{filename}"
+        identifier = sanitize_component(file_id, fallback="file", max_len=48)
+        suffix = Path(name).suffix.lower()
+        extension = suffix if re.fullmatch(r"\.[a-z0-9]{1,8}", suffix) else ""
+        return f"input/{identifier}{extension}"
+    filename = f"{sanitize_component(file_id, fallback='file', max_len=32)}__{sanitize_filename(name, max_len=48)}"
     if not job_id:
         raise ManifestError("output file requires a job id")
     return f"jobs/{validate_job_id(job_id)}/output/{filename}"
@@ -128,6 +139,9 @@ def normalize_file(raw: dict[str, Any], *, job_id: str | None = None) -> dict[st
         "job_id": (str(raw.get("job_id")) if raw.get("job_id") else job_id),
         "staged": bool(raw.get("staged", False)),
     }
+    duration = _as_float(raw.get("duration_seconds"))
+    if duration is not None and 0 < duration <= 86400:
+        result["duration_seconds"] = duration
     if result["job_id"]:
         result["job_id"] = validate_job_id(result["job_id"])
     return result
@@ -160,6 +174,8 @@ def normalize_job(raw: dict[str, Any], *, task_id: str) -> dict[str, Any]:
         "cancel_requested": bool(raw.get("cancel_requested", False)),
         "report_pending": bool(raw.get("report_pending", False)),
     }
+    if type(raw.get("disk_bytes")) is int and raw["disk_bytes"] >= 0:
+        result["disk_bytes"] = raw["disk_bytes"]
     for key in ("started_at", "ended_at"):
         if result[key] is not None:
             result[key] = _as_int(result[key])
@@ -228,12 +244,14 @@ def normalize_run_snapshot(raw: dict[str, Any], *, task_id: str | None = None) -
         raise ManifestError(f"invalid run status: {status}")
     target = str(run.get("target") or "")
     preset = str(run.get("preset") or "")
+    if target not in RUN_TARGETS:
+        raise ManifestError("invalid run target")
     gate = run.get("gate_enabled", True)
     if not isinstance(gate, bool):
         raise ManifestError("invalid gate flag")
-    inputs = _hex_list(run.get("input_ids"), "input id", 1)
-    if len(inputs) != 1:
-        raise ManifestError("run snapshot needs exactly one input")
+    inputs = _hex_list(run.get("input_ids"), "input id", 16)
+    if not inputs or (target == "cover" and len(inputs) != 1):
+        raise ManifestError("invalid number of run inputs")
     params = run.get("params") or {}
     if not isinstance(params, dict):
         raise ManifestError("invalid run params")
@@ -244,21 +262,20 @@ def normalize_run_snapshot(raw: dict[str, Any], *, task_id: str | None = None) -
         raise ManifestError("invalid run step list")
     steps: list[dict[str, Any]] = []
     positions: set[int] = set()
-    kinds: set[str] = set()
     step_ids: set[str] = set()
     for item in raw_steps:
         if not isinstance(item, dict):
             raise ManifestError("invalid run step")
         step_id = _hex_id(item.get("id"), "step id")
         kind = str(item.get("kind") or "")
-        if kind not in PIPELINE_JOB_KINDS:
+        if kind not in PIPELINE_STEP_KINDS:
             raise ManifestError(f"invalid step kind: {kind}")
         position = _bounded_int(item.get("position"), low=0, high=SNAPSHOT_MAX_STEPS - 1,
                                 field="step position")
         step_status = str(item.get("status") or "")
         if step_status not in STEP_STATUSES:
             raise ManifestError(f"invalid step status: {step_status}")
-        if step_id in step_ids or kind in kinds or position in positions:
+        if step_id in step_ids or position in positions:
             raise ManifestError("duplicate run step")
         step_params = item.get("params") or {}
         if not isinstance(step_params, dict):
@@ -279,13 +296,12 @@ def normalize_run_snapshot(raw: dict[str, Any], *, task_id: str | None = None) -
         steps.append({
             "id": step_id, "kind": kind, "position": position, "status": step_status,
             "params": step_params,
-            "input_ids": _hex_list(item.get("input_ids"), "input id", 16),
-            "output_ids": _hex_list(item.get("output_ids"), "output id", 32),
+            "input_ids": _hex_list(item.get("input_ids"), "input id", 4096),
+            "output_ids": _hex_list(item.get("output_ids"), "output id", 4096),
             "job_id": job_id, "error": error, "decision": decision,
             "created_at": step_created, "updated_at": step_updated,
         })
         step_ids.add(step_id)
-        kinds.add(kind)
         positions.add(position)
     snapshot = {
         "schema": RUN_SCHEMA, "run_id": run_id, "task_id": expected_task, "version": version,
@@ -645,6 +661,94 @@ class TaskStore:
                 path.unlink()
             task["files"] = [item for item in task["files"] if item["id"] != file_id]
             self.save(task)
+
+    def clean_checkpoints(
+        self, task_id: str, cleanup_job_id: str, keep_ids: list[str], delete_ids: list[str], *,
+        confirmed_by: str, expected_files: list[dict] | None = None,
+    ) -> list[Path]:
+        """Stage all confirmed removals together, then persist the audited outcome."""
+        with self._lock:
+            task = self._require(task_id)
+            if confirmed_by != "luckyrichor" or not delete_ids or len(set(delete_ids)) != len(delete_ids):
+                raise ManifestError("检查点清理缺少有效确认")
+            if set(keep_ids) & set(delete_ids):
+                raise ManifestError("确认清单包含要保留的检查点")
+            selected = self.find_file(task, keep_ids[0])
+            if selected is None or not selected.get("job_id"):
+                raise ManifestError("保留的检查点不在任务清单内")
+            train_id = selected["job_id"]
+            trained = self.find_job(task, train_id)
+            if not trained or trained["kind"] != "train" or trained["status"] != "succeeded":
+                raise ManifestError("只能清理成功训练的其他检查点")
+            allowed = self.job_dir(task_id, train_id) / "output"
+            pending = allowed / f".confirmed-{validate_job_id(cleanup_job_id)}"
+            assert_chain_safe(allowed, pending)
+            audit_path = self.job_dir(task_id, cleanup_job_id) / "output" / "cleanup.json"
+            assert_chain_safe(self.job_dir(task_id, cleanup_job_id), audit_path)
+            for identifier in keep_ids:
+                entry = self.find_file(task, identifier)
+                if entry is None or entry.get("job_id") != train_id:
+                    raise ManifestError("保留文件不属于同一次训练")
+                path = self.resolve_file(task, identifier)
+                assert_chain_safe(allowed, path)
+                if not path.is_file():
+                    raise ManifestError("保留文件不存在")
+
+            expected = {file["id"]: file for file in expected_files or []}
+            if expected_files is not None and set(expected) != set(delete_ids):
+                raise ManifestError("清理文件与确认清单不一致")
+            pairs = []
+            for identifier in delete_ids:
+                entry = self.find_file(task, identifier)
+                if entry is None or entry.get("job_id") != train_id:
+                    raise ManifestError("待删文件不在训练作业的清单内")
+                planned = expected.get(identifier)
+                if planned and any(planned.get(key) != entry[key] for key in ("name", "size", "sha256")):
+                    raise ManifestError("本地文件元数据与确认清单不一致")
+                path = self.resolve_file(task, identifier)
+                assert_chain_safe(allowed, path)
+                if not re.fullmatch(r"(?:[GD]_\d+|voice_\d+e_\d+s)\.pth", path.name):
+                    raise ManifestError("待删文件不是其他检查点权重")
+                if (entry["name"] != path.name or not path.is_file() or
+                        path.stat().st_size != entry["size"] or sha256_file(path) != entry["sha256"]):
+                    raise ManifestError("待删文件与已确认清单不一致")
+                target = pending / path.name
+                assert_chain_safe(allowed, target)
+                if target.exists() or any(target == item[2] for item in pairs):
+                    raise ManifestError("发现冲突的检查点暂存文件")
+                pairs.append((entry, path, target))
+
+            ensure_dir(pending)
+            moved = []
+            original_files = task["files"]
+            audit = {"confirmed_by": confirmed_by, "confirmed_at": now_epoch(),
+                     "kept": selected["name"], "removed": [entry for entry, _, _ in pairs],
+                     "bytes": sum(entry["size"] for entry, _, _ in pairs)}
+            try:
+                for _, source, target in pairs:
+                    source.rename(target)
+                    moved.append((source, target))
+                atomic_write_json(audit_path, audit)
+                task["files"] = [entry for entry in original_files if entry["id"] not in delete_ids]
+                old_outputs = trained["outputs"]
+                trained["outputs"] = [entry for entry in old_outputs if entry["id"] not in delete_ids]
+                train_manifest = self.job_dir(task_id, train_id) / "job.json"
+                assert_chain_safe(self.job_dir(task_id, train_id), train_manifest)
+                try:
+                    atomic_write_json(train_manifest, trained)
+                    self.save(task)
+                except (OSError, ValueError):
+                    trained["outputs"] = old_outputs
+                    atomic_write_json(train_manifest, trained)
+                    raise
+            except (OSError, ValueError):
+                for source, target in reversed(moved):
+                    target.rename(source)
+                raise
+            for _, target in moved:
+                target.unlink()
+            pending.rmdir()
+            return [audit_path]
 
     def delete_task(self, task_id: str) -> None:
         with self._lock:

@@ -276,10 +276,10 @@ export function TtsPage() {
   };
 
   async function submitDraft({ draft: d }: { draft: TtsDraft }) {
-    if (busy || !d.taskId || d.goal !== 'cover') return;
+    if (busy || !d.taskId) return;
     const ids = d.uploads.flatMap((upload) => upload.status === 'ready' && upload.fileId ? [upload.fileId] : []);
-    if (ids.length !== 1 || ids.length !== d.uploads.length) {
-      setDraftErr('请选择一个已同步到 Windows 的素材。');
+    if (!ids.length || ids.length !== d.uploads.length || (d.goal === 'cover' && ids.length !== 1)) {
+      setDraftErr('请选择当前目标所需且已同步到 Windows 的素材。');
       return;
     }
     setBusy(true);
@@ -294,6 +294,7 @@ export function TtsPage() {
         input_ids: ids,
         skip_steps: d.skipSteps.filter((kind) => SKIPPABLE.has(kind as typeof GATE_STEP)),
         gate_enabled: d.gate,
+        ...(d.goal === 'train' || d.goal === 'train_cover' ? { gates: d.trainingGates } : {}),
         params: toParamsPayload(pipeline?.schema ?? {}, d.values, goalKinds(d.goal)),
       };
       await ownerApi.ttsCreateRun(taskId, body);

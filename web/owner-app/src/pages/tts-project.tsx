@@ -36,7 +36,7 @@ import {
   SKIPPABLE,
   Status,
   stateTone,
-  STEP_ORDER,
+  ALL_STEP_KINDS,
   TASK_STATE,
   toParamsPayload,
   type TtsDraft,
@@ -186,7 +186,7 @@ export function ProjectCard({ index, task, runs, archived, caps, schema, presets
   useEffect(() => {
     if (hydrated.current || Object.keys(schema).length === 0) return;
     hydrated.current = true;
-    setDraft((d) => ({ ...d, values: presetValues(presets, d.preset, schema, STEP_ORDER) }));
+    setDraft((d) => ({ ...d, values: presetValues(presets, d.preset, schema, ALL_STEP_KINDS) }));
   }, [schema, presets]);
 
   useEffect(() => () => {
@@ -234,6 +234,7 @@ export function ProjectCard({ index, task, runs, archived, caps, schema, presets
         input_ids: inputIds,
         skip_steps: d.skipSteps.filter((k) => SKIPPABLE.has(k as typeof GATE_STEP)),
         gate_enabled: d.gate,
+        ...(d.goal === 'train' || d.goal === 'train_cover' ? { gates: d.trainingGates } : {}),
         params: toParamsPayload(schema, d.values, goalKinds(d.goal)),
       };
       await ownerApi.ttsCreateRun(task.id, body);

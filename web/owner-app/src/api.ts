@@ -658,6 +658,7 @@ export interface TtsFile {
   kind: TtsFileKind;
   job_id: string | null;
   staged: boolean;
+  duration_seconds?: number;
   transfer_error?: string | null;
 }
 
@@ -716,6 +717,7 @@ export interface TtsVoice {
   id: string;
   label: string;
   index: boolean;
+  reviewed?: boolean | null;
   inference_bytes?: number | null;
   training_bytes?: number | null;
   total_bytes?: number | null;
@@ -771,7 +773,9 @@ export type TtsGoal = 'train' | 'cover' | 'train_cover' | 'vocals' | 'custom';
 export type TtsPreset = 'fast' | 'standard' | 'quality';
 export type TtsStepKind =
   | 'separate_vocals' | 'remove_backing' | 'remove_reverb'
-  | 'preview_clip' | 'convert' | 'mix';
+  | 'preview_clip' | 'convert' | 'mix'
+  | 'extract_audio' | 'prepare_dataset' | 'dataset_review' | 'train'
+  | 'checkpoint_compare' | 'register_checkpoint' | 'denoise';
 
 export interface TtsRunStep {
   id: string;
@@ -794,6 +798,16 @@ export interface TtsRun {
   status: string;
   input_ids: string[];
   steps: TtsRunStep[];
+  training_disk_bytes?: number | null;
+  checkpoints?: {
+    id: string;
+    epoch: number;
+    step: number;
+    inference: TtsFile;
+    index: TtsFile;
+    g: TtsFile;
+    d: TtsFile;
+  }[];
   created_at: number;
   updated_at: number;
 }
@@ -830,11 +844,12 @@ export interface TtsRunBody {
   input_ids: string[];
   skip_steps: string[];
   gate_enabled: boolean;
+  gates?: Partial<Record<'dataset_review' | 'checkpoint_compare' | 'preview_clip', boolean>>;
   params: Record<string, Record<string, unknown>>;
 }
 
 export interface TtsControlBody {
-  action: 'pause' | 'resume' | 'cancel' | 'retry' | 'continue' | 'skip' | 'preview';
+  action: 'pause' | 'resume' | 'cancel' | 'retry' | 'continue' | 'skip' | 'preview' | 'cleanup';
   step_id?: string;
   params?: Record<string, unknown>;
 }
