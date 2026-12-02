@@ -347,6 +347,13 @@ def create_app(settings: Settings, *, clock=time.time, alerts: AlertSink | None 
     register_trim_routes(app, require_tier(*FULL_TIERS), engine, clock,
                          store=media_store, items=creator_jobs, resolver=app.state.extractor)
 
+    # 网页端格式转换（schema v28）：本地上传 → 固定编码白名单 → 独立暂存目录。
+    # 不建曲库条目、不碰配额账本；确认保存或 cache_ttl_seconds 到期即删。
+    from .format_convert_api import register as register_convert_routes
+    convert = register_convert_routes(app, require_tier(*FULL_TIERS), engine, clock,
+                                      settings=settings)
+    app.state.convert = convert
+
     # 反馈邮件箱（P5c）：唯一一条"跨账号读"的通道，只给管理员
     from .feedback_admin import register as register_feedback_admin
     register_feedback_admin(app, require_tier("admin"), engine, clock, audit=svc.audit)
@@ -425,6 +432,15 @@ def create_app(settings: Settings, *, clock=time.time, alerts: AlertSink | None 
                     log.error("tts sweep error: %s", type(e).__name__)
                 time.sleep(3600)
         threading.Thread(target=_ops_loop, name="ops", daemon=True).start()
+
+        def _convert_cleanup_loop():
+            while True:
+                time.sleep(60)
+                try:
+                    convert.sweep()
+                except Exception:
+                    log.exception("Format conversion cache sweep failed")
+        threading.Thread(target=_convert_cleanup_loop, name="convert-cleanup", daemon=True).start()
 
     bad = unprotected_routes(app)
     if bad:  # 默认拒绝：有未登记的路由则拒绝启动

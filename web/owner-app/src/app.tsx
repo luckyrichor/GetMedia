@@ -9,7 +9,7 @@
  */
 import type { ComponentChildren } from 'preact';
 import type { JSX } from 'preact';
-import { useEffect, useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import { isApiError, messageFor } from '@shared/errors';
 import { isAdmin } from '@shared/api';
 import { LOGIN_URL, PUBLIC_BASE, ownerApi, type Me, type OwnerConfig } from './api';
@@ -27,6 +27,7 @@ import { AgentPage } from './pages/agent';
 import { PlatformsPage } from './pages/platforms';
 import { MaintenancePage } from './pages/maintenance';
 import { AiPage } from './pages/ai';
+import { FormatConvertHost } from './pages/format-convert-host';
 import { TtsHost } from './pages/tts-host';
 import { AccountsPage } from './pages/accounts';
 import { InvitesPage } from './pages/invites';
@@ -46,6 +47,7 @@ const PAGES: Record<string, () => JSX.Element | null> = {
   '/platforms': PlatformsPage,
   '/maintenance': MaintenancePage,
   '/ai': AiPage,
+  '/convert': FormatConvertHost,
   '/tts': TtsHost,
 };
 
@@ -209,6 +211,98 @@ function Header({ me, page }: { me: Me; page?: string }) {
   );
 }
 
+/** 侧栏宽度：拖动或方向键改，刷新保留。限宽是为了窄屏不把内容挤没、宽屏不出现一条大空白。 */
+const SIDE_MIN = 176;
+const SIDE_MAX = 380;
+const SIDE_DEFAULT = 220;
+const SIDE_KEY = 'gmo.side-width';
+
+function clampSide(n: number): number {
+  return Math.min(SIDE_MAX, Math.max(SIDE_MIN, Math.round(n)));
+}
+
+function readSideWidth(): number {
+  try {
+    const saved = Number(localStorage.getItem(SIDE_KEY));
+    return Number.isFinite(saved) && saved > 0 ? clampSide(saved) : SIDE_DEFAULT;
+  } catch {
+    return SIDE_DEFAULT; // 隐私模式/禁用存储：本次会话用默认值，不影响其它功能
+  }
+}
+
+function saveSideWidth(n: number): void {
+  try {
+    localStorage.setItem(SIDE_KEY, String(clampSide(n)));
+  } catch {
+    /* 存不了就只保留在内存里 */
+  }
+}
+
+/** 拖动条：鼠标/触屏拖，方向键微调（Shift 加大步长），Home/End 到两端，双击复位。
+ *  窄屏（<768px）由 CSS 隐藏——那里侧栏已经变成顶部横向导航，没有再拖的必要。 */
+function SideResizer({ width, onWidth }: { width: number; onWidth: (n: number) => void }) {
+  const drag = useRef<{ x: number; start: number } | null>(null);
+  const [active, setActive] = useState(false);
+  const latest = useRef(width);
+  latest.current = width;
+
+  useEffect(() => {
+    if (!active) return;
+    const move = (e: PointerEvent) => {
+      if (!drag.current) return;
+      const next = clampSide(drag.current.start + e.clientX - drag.current.x);
+      latest.current = next;
+      onWidth(next);
+    };
+    const up = () => {
+      drag.current = null;
+      setActive(false);
+      saveSideWidth(latest.current);
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+    window.addEventListener('pointercancel', up);
+    return () => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+      window.removeEventListener('pointercancel', up);
+    };
+  }, [active, onWidth]);
+
+  function nudge(delta: number) {
+    const next = clampSide(latest.current + delta);
+    onWidth(next);
+    saveSideWidth(next);
+  }
+
+  return (
+    <div
+      class={active ? 'side-resizer active' : 'side-resizer'}
+      role="separator"
+      aria-orientation="vertical"
+      aria-label="调整侧栏宽度"
+      aria-valuemin={SIDE_MIN}
+      aria-valuemax={SIDE_MAX}
+      aria-valuenow={width}
+      tabIndex={0}
+      title="拖动调整侧栏宽度；方向键微调，双击复位"
+      onPointerDown={(e) => {
+        if (e.button !== 0) return;
+        e.preventDefault();
+        drag.current = { x: e.clientX, start: width };
+        setActive(true);
+      }}
+      onKeyDown={(e) => {
+        if (e.key === 'ArrowLeft') { e.preventDefault(); nudge(e.shiftKey ? -32 : -8); }
+        else if (e.key === 'ArrowRight') { e.preventDefault(); nudge(e.shiftKey ? 32 : 8); }
+        else if (e.key === 'Home') { e.preventDefault(); onWidth(SIDE_MIN); saveSideWidth(SIDE_MIN); }
+        else if (e.key === 'End') { e.preventDefault(); onWidth(SIDE_MAX); saveSideWidth(SIDE_MAX); }
+      }}
+      onDblClick={() => { onWidth(SIDE_DEFAULT); saveSideWidth(SIDE_DEFAULT); }}
+    />
+  );
+}
+
 /** 左侧导航：图标 + 文字，选中项淡蓝底 + 主色字（不再用左边那条 3px 色条）。
  *  高度撑满视口、内部滚动，内容再长也不会在中间断开（见 styles.css 的 .side）。 */
 function Nav({ path, tier, loginName }: { path: string; tier: string; loginName: string }) {
@@ -248,6 +342,7 @@ function Shell({ cfg, me }: { cfg: OwnerConfig; me: Me }) {
   const path = useRoute();
   const section = sectionFor(path);
   const Page = PAGES[path];
+  const [sideW, setSideW] = useState(readSideWidth);
   // 管理员专属的栏目（权限管理 / 邀请码 / 反馈邮件箱 / 库维护）：导航里不显示，
   // 手输地址也不给看——一律按「页面不存在」处理，与边缘对匿名返回 404 的做法一致。
   // 语音合成再收紧一层：只有 admin 且 login_name=luckyrichor 才放行。
@@ -259,8 +354,9 @@ function Shell({ cfg, me }: { cfg: OwnerConfig; me: Me }) {
   return (
     <>
       <Header me={me} page={path === '/tts' ? '语音合成' : undefined} />
-      <div class="layout">
+      <div class="layout" style={`--side-w: ${sideW}px`}>
         <Nav path={path} tier={me.tier} loginName={me.login_name} />
+        <SideResizer width={sideW} onWidth={setSideW} />
         <main class={COMPACT[path] ?? 'content'}>{body}</main>
       </div>
     </>

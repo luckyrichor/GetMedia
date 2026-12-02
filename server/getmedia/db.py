@@ -609,6 +609,37 @@ MIGRATIONS: list[tuple[int, list[str]]] = [
     (27, [
         "ALTER TABLE extraction_failures ADD COLUMN log_file TEXT NOT NULL DEFAULT ''",
     ]),
+    # v28 网页端格式转换：一次上传 = 一个任务，源文件与全部产物都放在独立的暂存目录，
+    # 不进曲库、不计配额账本。任务行只记"谁、转什么、结果如何、什么时候过期"。
+    # 单开表的原因同 trim_jobs：来源与生命周期只属于转换，塞进别的任务表会让每一列
+    # 都变成"看任务类型才知道有没有意义"。
+    (28, [
+        """CREATE TABLE IF NOT EXISTS convert_jobs(
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            source_name TEXT NOT NULL DEFAULT '',
+            input_ext TEXT NOT NULL DEFAULT '',
+            media_type TEXT NOT NULL DEFAULT '',
+            bytes INTEGER NOT NULL DEFAULT 0,
+            duration_sec REAL,
+            status TEXT NOT NULL DEFAULT 'queued',
+            stage TEXT NOT NULL DEFAULT '',
+            formats_json TEXT NOT NULL DEFAULT '[]',
+            outputs_json TEXT NOT NULL DEFAULT '[]',
+            done_count INTEGER NOT NULL DEFAULT 0,
+            total_count INTEGER NOT NULL DEFAULT 0,
+            error_code TEXT,
+            error_detail TEXT,
+            ttl_seconds INTEGER NOT NULL DEFAULT 86400,
+            expires_at INTEGER,
+            cancelled INTEGER NOT NULL DEFAULT 0,
+            created_at INTEGER NOT NULL,
+            started_at INTEGER,
+            finished_at INTEGER,
+            acked_at INTEGER)""",
+        "CREATE INDEX IF NOT EXISTS idx_convert_jobs_user ON convert_jobs(user_id, id)",
+        "CREATE INDEX IF NOT EXISTS idx_convert_jobs_status ON convert_jobs(status, expires_at)",
+    ]),
 ]
 
 

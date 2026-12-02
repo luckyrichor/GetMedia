@@ -280,3 +280,19 @@ def test_manifest_missing_disables_availability(tmp_path):
     config, registry, _ = make(tmp_path, {}, downloads=False)
     downloader = ModelDownloader(config, registry)
     assert downloader.available is False
+
+
+def test_pretrained_pair_failure_leaves_no_partial_unit(tmp_path, http_files):
+    state, base = http_files
+    g, d = b"G" * 4000, b"D" * 6000
+    state["routes"].update({"/g": g, "/d": d})
+    state["failures"]["/d"] = 100
+    config, registry, _ = make(tmp_path, pair_entry(base, g, d))
+
+    with pytest.raises(DownloadError):
+        ModelDownloader(config, registry).download(
+            "pretrained:Test Base:32000", lambda *a: None, threading.Event())
+
+    pretrained = config.models_dir / "pretrained"
+    assert [path for path in pretrained.iterdir() if path.is_dir()] == []
+    assert registry.capabilities()["pretrained"] == []

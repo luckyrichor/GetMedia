@@ -89,7 +89,26 @@ code { font-family: var(--mono); font-size: 0.88em; background: var(--bg); paddi
 .layout {
   display: grid; grid-template-columns: var(--side-w) minmax(0, 1fr);
   align-items: start; min-height: calc(100vh - var(--top-h));
+  position: relative;
 }
+
+/* 侧栏拖宽：贴在导航右缘的 7px 热区，平时透明，hover/拖动/键盘聚焦时出现 2px 主色线。
+   宽度由 .layout 的内联 --side-w 驱动，导航内容仍然自己省略，不会把内容区挤到横溢。 */
+.side-resizer {
+  position: absolute; top: 0; bottom: 0;
+  left: calc(var(--side-w) - 3px); width: 7px;
+  z-index: 12; cursor: col-resize; touch-action: none;
+  background: transparent;
+}
+.side-resizer::before {
+  content: ""; display: block; width: 1px; height: 100%; margin: 0 auto;
+  background: transparent; transition: background-color 0.12s ease, width 0.12s ease;
+}
+.side-resizer:hover::before, .side-resizer.active::before, .side-resizer:focus-visible::before {
+  width: 2px; background: var(--accent);
+}
+.side-resizer:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; border-radius: 4px; }
+@media (prefers-reduced-motion: reduce) { .side-resizer::before { transition: none; } }
 
 /* ---- 侧栏：撑满视口、内部滚动，右侧一条 1px 浅灰线 ---- */
 .side {
@@ -765,6 +784,8 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
    导航仍然 sticky 在顶栏下面，滚动时不会跑掉。 */
 @media (max-width: 767px) {
   .layout { grid-template-columns: minmax(0, 1fr); }
+  /* 手机上侧栏已经变成顶部横向导航：拖动条没有意义，也避免多一条 7px 的空白 */
+  .side-resizer { display: none; }
   .side {
     height: auto; padding: 8px 12px;
     overflow-x: auto; overflow-y: hidden;
@@ -2908,3 +2929,42 @@ td.zero .bytes-u { color: inherit; }
 .tts-model-inventory h3 { margin: 0 0 4px; font-size: .95rem; }
 .tts-model-inventory ul { margin: 0; padding-inline-start: 1.35em; }
 .tts-model-inventory li + li { margin-top: 4px; }
+
+/* ============================================================================
+   格式转换（5i）
+   上传 → 勾目标 → 看进度 → 保存；窄屏下所有行都允许换行，不产生横向溢出。
+   ========================================================================== */
+.convert-upload, .convert-support, .convert-jobs { margin-top: 20px; }
+.convert-file { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin: 8px 0; }
+.convert-file input[type="file"] { max-width: 100%; }
+.convert-targets { display: grid; gap: 8px; margin-top: 10px; }
+.convert-chips { display: flex; flex-wrap: wrap; gap: 8px; }
+.convert-chip {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 5px 10px; border: 1px solid var(--line); border-radius: 999px;
+  background: var(--surface); cursor: pointer; font-size: 0.86rem;
+}
+.convert-chip.on { border-color: var(--accent); background: var(--info-bg); color: var(--accent); font-weight: 600; }
+.convert-chip input { accent-color: var(--accent); }
+.convert-submit { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; margin-top: 14px; }
+.convert-exts code { display: inline-block; margin: 0 5px 5px 0; }
+.convert-pending { display: flex; gap: 12px; justify-content: space-between; align-items: center; flex-wrap: wrap; }
+.convert-job {
+  border: 1px solid var(--line); border-radius: 12px; background: var(--surface);
+  padding: 12px 14px; margin: 10px 0; box-shadow: var(--shadow-1);
+}
+.convert-job.cleaned { opacity: 0.72; }
+.convert-job-head { display: flex; gap: 10px; justify-content: space-between; align-items: flex-start; flex-wrap: wrap; }
+.convert-job-title { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; min-width: 0; }
+.convert-job-title strong { overflow-wrap: anywhere; }
+.convert-progress { margin: 8px 0; }
+.convert-formats { margin: 6px 0; overflow-wrap: anywhere; }
+.convert-outputs { display: grid; gap: 6px; margin: 10px 0 0; border-top: 1px dashed var(--line); padding-top: 8px; }
+.convert-output { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; justify-content: space-between; }
+.convert-output > span:first-child { flex: 1 1 220px; min-width: 0; overflow-wrap: anywhere; }
+.convert-output-all { background: var(--bg); border-radius: 8px; padding: 6px 8px; }
+.convert-job-foot { display: flex; gap: 10px; justify-content: space-between; align-items: center; flex-wrap: wrap; margin-top: 8px; }
+.convert-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+.tag.st-bad { color: #a4271c; border-color: currentColor; }
+.tag.st-ignored { color: var(--muted); }
+@media (prefers-color-scheme: dark) { .tag.st-bad { color: #f0a49c; } }

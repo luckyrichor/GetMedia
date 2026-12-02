@@ -163,6 +163,16 @@ function IconAi(p: IconProps) {
   );
 }
 
+/** 格式转换：两个方向相反的箭头（容器互换） */
+function IconConvert(p: IconProps) {
+  return (
+    <Svg {...p}>
+      <path d="M4 7h12.5l-2.6-2.6M20 7l-3.5 0" />
+      <path d="M20 17H7.5l2.6 2.6M4 17l3.5 0" />
+    </Svg>
+  );
+}
+
 /** 语音合成：声波 */
 function IconTts(p: IconProps) {
   return (
@@ -187,6 +197,7 @@ const ICONS: Record<string, (p: IconProps) => JSX.Element> = {
   '/platforms': IconPlatforms,
   '/maintenance': IconMaintenance,
   '/ai': IconAi,
+  '/convert': IconConvert,
   '/tts': IconTts,
 };
 

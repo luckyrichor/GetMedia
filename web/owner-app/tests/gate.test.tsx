@@ -1,5 +1,6 @@
 /** owner 认证壳的三态与失败分支。只测"门"，功能页在 feedback/library 两个用例里。 */
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+import { act } from 'preact/test-utils';
 import { callKeys, cleanup, click, CONFIG, ADMIN_ME, ME, mount, server, text, until } from './harness';
 import { SECTIONS, visibleSections } from '../src/sections';
 
@@ -24,7 +25,7 @@ describe('owner 认证壳', () => {
     expect(text()).toContain('1 天');
     expect(text()).toContain('200');
     // 导航齐全，且每个栏目都标了交付阶段
-    for (const label of ['平台授权', '媒体库', '单个提取', '批量提取', '定时任务', 'Agent', 'AI 视频']) {
+    for (const label of ['平台授权', '媒体库', '单个提取', '批量提取', '定时任务', 'Agent', 'AI 视频', '格式转换']) {
       expect(text()).toContain(label);
     }
     // 完整版看不到四栏管理员专属页，页头也不加绿色标识
@@ -115,11 +116,17 @@ describe('owner 认证壳', () => {
       'GET /v2/diagnostics/extractions?limit=50': { json: { reports: [] } },
       'GET /v2/recreations/capabilities': { json: { available: false, reason: '未配置模型', max_upload_bytes: 209715200, modes: [], retention_days: 14, storage: { quota: 1, used: 0, ai_bytes: 0, ai_files: 0 } } },
       'GET /v2/recreations': { json: { recreations: [] } },
+      'GET /v2/convert/capabilities': { json: {
+        inputs: { audio: ['mp3'], video: ['mp4'] }, outputs: { audio: ['mp3'], video: ['mp4'] },
+        limits: { max_input_bytes: 1048576000, max_output_bytes: 2147483648, max_total_output_bytes: 3221225472, max_duration_seconds: 10800, max_formats: 6, max_active_jobs: 3, concurrency: 1, timeout_seconds: 1800 },
+        ttl_seconds: 86400,
+      } },
+      'GET /v2/convert': { json: { items: [] } },
     });
-    // 完整版能看到的七栏（0.1.55 起反馈邮件箱与库维护只给管理员），每个栏目都注册了真实页面，
+    // 完整版能看到的八栏（0.1.55 起反馈邮件箱与库维护只给管理员），每个栏目都注册了真实页面，
     // 所以"还没实现"这句话不该再出现在任何一栏
     const sections = visibleSections(ME.tier);
-    expect(sections.length).toBe(7);
+    expect(sections.length).toBe(8);
     const markers: Record<string, string> = {
       '/library': '媒体库里还没有内容',
       '/extract': '还没有提取任务',
@@ -128,6 +135,7 @@ describe('owner 认证壳', () => {
       '/agent': '还没有会话',
       '/platforms': '哔哩哔哩',
       '/ai': '还没有重建项目',
+      '/convert': '还没有转换任务',
     };
     for (const s of sections) {
       cleanup();
@@ -144,14 +152,14 @@ describe('owner 认证壳', () => {
     server({ 'GET /v2/config/owner': { json: CONFIG }, 'GET /account/me': { json: ADMIN_ME } });
     mount();
     await until(() => text().includes('概览'));
-    // 十二个栏目：七栏通用 + 五个管理员专属页（语音合成再限定唯一登录名）
-    expect(SECTIONS.length).toBe(12);
+    // 十三个栏目：八栏通用 + 五个管理员专属页（语音合成再限定唯一登录名）
+    expect(SECTIONS.length).toBe(13);
     const nav = Array.from(document.querySelectorAll('nav.side a')).map((a) => a.textContent);
     // 用户定的顺序：概览 → 权限管理 → 邀请码 → 平台授权 → 媒体库 → 单个提取 → 批量提取 →
-    // 定时任务 → Agent → AI 视频 → 语音合成 → 反馈邮件箱 → 库维护
+    // 定时任务 → Agent → AI 视频 → 格式转换 → 语音合成 → 反馈邮件箱 → 库维护
     expect(nav).toEqual([
       '概览', '权限管理', '邀请码', '平台授权', '媒体库', '单个提取', '批量提取',
-      '定时任务', 'Agent', 'AI 视频', '语音合成', '反馈邮件箱', '库维护',
+      '定时任务', 'Agent', 'AI 视频', '格式转换', '语音合成', '反馈邮件箱', '库维护',
     ]);
     expect(document.querySelector('.top .tag.admin')?.textContent).toBe('管理员');
   });
@@ -214,11 +222,49 @@ describe('owner 认证壳', () => {
     await until(() => text().includes('概览'));
     const current = () => Array.from(document.querySelectorAll('nav.side a[aria-current="page"]')).map((a) => a.textContent);
     expect(current()).toEqual(['概览']);
-    expect(document.querySelectorAll('nav.side a')).toHaveLength(8);
+    expect(document.querySelectorAll('nav.side a')).toHaveLength(9);
 
     cleanup();
     mount('/library');
     await until(() => text().includes('媒体库'));
     expect(current()).toEqual(['媒体库']);
+  });
+
+  test('侧栏拖宽：aria separator + 方向键调整 + 刷新保留', async () => {
+    localStorage.removeItem('gmo.side-width');
+    server({ 'GET /v2/config/owner': { json: CONFIG }, 'GET /account/me': { json: ME } });
+    mount();
+    await until(() => text().includes('概览'));
+
+    const sep = document.querySelector('[role="separator"]') as HTMLElement | null;
+    expect(sep).not.toBeNull();
+    expect(sep!.getAttribute('aria-orientation')).toBe('vertical');
+    expect(sep!.getAttribute('aria-valuemin')).toBe('176');
+    expect(sep!.getAttribute('aria-valuemax')).toBe('380');
+    expect(sep!.getAttribute('aria-valuenow')).toBe('220');
+    expect(sep!.getAttribute('tabindex')).toBe('0');
+    expect(document.querySelector('.layout')?.getAttribute('style')).toContain('--side-w: 220px');
+
+    await act(async () => {
+      sep!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+    });
+    expect(sep!.getAttribute('aria-valuenow')).toBe('228');
+    expect(document.querySelector('.layout')?.getAttribute('style')).toContain('--side-w: 228px');
+    expect(localStorage.getItem('gmo.side-width')).toBe('228');
+
+    // Shift + 左：大步长 32
+    await act(async () => {
+      sep!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', shiftKey: true, bubbles: true }));
+    });
+    expect(sep!.getAttribute('aria-valuenow')).toBe('196');
+
+    // 刷新（重新挂载）后宽度还在
+    cleanup();
+    mount();
+    await until(() => text().includes('概览'));
+    const again = document.querySelector('[role="separator"]') as HTMLElement | null;
+    expect(again!.getAttribute('aria-valuenow')).toBe('196');
+    expect(document.querySelector('.layout')?.getAttribute('style')).toContain('--side-w: 196px');
+    localStorage.removeItem('gmo.side-width');
   });
 });

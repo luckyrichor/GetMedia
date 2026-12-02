@@ -50,6 +50,59 @@ const api = createApi({ base: `${BASE}/api` });
 export const mediaUrl = (trackId: number) => `${BASE}/api/v2/media/${trackId}`;
 /** 下载到本机：同一地址加 `download=1`，服务端按附件下发，文件名是条目标题。 */
 export const downloadUrl = (trackId: number) => `${mediaUrl(trackId)}?download=1`;
+
+// ---------------- 格式转换（schema v28） ----------------
+/** 支持的输入扩展与按媒体类型可选的输出目标都由服务端给，界面不自己维护白名单。 */
+export interface ConvertCapabilities {
+  inputs: { audio: string[]; video: string[] };
+  outputs: { audio: string[]; video: string[] };
+  limits: {
+    max_input_bytes: number;
+    max_output_bytes: number;
+    max_total_output_bytes: number;
+    max_duration_seconds: number;
+    max_formats: number;
+    max_active_jobs: number;
+    concurrency: number;
+    timeout_seconds: number;
+  };
+  /** 服务器暂存保留秒数（来自 cache_ttl_seconds），不是硬编码天数。 */
+  ttl_seconds: number;
+}
+
+export interface ConvertOutput {
+  id: number;
+  format: string;
+  media_type: MediaType;
+  name: string;
+  bytes: number;
+  sha256: string;
+}
+
+export type ConvertStatus = 'queued' | 'running' | 'done' | 'failed' | 'cancelled' | 'expired';
+
+export interface ConvertJob {
+  id: number;
+  source_name: string;
+  input_ext: string;
+  media_type: MediaType;
+  bytes: number;
+  duration_sec: number | null;
+  status: ConvertStatus;
+  stage: string;
+  formats: string[];
+  outputs: ConvertOutput[];
+  done_count: number;
+  total_count: number;
+  error_code: string | null;
+  error_detail: string | null;
+  ttl_seconds: number;
+  expires_at: number | null;
+  acked_at: number | null;
+  created_at: number;
+  started_at: number | null;
+  finished_at: number | null;
+}
 /** 批量任务里的单条作品：服务端用扫描时存下的播放地址转发，过期时 B 站会现解析。 */
 export const creatorItemUrl = (jobId: number, videoId: string, fmt?: string) =>
   `${BASE}/api/v2/creators/jobs/${jobId}/items/${encodeURIComponent(videoId)}/file`
@@ -1045,6 +1098,27 @@ export const ownerApi = {
     api.request<{ ok: boolean; job: TrimJob }>('POST', `/v2/trim/${id}/cancel`),
   trimWaveform: (s: TrimSource, buckets = 1200) =>
     api.request<TrimWaveform>('GET', `/v2/trim/waveform?${trimQuery(s)}&buckets=${buckets}`),
+
+  // ---------- 格式转换（v28） ----------
+  convertCapabilities: () => api.request<ConvertCapabilities>('GET', '/v2/convert/capabilities'),
+  convertList: (limit = 20) => api.request<{ items: ConvertJob[] }>('GET', `/v2/convert?limit=${limit}`),
+  convertJob: (id: number) => api.request<ConvertJob>('GET', `/v2/convert/${id}`),
+  /** 一次上传一个文件；`formats` 是勾选的输出键（服务端会再按真实媒体类型校验）。 */
+  convertCreate: (file: File, formats: string[]) => {
+    const form = new FormData();
+    form.append('file', file, file.name);
+    form.append('formats', formats.join(','));
+    return api.request<ConvertJob>('POST', '/v2/convert', form);
+  },
+  /** 原始字节下载：调用方校验大小/SHA-256、落盘，再用 ack 确认清理。 */
+  convertDownload: (id: number, outputId: number) =>
+    rawRequest(`/v2/convert/${id}/outputs/${outputId}`),
+  convertBundle: (id: number) => rawRequest(`/v2/convert/${id}/bundle`),
+  convertAck: (id: number, b: { kind: 'output' | 'bundle'; output_id?: number; size: number; sha256: string }) =>
+    api.request<{ ok: boolean; deleted?: boolean; already?: boolean }>('POST', `/v2/convert/${id}/ack`, b),
+  cancelConvert: (id: number) =>
+    api.request<{ ok: boolean; job: ConvertJob }>('POST', `/v2/convert/${id}/cancel`),
+  retryConvert: (id: number) => api.request<ConvertJob>('POST', `/v2/convert/${id}/retry`),
 
   // ---------- 提取（5d） ----------
   resolve: (text: string, media_type: MediaType) =>

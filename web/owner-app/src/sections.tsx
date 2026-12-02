@@ -15,8 +15,8 @@ import { isAdmin } from '@shared/api';
 export interface Section {
   path: string;
   label: string;
-  /** 交付阶段：5c 反馈与媒体库 / 5d 提取、批量、定时、Agent / 5e 授权与维护 / 5f AI / 5g 等级与后台 / 5h 语音合成 */
-  phase: '5c' | '5d' | '5e' | '5f' | '5g' | '5h';
+  /** 交付阶段：5c 反馈与媒体库 / 5d 提取、批量、定时、Agent / 5e 授权与维护 / 5f AI / 5g 等级与后台 / 5h 语音合成 / 5i 格式转换 */
+  phase: '5c' | '5d' | '5e' | '5f' | '5g' | '5h' | '5i';
   /** 这一栏已经有真实页面（否则渲染占位页） */
   done?: boolean;
   /** 仅管理员可见（`full` 账号看不到这一栏，也不能直接进） */
@@ -164,6 +164,24 @@ export const SECTIONS: Section[] = [
       { method: 'POST', path: '/v2/recreations/gc', note: '清理到期项目文件（保留记录）' },
     ],
     missing: '不能删除项目、不能下载产物（只给播放与"标记已保存"）；进度是 worker 自己写的百分比，没有分阶段说明；服务端默认关闭（`GETMEDIA_AI_ENABLED=false`），关闭时整页只读。',
+  },
+  {
+    path: '/convert',
+    label: '格式转换',
+    phase: '5i',
+    done: true,
+    blurb: '上传一个音视频，按音频/视频挑多个目标格式；逐个下载或整包下载，确认保存或到期后清理。',
+    endpoints: [
+      { method: 'GET', path: '/v2/convert/capabilities', note: '支持的输入扩展、可选输出、体积/时长上限与暂存保留秒数' },
+      { method: 'POST', path: '/v2/convert', note: '上传一个文件 + 勾选的输出格式，返回任务号' },
+      { method: 'GET', path: '/v2/convert', note: '当前账号的任务列表（含进度、产物与过期时刻）' },
+      { method: 'GET', path: '/v2/convert/{id}/outputs/{output_id}', note: '取单个产物；服务端校验所有者' },
+      { method: 'GET', path: '/v2/convert/{id}/bundle', note: '把全部产物打成一个 ZIP' },
+      { method: 'POST', path: '/v2/convert/{id}/ack', note: '校验大小与 SHA-256 后确认保存，删除源文件与全部产物' },
+      { method: 'POST', path: '/v2/convert/{id}/retry', note: '失败或取消后重试（源文件仍保留时）' },
+      { method: 'POST', path: '/v2/convert/{id}/cancel', note: '请求取消排队/执行中的任务' },
+    ],
+    missing: '只做临时转换：不建曲库条目、不同步到手机，文件不占曲库配额。单任务按格式顺序执行，最长 3 小时；失败、取消与校验不一致都不清理，留到到期或显式重试。不支持播放列表/引用容器、加密或 DRM 文件；输出编码固定，不能自定码率参数。',
   },
   {
     path: '/tts',

@@ -199,3 +199,11 @@ def test_bytes_must_be_real_and_bounded(tts_env, tmp_path):
     assert event(env, action["id"], downloaded_bytes=-1).status_code == 422
     assert event(env, action["id"], downloaded_bytes=10, total_bytes=5).status_code == 422
     assert event(env, action["id"], status="done").status_code == 422
+
+
+def test_download_routes_require_admin_session(tts_env, tmp_path):
+    env = tts_env
+    use_manifest(env, tmp_path)
+    assert env.client.get("/v2/tts/downloads").status_code == 401
+    assert env.client.post("/v2/tts/downloads",
+                           json={"kind": "separation", "key": KEY}).status_code == 401
