@@ -1,12 +1,14 @@
 # GetMedia 接手说明（面向下一个 Agent）
 
-写于 2026-11-27，最后更新 2026-12-01。`feature/tts-windows-worker` 已 squash 合入 `main`，生产服务端为
-release `20261201-main-7`（失败上报的记录与日志文件保留 7 天，schema 27）。源提交 SHA 见发布记录 `DEPLOY-SOURCE`。
+写于 2026-11-27，最后更新 2026-12-03。`feature/tts-windows-worker` 已 squash 合入 `main`，TTS 目标流水线
+（翻唱 / 训练 / 模型下载）也已合入。生产服务端为 release `20261203-admin-legal-357e64c`（源提交 `357e64c`，
+schema 30）。源提交 SHA 见发布记录 `DEPLOY-SOURCE`。
 
 本文件是**接手入口**，只讲"怎么接着干"。历史流水账在 `docs/STATUS.local.md`（本机，不入库），
 方案与契约在 `docs/PLAN.md` / `docs/contracts/`。**旧文档与本文件冲突时，以本文件为准。**
 
-`AGENTS.md` 的"当前进度"章节停留在 2026-11-20，讲的是 WP5a/WP6 时代的进度，**已过期，不要照着做**。
+`AGENTS.md` 的"当前进度"快照已在 2026-12-03 对齐到本文件（版本 / release / schema / 基线），
+但它只是快照，跟着版本走的仍是本文件。
 
 ---
 
@@ -16,12 +18,12 @@ release `20261201-main-7`（失败上报的记录与日志文件保留 7 天，s
 
 | 部分 | 状态 |
 |---|---|
-| Android | free / full 两个包，`0.1.66 / versionCode 67`（构建已出；0.1.60 是最后一版上过手机的，0.1.61–0.1.66 待装；0.1.66 起提取失败会自动回传诊断全文）；新版本提醒改为「进前台即查 + 前台每小时 + 后台 6 小时闹钟」，通知同版本一天最多一条（见 §7）；播放列表入队顺序、启动自检与播放器重连监听已修，媒体库排序按钮显示当前字段（见 §7）；**本机数据按账号隔离**（见 §7 第 1 条）；登录页记住账号（密码 Keystore 加密，见 §7） |
-| 服务端 | release `20261201-main-7`（确切 SHA 见发布记录 `DEPLOY-SOURCE`），SQLite schema 线上 **27** / 代码 **27**（v22 = 扫码登录的 `platform_auth_sessions.qr_key`；v23 = 定时任务的 `formats` / `start_n` / `direction`；v24 = 备份去重的 `metadata_backups.content_hash` + 索引；v25 = 网页端剪辑的 `trim_jobs`；v26 = 剪辑产多份的 `trim_jobs.results_json`；v27 = 失败上报的 `extraction_failures.log_file`），运行中；平台授权只剩扫码（B 站）与粘贴 Cookie，`webview` 已删除 |
-| 账号等级 | `free` / `full`（可有时效，默认 6 个月）/ `admin`（唯一 `luckyrichor`，永久） |
-| 线上协议 | 隐私说明 **v5**、用户协议 **v2**（2026-11-27 生效） |
-| 线上管理台 | `index-Dlkhbnp3.js` / `style-Dzot4rO8.css` + 按需 `trim-CFHKk3Od.js`（2026-12-01 深夜 **剪辑弹窗拆包**：`trim.tsx` 改成动态 chunk，`trim-host.tsx` 是二十行 loader（没用 `preact/compat` 的 lazy+Suspense，那层自己就要几 KB）；按钮 hover/focus 时 `prefetchTrim()` 预热，到手了就同步渲染、跟拆包前一样，没到手先渲染 null。首包 gzip **89.7 → 83.8 KB**，按需 7.7 KB；`scripts/size.mjs` 改成**只算首包**（index.html 直接引用的 js/css），按需 chunk 单列。此前 `index-CVXAqZ0L.js` / `style-Dzot4rO8.css` 是 **手机端失败自动上报 + 库维护页看日志**：剪辑弹窗里每行说明不再带浏览器默认段间距（`.trim-body > p { margin: 0 }`，原来两行字之间是 15+10+15=40px，看着像空了一行），「选中的是保留部分…」与波形之间也收到 grid 的 10px；库维护页每条上报若带诊断全文，说明行尾多一个「查看日志」，点开就地展开等宽全文（`.diag-log`，限高 280px 自己滚）。此前 `index-B2BF4YII.js` / `style-CekijmqC.css` 是**库维护页瘦身**：去掉标题下那句「看服务端媒体占用了多少…」的说明；存放方式表不再列「元数据」那一行（没有文件、占 0 B，纯噪音，只留存储与缓存）；「清理」下面那段说明按用户给的新文案精简（去掉「服务器上只有完整版与管理员会用到」与 `getmedia-ai-gc.timer` 的解释）。此前 `index-DFspUezM.js` / `style-CekijmqC.css` 是**覆盖时可「原文件名覆盖」**：剪辑默认把名称加成「原名（剪辑）」，选了「覆盖原文件」之后名称区右上角多一个同名按钮，点一下把每个名称改回原文件名（不带后缀），名称区标签是「逐个改名」。名称记着「现在是哪个预设」（`namePreset`：剪辑后缀 / 原名 / 用户手改）：**切换另存 / 覆盖一律回到带「（剪辑）」的名字**，只有在覆盖里点「原文件名覆盖」才会变成原文件名（再切一次模式又补回后缀）；手改过的名字切模式不动。只换静态产物，服务端没动。此前 `index-B1cbtp1f.js` / `style-YJxjkHxj.css` 是**覆盖优先写回源容器 + 播不了的格式悬停提示**：只勾了 `.mkv`、又没勾任何能播的格式时，鼠标移上去出现「浏览器不支持播放 .mkv，建议先勾选浏览器能播的格式（如 .mp4）」，移开即消失，纯 CSS 气泡不是弹窗；勾了任意能播的格式就不再提示。此前 `index-CSIV_vuL.js` / `style-D_cVqyu3.css` 是**剪辑输出格式多选**：剪音频给 m4a/mp3/flac/wav，剪视频给 mp4/mkv/webm + 上面四个（顺带抽音轨），默认勾源文件的容器；另存时每份一条条目、多份时第 2 份起叫「名称（mp3）」，覆盖时同类型那份写回原条目、其余另存（曲库条目勾了却没有同类型格式就禁用提交）；快捷剪辑改成「开头剪 x 秒 / 结尾剪 y 秒」两个数值参数（0 或小数、步进 0.5、填完即生效、不累加），删掉原来三个按钮；「覆盖服务器文件」→「覆盖原文件」、「另存为新视频/音频」→「另存为新文件」；胶囊上写扩展名的样子（`.mp4` / `.wav`，小写带点）；gzip 89.2 KB，上限 90。此前 `index-BJg8hfef.js` / `style-CRWNzUhP.css` 是 2026-12-01 改上限弹窗**右上角加圆形叉，点遮罩不再关闭**，只有叉、底部「取消」或 Esc 能关；此前 `index-D736Ln4D.js` 是**概览页 5 项运行上限可改**：媒体缓存时间 / 媒体缓存上限 / 媒体存储上限 / 最近 N 条上限 / 提取起点上限，只有 `admin` 且 `login_name=luckyrichor` 能改；保存后服务端先落 `/var/lib/getmedia/limits.json` 再就地更新运行中的配置，下一个请求即生效、重启仍保持，其他账号仍是只读卡。此前 `index-C9upAM9y.js` / `style-C7OreNXv.css` 是**剪辑弹窗交互补齐**：点时间轴就把画面/声音定位到那一帧（原来只挪红线）、视频预览改 `preload=auto` 不再是一片黑、名称输入框的焦点环不再被滚动容器裁掉，并新增「快捷剪辑」按秒掐头去尾（开头、结尾各一个参数）；同日**语音合成**的分离与转换支持带音轨的 MP4、任务按创建时间倒序；同日前一版 `index-BI-S4g3H.js` 是剪辑弹窗照手机端重排 + 单个提取操作列不再被裁；再前一版 `index-CkqD7t9e.js` 是批量提取预览和展开条目更新；2026-11-30 **网页端剪辑**：媒体库 / 单个提取 / 批量提取三处都能剪音频与视频，弹窗里画时间轴（波形或缩略图，1×–64× 缩放）、多段拼接、`mm:ss.mmm` 输入、只放保留段的试听、另存为新条目或覆盖服务器文件（仅元数据的条目只能另存）、视频默认关键帧快速切也可选精确重编码、批量按类型一套段应用到每个文件且逐个改名；服务端 `trim.py` + `trim_api.py` + `trim_jobs` 表。此前：语音合成页改用四边加粗的独立展开卡，空文件区可直接选择素材，按上传、处理和记录呈现，保留多卡展开与搜索，支持全部收起；媒体库新增「重置筛选」：一用上筛选就出现在「全选 / 本页 N 项」那一行的最右侧，一次清空搜索/平台/存放方式/只看有文件/起止日期；空状态里也给同一个出口。2026-11-30 新增「语音合成」页，仅指定管理员可见，匿名地址 404；定时任务页新增「输出格式」多选与「指定起点」；导航顺序：概览、权限管理、邀请码、平台授权、媒体库、单个提取、批量提取、定时任务、Agent、AI 视频、语音合成、反馈邮件箱、库维护；其中权限管理 / 邀请码 / 反馈邮件箱 / 库维护仅管理员可见，手输地址按「页面不存在」处理，**接口也只认管理员**；平台授权页支持 B 站扫码登录，卡片右上角不再显示平台 id。此前：单个提取页：作品名两行截断 + 点击展开、右击复制、分页 5/10/20、宽屏表头吸顶、作者列收窄；两页的「存放与输出」拆成「存放」+「格式」；媒体库页改版 + 三个列表页的 SWR 缓存（内存 + sessionStorage）+ gate 两个请求并行，`src/swr.ts` 是缓存层，见 STATUS.local 2026-11-28 条目） |
-| 线上公开站 | `index-CHhgq2uv.js` / `style-D1jGOt3t.css` |
+| Android | free / full 两个包，`0.1.69 / versionCode 70`（已正式签名并本地归档，证书与 0.1.68 一致；0.1.60 是最后一版上过手机的，0.1.61–0.1.69 待装；0.1.66 起提取失败会自动回传诊断全文）；新版本提醒改为「进前台即查 + 前台每小时 + 后台 6 小时闹钟」，通知同版本一天最多一条（见 §7）；播放列表入队顺序、启动自检与播放器重连监听已修，媒体库排序按钮显示当前字段（见 §7）；**本机数据按账号隔离**（见 §7 第 1 条）；登录页记住账号（密码 Keystore 加密，见 §7）；0.1.69 起注册不再问年龄，注销文案统一为「冻结期」 |
+| 服务端 | release `20261203-admin-legal-357e64c`（确切 SHA 见发布记录 `DEPLOY-SOURCE`），SQLite schema 线上 **30** / 代码 **30**（v22 = 扫码登录的 `platform_auth_sessions.qr_key`；v23 = 定时任务的 `formats` / `start_n` / `direction`；v24 = 备份去重的 `metadata_backups.content_hash` + 索引；v25 = 网页端剪辑的 `trim_jobs`；v26 = 剪辑产多份的 `trim_jobs.results_json`；v27 = 失败上报的 `extraction_failures.log_file`；v28 = 网页端格式转换的 `convert_jobs`；v29 = 批量转换的 `convert_jobs.sources_json`；v30 = 管理员不变量清理），运行中；平台授权只剩扫码（B 站）与粘贴 Cookie，`webview` 已删除 |
+| 账号等级 | `free` / `full`（可有时效，默认 6 个月）/ `admin`（唯一 `luckyrichor`，永久）；管理员等级与状态受服务端保护，管理员自行注销会被明确拒绝 |
+| 线上协议 | 隐私说明 **v6**、用户协议 **v3**（2026-12-03 生效） |
+| 线上管理台 | `index-BH33T_v8.js` / `style-V4dGWXCZ.css`（2026-12-03：公开站第二轮 + 管理员保护 + 格式转换重做 + 语音合成目标流水线界面；首包 gzip **85.6 KB**，上限 90；按需 chunk `tts-DeFyTjpO.js` 34.7 KB / `trim-CFRa57ry.js` 8.3 KB / `format-convert-B_QCh8Xc.js` 6.2 KB，合计 48.0 KB。用当前源码 `npm run build:owner` 重新构建，产物名与线上逐字一致）。此前 `index-Dlkhbnp3.js` / `style-Dzot4rO8.css` + 按需 `trim-CFHKk3Od.js`（2026-12-01 深夜 **剪辑弹窗拆包**：`trim.tsx` 改成动态 chunk，`trim-host.tsx` 是二十行 loader（没用 `preact/compat` 的 lazy+Suspense，那层自己就要几 KB）；按钮 hover/focus 时 `prefetchTrim()` 预热，到手了就同步渲染、跟拆包前一样，没到手先渲染 null。首包 gzip **89.7 → 83.8 KB**，按需 7.7 KB；`scripts/size.mjs` 改成**只算首包**（index.html 直接引用的 js/css），按需 chunk 单列。此前 `index-CVXAqZ0L.js` / `style-Dzot4rO8.css` 是 **手机端失败自动上报 + 库维护页看日志**：剪辑弹窗里每行说明不再带浏览器默认段间距（`.trim-body > p { margin: 0 }`，原来两行字之间是 15+10+15=40px，看着像空了一行），「选中的是保留部分…」与波形之间也收到 grid 的 10px；库维护页每条上报若带诊断全文，说明行尾多一个「查看日志」，点开就地展开等宽全文（`.diag-log`，限高 280px 自己滚）。此前 `index-B2BF4YII.js` / `style-CekijmqC.css` 是**库维护页瘦身**：去掉标题下那句「看服务端媒体占用了多少…」的说明；存放方式表不再列「元数据」那一行（没有文件、占 0 B，纯噪音，只留存储与缓存）；「清理」下面那段说明按用户给的新文案精简（去掉「服务器上只有完整版与管理员会用到」与 `getmedia-ai-gc.timer` 的解释）。此前 `index-DFspUezM.js` / `style-CekijmqC.css` 是**覆盖时可「原文件名覆盖」**：剪辑默认把名称加成「原名（剪辑）」，选了「覆盖原文件」之后名称区右上角多一个同名按钮，点一下把每个名称改回原文件名（不带后缀），名称区标签是「逐个改名」。名称记着「现在是哪个预设」（`namePreset`：剪辑后缀 / 原名 / 用户手改）：**切换另存 / 覆盖一律回到带「（剪辑）」的名字**，只有在覆盖里点「原文件名覆盖」才会变成原文件名（再切一次模式又补回后缀）；手改过的名字切模式不动。只换静态产物，服务端没动。此前 `index-B1cbtp1f.js` / `style-YJxjkHxj.css` 是**覆盖优先写回源容器 + 播不了的格式悬停提示**：只勾了 `.mkv`、又没勾任何能播的格式时，鼠标移上去出现「浏览器不支持播放 .mkv，建议先勾选浏览器能播的格式（如 .mp4）」，移开即消失，纯 CSS 气泡不是弹窗；勾了任意能播的格式就不再提示。此前 `index-CSIV_vuL.js` / `style-D_cVqyu3.css` 是**剪辑输出格式多选**：剪音频给 m4a/mp3/flac/wav，剪视频给 mp4/mkv/webm + 上面四个（顺带抽音轨），默认勾源文件的容器；另存时每份一条条目、多份时第 2 份起叫「名称（mp3）」，覆盖时同类型那份写回原条目、其余另存（曲库条目勾了却没有同类型格式就禁用提交）；快捷剪辑改成「开头剪 x 秒 / 结尾剪 y 秒」两个数值参数（0 或小数、步进 0.5、填完即生效、不累加），删掉原来三个按钮；「覆盖服务器文件」→「覆盖原文件」、「另存为新视频/音频」→「另存为新文件」；胶囊上写扩展名的样子（`.mp4` / `.wav`，小写带点）；gzip 89.2 KB，上限 90。此前 `index-BJg8hfef.js` / `style-CRWNzUhP.css` 是 2026-12-01 改上限弹窗**右上角加圆形叉，点遮罩不再关闭**，只有叉、底部「取消」或 Esc 能关；此前 `index-D736Ln4D.js` 是**概览页 5 项运行上限可改**：媒体缓存时间 / 媒体缓存上限 / 媒体存储上限 / 最近 N 条上限 / 提取起点上限，只有 `admin` 且 `login_name=luckyrichor` 能改；保存后服务端先落 `/var/lib/getmedia/limits.json` 再就地更新运行中的配置，下一个请求即生效、重启仍保持，其他账号仍是只读卡。此前 `index-C9upAM9y.js` / `style-C7OreNXv.css` 是**剪辑弹窗交互补齐**：点时间轴就把画面/声音定位到那一帧（原来只挪红线）、视频预览改 `preload=auto` 不再是一片黑、名称输入框的焦点环不再被滚动容器裁掉，并新增「快捷剪辑」按秒掐头去尾（开头、结尾各一个参数）；同日**语音合成**的分离与转换支持带音轨的 MP4、任务按创建时间倒序；同日前一版 `index-BI-S4g3H.js` 是剪辑弹窗照手机端重排 + 单个提取操作列不再被裁；再前一版 `index-CkqD7t9e.js` 是批量提取预览和展开条目更新；2026-11-30 **网页端剪辑**：媒体库 / 单个提取 / 批量提取三处都能剪音频与视频，弹窗里画时间轴（波形或缩略图，1×–64× 缩放）、多段拼接、`mm:ss.mmm` 输入、只放保留段的试听、另存为新条目或覆盖服务器文件（仅元数据的条目只能另存）、视频默认关键帧快速切也可选精确重编码、批量按类型一套段应用到每个文件且逐个改名；服务端 `trim.py` + `trim_api.py` + `trim_jobs` 表。此前：语音合成页改用四边加粗的独立展开卡，空文件区可直接选择素材，按上传、处理和记录呈现，保留多卡展开与搜索，支持全部收起；媒体库新增「重置筛选」：一用上筛选就出现在「全选 / 本页 N 项」那一行的最右侧，一次清空搜索/平台/存放方式/只看有文件/起止日期；空状态里也给同一个出口。2026-11-30 新增「语音合成」页，仅指定管理员可见，匿名地址 404；定时任务页新增「输出格式」多选与「指定起点」；导航顺序：概览、权限管理、邀请码、平台授权、媒体库、单个提取、批量提取、定时任务、Agent、AI 视频、语音合成、反馈邮件箱、库维护；其中权限管理 / 邀请码 / 反馈邮件箱 / 库维护仅管理员可见，手输地址按「页面不存在」处理，**接口也只认管理员**；平台授权页支持 B 站扫码登录，卡片右上角不再显示平台 id。此前：单个提取页：作品名两行截断 + 点击展开、右击复制、分页 5/10/20、宽屏表头吸顶、作者列收窄；两页的「存放与输出」拆成「存放」+「格式」；媒体库页改版 + 三个列表页的 SWR 缓存（内存 + sessionStorage）+ gate 两个请求并行，`src/swr.ts` 是缓存层，见 STATUS.local 2026-11-28 条目） |
+| 线上公开站 | `index-BVtAcUJp.js` / `style-CV6gq5QI.css`（2026-12-03 第二轮改版：1200px 响应布局，登录/注册复用产品介绍，账号页改侧栏） |
 | 用户 | 一个人在用（admin），手机 1 / 手机 2 两台 |
 
 **工作节奏**：用户提具体界面问题 → 一轮改完 → 立刻部署 → 他验收 → 下一轮。
@@ -32,10 +34,14 @@ release `20261201-main-7`（失败上报的记录与日志文件保留 7 天，s
 ## 1. 先读什么
 
 1. 本文件。
-2. `docs/STATUS.local.md` — 最近 6 条（2026-11-27 那几节），看清上一轮改了什么、部署了什么。
-3. `docs/PLAN.md` §2 决定记录、§14 协作规则、§15-7 发版记录（每次构建的哈希都在这）。
-4. `docs/DECISIONS.md` — 计划之后的追加决定。
-5. 需要动网页时看 `web/owner-app/src/pages/library.tsx`（最近迭代最密集的文件）。
+2. `AGENTS.md` 的「更新日志」与「当前进度」——2026-12-02 / 12-03 这几轮（TTS 目标流水线、格式转换、
+   公开站第二轮、管理员保护）只在这里和 PLAN §15-7 有完整记录。
+3. `docs/STATUS.local.md` — 本机流水账（不入库）。本机这份停在 2026-12-01，12-02 之后的记录在另一台
+   工作机上，**不要把它当最新状态**；要核对线上就以 §0 的 release / schema / 产物名为准。
+4. `docs/PLAN.md` §2 决定记录、§14 协作规则、§15-7 发版记录（每次构建的哈希都在这）。
+5. `docs/DECISIONS.md` — 计划之后的追加决定。
+6. 需要动网页时看 `web/owner-app/src/pages/library.tsx`（最近迭代最密集的文件）与
+   `pages/format-convert.tsx`、`pages/tts-*.tsx`（12-02 之后改动集中在这两处）。
 
 ---
 
@@ -48,17 +54,18 @@ export ANDROID_HOME=/Users/lc/Library/Android/sdk
 
 # 网页（在 web/ 下，npm 依赖已装好）
 cd web && npm run typecheck          # tsc --noEmit
-npm test                             # vitest，基线 348 项（务必在 web/ 下跑，config 在 web/vitest.config.ts）
+npm test                             # vitest，基线 393 项 / 24 个文件（务必在 web/ 下跑，config 在 web/vitest.config.ts）
 npm run build:owner                  # 产物 web/owner-app/dist/
+npm run size:owner                   # 首包 gzip 体积与上限（owner 上限 90 KB）
 
 # 服务端（在仓库根）
-.venv/bin/python -m pytest -q server/tests tools/tests        # 基线 756 passed / 56 skipped（812 项）
+.venv/bin/python -m pytest -q server/tests tools/tests        # 基线 914 passed / 60 skipped（974 项）
 python3 tools/scan_leaks.py --all                             # 提交前必跑
 python3 tools/scan_forbidden.py legacy server android web
 python3 tools/scan_forbidden.py heavy android/app/src/main android/app/src/free web/public-app web/shared
 
 # Android（构建慢，务必后台跑并用日志文件接退出码）
-# 基线：testFullDebugUnitTest 788 / testFreeDebugUnitTest 485，全 0 failed（2026-11-30 强制重跑复核）
+# 基线：testFullDebugUnitTest 798 / testFreeDebugUnitTest 495，全 0 failed（2026-12-03 复核）
 sh android/gradlew -p android testFullDebugUnitTest testFreeDebugUnitTest assembleFullRelease --console=plain > /tmp/build.log 2>&1; echo exit=$?
 ```
 
@@ -188,7 +195,8 @@ sqlite3 "file:路径.db?mode=ro&immutable=1" "…"
 
 管理台「语音合成」页、服务端任务索引/队列/暂存、Windows Worker 已于 2026-11-30 发布生产。
 功能分支 `feature/tts-windows-worker` 随后以 **squash merge** 合入 `main`，生产改为从 `main` 构建，
-当前 release 为 `20261130-main-3`（源提交 `a8fbdfa`），上一生产版本为 `20261130-main-2`。此次同步更新 API、TTS transport、管理台与 Windows Worker，回退记录见本机 `docs/STATUS.local.md`。
+当时的 release 为 `20261130-main-3`（源提交 `a8fbdfa`），上一生产版本为 `20261130-main-2`。此次同步更新 API、TTS transport、管理台与 Windows Worker，回退记录见本机 `docs/STATUS.local.md`。
+（后续演进见 §6.7；当前生产版本看 §0。）
 运行、配置、目录覆盖与回退步骤见 [docs/tts-worker.md](tts-worker.md)。
 
 | 项 | 结论 |
@@ -197,7 +205,7 @@ sqlite3 "file:路径.db?mode=ro&immutable=1" "…"
 | 功能与边界 | 任务名搜索、队列、训练默认 40 kHz、Worker 子目录可配（`GETMEDIA_TTS_*_DIR`）、越界/跨盘/互相嵌套的拒绝路径，测试都已核对 |
 | 网页验收 | 独立 Chromium 跑过管理员上传、重新打开任务、搜索，以及 full 用户无权访问；`build:owner` 通过，**282** 项测试全绿 |
 | Python | 补齐本机 Android SDK 环境变量后，`server/tests` 和 `tools/tests` 全量 **719 项通过**，包含 Unicode FAISS 回归 |
-| 部署状态 | 生产 release `20261130-main-1` 健康；API 健康、主库 schema 23；匿名 `/getmedia/owner/tts` 与 owner TTS API 均 404，公开配置 200；Windows Worker 实际心跳与能力清单（分离 5 / 声音 2 / f0 3 / 格式 5）已确认（发布当时的状态；现为 `20261201-main-4` / schema 26，见 §0） |
+| 部署状态 | 生产 release `20261130-main-1` 健康；API 健康、主库 schema 23；匿名 `/getmedia/owner/tts` 与 owner TTS API 均 404，公开配置 200；Windows Worker 实际心跳与能力清单（分离 5 / 声音 2 / f0 3 / 格式 5）已确认（发布当时的状态；现为 `20261203-admin-legal-357e64c` / schema 30，见 §0） |
 | 本版回退 | 按本机 `docs/STATUS.local.md` 恢复旧管理台首页及 Windows Worker 包，将 API 与 TTS transport 切回 `20261130-main-2`，重启后核对 API 与 Worker 心跳 |
 | 来源 | `main`（squash 合并 `feature/tts-windows-worker` 净变更）。首次 TTS 发布 `20261130-tts-1` 对应功能分支提交 `a8b0df5`。CodeBuddy 实施，Codex 独立核验 |
 
@@ -255,6 +263,48 @@ sqlite3 "file:路径.db?mode=ro&immutable=1" "…"
 ### 6.6 语音合成 MP4 输入与任务排序（2026-12-01）
 
 已就绪的 MP4 可用于分离音轨和转换音色。Windows Worker 通过本地 FFmpeg 提取首条音轨为临时 WAV，原素材仍留在任务目录，临时文件随作业清理。无音轨会提示文件原因。训练仍使用音频或 ZIP。服务端任务列表按创建时间和同秒插入顺序倒排。已同步的旧 MP4 直接可选。
+
+### 6.7 语音合成目标流水线（2026-12-02）
+
+翻唱 / 训练 / 试转 / 混音这条主线合入 `main`（合并提交 `40a4ace`，阶段 1 `724e681`、阶段 2 `05e3249`）。
+
+- 代码：`server/getmedia/tts_api.py`（接口）、`tts.py`（Run/Step 调度、状态、Windows 恢复）、
+  `tts_training.py`（训练参数）、`tts_catalog.py`（能力库）；Worker 在 `tools/tts_worker/`
+  （新增 `training_pipeline.py`、`downloads.py`、`model-download-catalog.json`）；管理台拆成
+  `pages/tts-wizard.tsx` / `tts-project.tsx` / `tts-run.tsx` / `tts-training.tsx` / `tts-models.tsx` / `tts-audio.tsx`。
+- 权限：TTS 接口与预览只接受管理员 `luckyrichor`；Worker 传输仍由独立 Token + Tailscale 源地址约束。
+- 能力库拆成「可提交模型」与「下载目录」：`tts-separation-catalog.json` 是 audio-separator 0.48.0
+  包内清单按 `list_supported_model_files` 合并 UVR download_checks 的 169 项快照；`tts-pretrained-catalog.json`
+  是 Applio `pretrains.json` 的 22 项。**目录项不加入提交选项**，缺公开来源的模型不显示下载按钮。
+- 模型下载由 Windows Worker 执行，服务端只排队并记录实际下载字节，校验通过后才发布到本地模型库。
+- 训练默认 40 kHz、batch 2（短样本 34.84 秒实测整卡峰值 5743 MiB，batch 4 是 5448 MiB）。
+- 生产：2026-12-02 发布 `20261202-tts-46d9bd8`（只替换五个 TTS 模块），回退快照
+  `/opt/getmedia/tts-rollback/page-redesign-release-46d9bd8`。运行与回退详见 [docs/tts-worker.md](tts-worker.md)。
+
+### 6.8 管理台「格式转换」（2026-12-02 / 12-03）
+
+上传 → FFmpeg 转格式 → 下载 → 确认清理，全程在暂存目录，不进曲库、不计配额。
+
+| 项 | 结论 |
+|---|---|
+| 服务端 | `format_convert.py`（FFprobe 校验 + FFmpeg 串行转换）、`format_convert_api.py`（按账号管理任务与文件）；落 **schema 28** 的 `convert_jobs`，**v29** 加 `sources_json` 支持一次多文件 |
+| 批量规则 | 一次上传多个文件共用一组目标格式，合计上限 500 MB，混合音视频按共同支持的音频格式转换；旧任务沿用单源文件路径 |
+| 文件与保留期 | 放 `cache_dir/format-convert`，保留期取 `GETMEDIA_CACHE_TTL_SECONDS`，到期停止下载并由分钟清理任务移除；首次确认删除本任务源文件、全部输出与 ZIP |
+| 下载 | 单个任务从「下载」选源文件或产物，单选保存原文件、多选打包 ZIP；支持直接写盘的浏览器自动确认，其余点「确认已保存」 |
+| 前端 | `pages/format-convert.tsx` + `format-convert-host.tsx`（按需 chunk）：拖拽 / 多次追加 / 清空 / 逐个移除，任务按时间倒序、各卡独立展开，完成默认勾选结果；多选下拉按可视空间决定展开方向并在菜单内滚动，页面滚动时保持打开 |
+| 依赖 | 部署机需要 FFmpeg、FFprobe 和对应输出编码器 |
+
+### 6.9 公开站第二轮与管理员保护（2026-12-03）
+
+- 公开站（`web/public-app`）：1200px 响应布局；登录与注册复用产品介绍，账号页改侧栏，联系作者保留拖拽上传；
+  首页分别读取 `latest.apk` 与 `latest.free.apk`。协议副本与 `docs/legal/` 字节一致。
+- 管理台未授权跳转：`deploy/nginx/getmedia-prefix.conf` 与 `getmedia-tts-page.conf` 把未授权的管理台页面
+  302 到公开登录页；管理台 API 与静态资源仍返回 404。运行中的管理台通过公开会话接口确认失效后提示
+  「登录已过期」并跳转。**发布时要同时更新两个 Nginx 片段，`nginx -t` 后重载。**
+- 服务端：管理员等级与账号状态受保护，管理员自行注销被明确拒绝（schema **v30** 清理既有管理员异常状态）；
+  注册接口与客户端取消年龄确认；用户协议 **v3**、隐私说明 **v6** 自 2026-12-03 生效。
+- 媒体库取流：仅元数据条目必须现取流，改成串接探测并在条目内显示真实错误；`douyin_media.py` 给排队与解析
+  加共用时限，避免多次取流串行排队后超时。已有服务器文件仍直读。
 
 ## 7. 踩过的坑（省时间用）
 
@@ -418,7 +468,7 @@ sqlite3 "file:路径.db?mode=ro&immutable=1" "…"
 
 接手后第一次动手前：
 
-- [ ] 跑一遍前端 `npm test` 和服务端 `pytest`，确认与 §2 的基线一致（vitest 348 / pytest 756 passed、56 skipped；Android full 788 / free 485）。
+- [ ] 跑一遍前端 `npm test` 和服务端 `pytest`，确认与 §2 的基线一致（vitest 393 / pytest 914 passed、60 skipped；Android full 798 / free 495）。
 - [ ] `git status` 干净、`git log -1` 对得上 §0。
 - [ ] 确认这次改动属于 §4 的哪一类，**按对应流程走完整套**，不要只改代码不部署。
 - [ ] 改完在 `docs/STATUS.local.md` 顶部补一节（起因/改动/部署/验证），并提交。

@@ -47,7 +47,7 @@ python3 tools/scan_forbidden.py legacy server android web
 python3 tools/scan_forbidden.py heavy android/app/src/main android/app/src/free web/public-app web/shared
 ```
 
-测试基线与构建细节以 [docs/HANDOVER.md](docs/HANDOVER.md) §2 为准（本文不重复，免得两处数字打架）。
+测试基线与构建细节以 [docs/HANDOVER.md](docs/HANDOVER.md) §2 为准（本文只留 2026-12-03 的复核快照，冲突时以 HANDOVER 为准）。
 部署前阅读 `deploy/DEPLOY.md`，本机不自动执行生产部署。
 
 ## 目录与核心流程
@@ -93,18 +93,18 @@ python3 tools/scan_forbidden.py heavy android/app/src/main android/app/src/free 
 - `deploy/nginx/getmedia-prefix.conf` 与 `getmedia-tts-page.conf` 将未授权的管理台页面跳转到公开登录页。管理台 API 与静态资源保持 404，应用鉴权继续生效。运行中的管理台通过公开会话接口确认失效后提示「登录已过期」并跳转。
 - 已在本地 Chromium 核对 390px / 1280px 与浅色 / 深色模式，并验证管理员进入管理台、免费账号收到说明、会话过期跳转。部署需更新两套网页静态文件与两个 Nginx 片段，通过 `nginx -t` 后重载并运行部署探测。实际发布版本、线上验证和回退点见本机 `docs/STATUS.local.md` 与飞书发布记录。
 
-## 当前进度（2026-11-30）
+## 当前进度（2026-12-03）
 
 **接手先看 [docs/HANDOVER.md](docs/HANDOVER.md)**——那份是唯一跟着版本走的现状说明（版本、基线、
 部署路径、踩坑、待办）。本节只给一个快照，细节与判据一律以 HANDOVER 为准。
 
 | 项 | 现状 |
 |---|---|
-| Android | `free` / `full` 两个包，**0.1.65 / versionCode 66**（构建已出；0.1.60 已装两台手机，0.1.61–0.1.65 待装） |
-| 服务端 | release `20261201-main-5`（确切 SHA 见发布记录 `DEPLOY-SOURCE`），SQLite schema 线上 **26** / 代码 **26**（v24 = 备份去重的 `metadata_backups.content_hash` + 索引；v25 = 网页端剪辑的 `trim_jobs`；v26 = 剪辑产多份的 `trim_jobs.results_json`），运行中 |
-| 线上协议 | 隐私说明 **v5**、用户协议 **v2**；`LibrarySyncGate.MIN_PRIVACY_FOR_SYNC = 5` |
-| 账号等级 | `free` / `full`（可有时效，默认 6 个月）/ `admin`（唯一 `luckyrichor`，永久） |
-| 测试基线 | Android **full 788 / free 485**（全 0 failed）、网页 vitest **342**、pytest **746 passed / 56 skipped** |
+| Android | `free` / `full` 两个包，**0.1.69 / versionCode 70**（已正式签名并本地归档，证书与 0.1.68 一致；0.1.60 已装两台手机，0.1.61–0.1.69 待装；下次构建 versionCode ≥ 71） |
+| 服务端 | release `20261203-admin-legal-357e64c`（源提交 `357e64c`，确切 SHA 见发布记录 `DEPLOY-SOURCE`），SQLite schema 线上 **30** / 代码 **30**（v27 = 失败上报的 `extraction_failures.log_file`；v28 = 网页端格式转换的 `convert_jobs`；v29 = 批量转换的 `convert_jobs.sources_json`；v30 = 管理员不变量清理），运行中 |
+| 线上协议 | 隐私说明 **v6**、用户协议 **v3**（2026-12-03 生效）；`LibrarySyncGate.MIN_PRIVACY_FOR_SYNC = 5` |
+| 账号等级 | `free` / `full`（可有时效，默认 6 个月）/ `admin`（唯一 `luckyrichor`，永久；管理员等级与状态受保护，自行注销被拒绝） |
+| 测试基线 | Android **full 798 / free 495**（0 failed）、网页 vitest **393**（24 文件）、pytest **914 passed / 60 skipped**（974 项），2026-12-03 复核 |
 
 ### 语音合成（TTS）主干部署（2026-11-30）
 

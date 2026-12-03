@@ -6,6 +6,9 @@
 
 - 公开站第二轮布局和管理员注销提示已进入源码，注册接口及客户端取消年龄确认。
 - 用户协议 v3、隐私说明 v6，生效日期 2026-12-03。Android 两种风味 0.1.69 / 70 已签名归档，证书与 0.1.68 一致。两包哈希已登记到 PLAN §15-7。
+- 生产服务端 release `20261203-admin-legal-357e64c`（源提交 `357e64c`），schema 线上 **30**；管理台 `index-BH33T_v8.js` / `style-V4dGWXCZ.css`（首包 gzip 85.6 KB，按需 chunk 合计 48.0 KB），公开站 `index-BVtAcUJp.js` / `style-CV6gq5QI.css`。两个 APK 已落到 `/var/www/getmedia/download/`。用当前源码重新构建两套网页，产物名与线上逐字一致。
+- 12-02 起的新增能力：语音合成目标流水线（翻唱 / 训练 / 试转 / 混音，模型下载由 Windows Worker 执行）、管理台「格式转换」（FFmpeg 串行转换，批量上传共用目标格式，schema v28 `convert_jobs` / v29 `sources_json`）、表格分页与列宽可拖、媒体库取流错误可见。细节见 HANDOVER §6.7–§6.9。
+- 本机测试复核（2026-12-03）：vitest **393**（24 文件）、pytest **914 passed / 60 skipped**。
 
 
 > **这份文件是流水账式的里程碑记录。** 想知道「现在是什么版本、下一步做什么」，
