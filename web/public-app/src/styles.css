@@ -163,6 +163,7 @@ form > .btn, .card > .btn, .page > .btn { margin-top: 8px; }
 .table-wrap { overflow-x: auto; margin: 0.8em 0; }
 .md table { border-collapse: collapse; min-width: 100%; font-size: 0.92rem; }
 .md th, .md td { border: 1px solid var(--line); padding: 6px 10px; text-align: left; vertical-align: top; }
+.md :is(th, td) code { font-size: inherit; }
 .md th { background: var(--surface); }
 
 @media (max-width: 400px) {

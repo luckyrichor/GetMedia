@@ -233,6 +233,8 @@ code { font-family: var(--mono); font-size: 0.88em; background: var(--bg); paddi
 
 .tbl { width: 100%; border-collapse: collapse; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
 .tbl th, .tbl td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+.tbl :is(th, td) code { font-size: inherit; }
+.tbl td.small, .tbl td .tts-file-name, .tbl td span.small, .batch-items .item-row > .small { font-size: inherit; }
 .tbl th { font-size: 0.82rem; color: var(--muted); font-weight: 600; background: var(--bg); }
 .tbl tr:last-child td { border-bottom: 0; }
 
@@ -1182,7 +1184,7 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
   mask-image: linear-gradient(to right, #000 calc(100% - 14px), transparent);
   -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 14px), transparent);
 }
-.accounts-table .cell-name .sub { font-size: 0.78rem; color: var(--muted); line-height: 1.4; }
+.accounts-table .cell-name .sub { color: var(--muted); line-height: 1.4; }
 /* 0 值淡灰：一片 0 的账号一眼就能跳过，不用逐个读数字 */
 .accounts-table td.zero { color: var(--muted); }
 /* 占用列：数字和单位是**一个整体**，在列里居中（`BytesCell`，权限管理与批量提取共用）。
@@ -1192,16 +1194,16 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
    宽度必须小于单元格内容宽（1280 屏占用列 82px − 左右 12px 内边距 = 70px）：
    一旦超了，居中就失效——Chrome 会把溢出的 inline 盒子贴到左边，整列看起来偏右 2px。 */
 .bytes {
-  display: inline-grid; grid-template-columns: 4.5ch 2em; column-gap: 4px;
+  display: inline-grid; grid-template-columns: minmax(0, 4.5ch) 2em; column-gap: 4px; max-inline-size: 100%;
   align-items: baseline;
 }
 .bytes-n { text-align: right; font-variant-numeric: tabular-nums; }
-.bytes-u { text-align: left; font-size: 0.86em; color: var(--muted); }
-td.zero .bytes-u { color: inherit; }
-/* 日期时间两段式：日期正常色，时分秒淡灰再小一号（精确到秒，见 accounts.tsx 的 dtCell） */
-.dt { font-variant-numeric: tabular-nums; white-space: nowrap; }
-.dt-t { margin-left: 3px; font-size: 0.84em; color: var(--muted); }
-.text-warn .dt-t, .text-bad .dt-t { color: inherit; opacity: 0.78; }
+.bytes-u { text-align: left; }
+/* 日期和时间是同一个值，沿用单元格字体、字号和颜色。 */
+.dt {
+  display: inline-flex; flex-wrap: wrap; column-gap: 3px; max-inline-size: 100%;
+  font-variant-numeric: tabular-nums; white-space: nowrap;
+}
 .perm { color: var(--text); }
 .accounts-table .cell-active { overflow: hidden; text-overflow: ellipsis; }
 /* 操作列：和占用列之间留 24px，两个表头才不至于挤成一块 */
@@ -1329,7 +1331,7 @@ td.zero .bytes-u { color: inherit; }
 .inv-left-track > i { display: block; height: 100%; background: var(--accent); border-radius: 999px; }
 .inv-left.is-warn .inv-left-track > i { background: #b26a00; }
 .inv-left.is-bad .inv-left-track > i { background: #a4271c; }
-.inv-left-t { font-size: 0.82rem; color: var(--muted); white-space: nowrap; }
+.inv-left-t { color: var(--muted); white-space: nowrap; }
 .inv-left.is-warn .inv-left-t { color: #8a5a00; }
 .inv-left.is-bad .inv-left-t { color: #a4271c; }
 @media (prefers-color-scheme: dark) {
@@ -1619,24 +1621,20 @@ td.zero .bytes-u { color: inherit; }
    三个副作用：格子里套第二层滚动条、滚轮划过会把页面带走、滚动条压在昵称上。
    两行截断后 134px 的窄列也能放下十几个汉字，行高交给内容。 */
 .cr-table .who-name {
-  font-weight: 650; line-height: 1.4;
+  font-size: inherit; font-weight: 650; line-height: 1.4;
   /* 同 `.t-main`：td 上的 nowrap 会把昵称压成一行，必须显式改回来才能折成两行 */
   white-space: normal;
   display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
   overflow: hidden; overflow-wrap: anywhere;
 }
 .cr-table .who-sub {
-  font-size: 0.78rem; color: var(--muted); line-height: 1.4;
+  color: var(--muted); line-height: 1.4;
   font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis;
 }
 .cr-table .c-sel { overflow: hidden; text-overflow: ellipsis; }
 /* 格式列：第一行格式（`mp4` / `原始格式`，长了省略，完整值在 title），第二行媒体类型 */
 .cr-table .c-fmt .fmt { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.cr-table .sub { font-size: 0.78rem; color: var(--muted); line-height: 1.4; }
-/* 日期与占用：数字、单位、时分秒同一字号，只靠颜色区分。用 `.cr-table` 前缀限住作用范围，
-   权限管理页那几列是按 0.84em / 0.86em 量好宽度的，不能跟着变。 */
-.cr-table .dt-t { font-size: inherit; }
-.cr-table .bytes-u { font-size: inherit; }
+.cr-table .sub { color: var(--muted); line-height: 1.4; }
 /* 操作列：和占用列之间留 20px，两个表头不挤成一块；三个槽位单行不折 */
 .cr-table .c-ops { padding-left: 20px; padding-right: 8px; }
 .cr-table th.c-ops { padding-left: 22px; }
@@ -1659,7 +1657,7 @@ td.zero .bytes-u { color: inherit; }
 .prog-bar > i { display: block; height: 100%; border-radius: 999px; background: var(--accent); }
 .prog-bar.tone-bad > i { background: #a4271c; }
 .prog-bar.tone-idle > i { background: var(--muted); }
-.prog-sub { font-size: 0.76rem; color: var(--muted); white-space: nowrap; }
+.prog-sub { color: var(--muted); white-space: nowrap; }
 .prog-sub.bad { color: #a4271c; }
 @media (prefers-color-scheme: dark) {
   .prog-bar.tone-bad > i { background: #ef9a9a; }
@@ -1746,7 +1744,7 @@ td.zero .bytes-u { color: inherit; }
 .ex-table .t-main.open { display: block; -webkit-line-clamp: none; overflow: visible; }
 .ex-table .t-sub {
   display: block;
-  font-size: 0.78rem; color: var(--muted); line-height: 1.4;
+  color: var(--muted); line-height: 1.4;
   font-variant-numeric: tabular-nums;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
@@ -1774,10 +1772,6 @@ td.zero .bytes-u { color: inherit; }
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 
-/* 发起时间：年月日与时分秒**同字号、同字重、同颜色**。
-   `.dt-t` 全局是「小一号 + 灰色」，那是给表格里的精确时间戳用的；
-   这一列右侧已经有「14 小时前」承担"次要信息"的角色，时间本身再拆成两档就是三种视觉重量。 */
-.ex-table .dt-t { font-size: inherit; color: inherit; }
 .ex-table .e-at .sub { margin-top: 1px; }
 
 /* 操作列：与占用列之间留 12px（原来 20px）。这一列要并排两个按钮，
@@ -2249,7 +2243,6 @@ td.zero .bytes-u { color: inherit; }
   .tts-model-name-scroll { display: block; max-width: 100%; white-space: nowrap; overflow-x: auto; scrollbar-width: thin; }
 .tts-model-name-scroll::-webkit-scrollbar { height: 6px; }
 .tts-model-name-scroll::-webkit-scrollbar-thumb { background: var(--line); border-radius: 3px; }
-.tts-model-mono { font-size: .82rem !important; }
   .tts-toolbar .seg { flex-wrap: wrap; height: auto; max-width: 100%; }
   .tts-toolbar .seg-btn { flex: 1 1 auto; padding: 4px 8px; }
 }
@@ -2394,7 +2387,7 @@ td.zero .bytes-u { color: inherit; }
 .tts-model-row > div { min-width: 0; overflow: hidden; font-size: .9rem; line-height: 1.4; }
 .tts-model-clamp { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
 .tts-model-num, .tts-model-head > :first-child { text-align: center; }
-.tts-model-num { color: var(--muted); font-size: .82rem !important; font-variant-numeric: tabular-nums; }
+.tts-model-num { color: var(--muted); font-variant-numeric: tabular-nums; }
 .tts-model-row > div[data-full]:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .tts-model-head { background: var(--bg); color: var(--muted); font-weight: 650; font-size: .82rem; height: 34px; }
 .tts-model-head > div { font-size: .82rem; }
@@ -2402,15 +2395,15 @@ td.zero .bytes-u { color: inherit; }
 .tts-model-name-scroll { display: block; max-width: 100%; white-space: nowrap; overflow-x: auto; scrollbar-width: thin; }
 .tts-model-name-scroll::-webkit-scrollbar { height: 6px; }
 .tts-model-name-scroll::-webkit-scrollbar-thumb { background: var(--line); border-radius: 3px; }
-.tts-model-mono { font-family: var(--mono); font-size: .86rem !important; }
+.tts-model-mono { font-family: var(--mono); }
 .tts-model-table .tts-tag { margin-inline-start: 6px; }
 .tts-tag { padding: 1px 6px; border-radius: 5px; background: var(--hover); color: var(--muted); font-size: .7rem; font-weight: 650; white-space: nowrap; }
 .tts-tag-good { color: var(--tts-good); background: var(--tts-good-bg); }
-.tts-model-missing { display: block; margin-top: 2px; color: var(--tts-wait); font-size: .74rem; font-weight: 500; }
+.tts-model-missing { display: block; margin-top: 2px; color: var(--tts-wait); }
 
 /* 模型下载：字节数只来自工作机实测；没有总大小时用原生 indeterminate 进度条。 */
 .tts-dl-cell { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }
-.tts-dl { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; font-size: .82rem; }
+.tts-dl { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }
 .tts-dl-bar { width: 64px; height: 6px; flex: none; }
 .tts-dl-done { color: var(--tts-good); }
 .tts-dl-error { color: var(--tts-danger); }
