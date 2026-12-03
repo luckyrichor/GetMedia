@@ -317,10 +317,11 @@ sqlite3 "file:路径.db?mode=ro&immutable=1" "…"
 | 接口 | `GET/POST /v2/agent/keys`、`DELETE /v2/agent/keys/{id}`、`POST|PUT /v2/agent/keys/{id}/models`、`PUT /v2/agent/model`；`GET /v2/agent/status` 扩成含 `server_ready` / `limit` / `selection` / `keys` / `providers` / `can_edit_cap` |
 | 密钥安全 | 只存 `CredentialVault` 密文（`GETMEDIA_CRED_KEY`），接口只回 `key_hint`（首尾各 4 位，如 `sk-t…1234`）；日志只记平台与异常类型；只接受 `https` + `Bearer` 的 OpenAI 兼容地址 |
 | 额度 | 管理员不限次（仍记账）；完整版用服务端密钥按 `llm_daily_cap`（默认 200，0 = 关闭）；**自有密钥不计次**。`llm_daily_cap` 进了 `limits.SPECS`，写 `limits.json` 并就地生效，Agent 页上管理员可改（非管理员看不到输入框） |
-| 模型切换 | 页面上一个「切换模型」下拉，列出当前密钥支持的模型，选中即 `PUT /v2/agent/model`；添加密钥时没填模型会自动 `GET {base}/models`，拉不到就提示手填 |
-| 页面 | 删掉 `对话式找作品…` 引导语与「当前是规则应答」提示；顶部只留「添加 API Key（N）」按钮与「切换模型」下拉。密钥列表与添加表单都在弹窗里（右上角叉关闭），只显示首尾掩码；管理员在「今日调用」卡上点「修改」改完整版上限（与概览页同一套弹窗） |
+| 模型切换 | 页面上一个「切换模型」下拉，列出当前密钥支持的模型，选中即 `PUT /v2/agent/model`；添加密钥时没填模型会自动 `GET {base}/models`，拉不到就提示手填。DeepSeek 那把实测只支持两个模型：`deepseek-flash`（DeepSeek-V4.1-Flash）、`deepseek-v4-pro`（DeepSeek-V4-Pro），两个都在 `GETMEDIA_LLM_MODELS` 里，下拉也都能选到 |
+| 页面 | 删掉 `对话式找作品…` 引导语与「当前是规则应答」提示；顶部只留「添加 API Key（N）」按钮与「切换模型」下拉（原来那句「当前使用服务端密钥 / 当前密钥：…」已删）。弹窗只做两件事：顶部一个「已保存的密钥」下拉看已有密钥（平台 + 首尾掩码 + 地址 + 模型 + 使用/刷新/手填/删除），下面「添加新的密钥」表单。**弹窗只能点右上角的叉关**（`maskClose={false}`）：里面有正在填的密钥，手一滑点到遮罩就得重填。平台下拉选完自动收起——原来它包在 `<label>` 里，点选项时 label 会把点击转发给触发按钮，把刚关掉的菜单又toggle开。管理员在「今日调用」卡上点「修改」改完整版上限（与概览页同一套弹窗） |
+| 提示 | 页面内所有提示（保存成功、调用失败）都是同一条 `TipBar`：右侧一个叉，**5 秒后自己消失**；弹窗里的回执走独立状态，显示在弹窗内而不是遮罩背后 |
 | 生产密钥 | 2026-12-03 实测 `~/.config/llm/` 三份：DeepSeek **可用**（`deepseek-flash` / `deepseek-v4-pro`）、腾讯 tokenhub **可用**（`hy4-flash`）、火山方舟 **不可用**（`AccountOverdueError` 欠费）。`/etc/getmedia/llm.env` 已配 DeepSeek，`llm_daily_cap` 默认 200 |
-| 测试 | pytest **927 passed / 60 skipped**（新增 `test_agent_keys.py` 13 例）、vitest **398**、管理台首包 gzip **87.4 KB**（上限 90，余量 2.6 KB） |
+| 测试 | pytest **927 passed / 60 skipped**（新增 `test_agent_keys.py` 13 例）、vitest **402**、管理台首包 gzip **87.8 KB**（上限 90，余量 2.2 KB） |
 
 ## 7. 踩过的坑（省时间用）
 

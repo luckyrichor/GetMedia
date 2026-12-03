@@ -65,30 +65,51 @@ describe('提取 Agent', () => {
   test('没有密钥时如实说明，并显示今日用量与上限', async () => {
     server(ownerRoutes({ [STATUS]: { json: statusOf() }, [CONVS]: { json: { conversations: [] } }, [MEMS]: { json: { memories: [] } } }));
     mount('/agent');
-    await until(() => text().includes('还没有可用的密钥'));
+    await until(() => text().includes('3 / 200'));
 
-    expect(text()).toContain('3 / 200');
     expect(text()).toContain('未配置');
     // 旧的"对话式找作品…"引导语与"当前是规则应答"提示都已删掉
     expect(text()).not.toContain('对话式找作品');
     expect(text()).not.toContain('当前是规则应答');
+    // 「当前使用服务端密钥 / 当前密钥：…」那句也删了，密钥情况进弹窗看
+    expect(text()).not.toContain('当前使用服务端密钥');
+    expect(text()).not.toContain('还没有可用的密钥');
     expect(text()).toContain('还没有会话');
   });
 
-  test('模型生效时显示当前模型，并标出"使用中"', async () => {
+  test('对话区只剩输入框：没有空状态块、没有快捷键提示、占位是一句话', async () => {
+    server(ownerRoutes({ [STATUS]: { json: statusOf() }, [CONVS]: { json: { conversations: [] } }, [MEMS]: { json: { memories: [] } } }));
+    mount('/agent');
+    await until(() => document.querySelector('.composer textarea') !== null);
+
+    const box = document.querySelector('.composer textarea') as HTMLTextAreaElement;
+    expect(box.getAttribute('placeholder')).toBe('发一句话开始');
+    // 「发一句话开始」原来是上方一块空状态区域，现在只剩输入框里的占位
+    expect(document.querySelector('.empty')).toBeNull();
+    expect(text()).not.toContain('Ctrl');
+    expect(text()).not.toContain('粘贴 Cookie');
+    expect(text()).not.toContain('说一句你要什么');
+  });
+
+  test('模型生效时显示当前模型，切换模型下拉列出全部模型', async () => {
     server(ownerRoutes({
       [STATUS]: { json: statusOf({
-        engine: 'model', models: ['doubao-a', 'doubao-b'], server_ready: true,
-        selection: { source: 'server', key_id: null, model: 'doubao-a' },
+        engine: 'model', models: ['deepseek-flash', 'deepseek-v4-pro'], server_ready: true,
+        selection: { source: 'server', key_id: null, model: 'deepseek-flash' },
         limit: { unlimited: false, cap: 200, used: 0, reason: 'tier' },
       }) },
       [CONVS]: { json: { conversations: [] } },
       [MEMS]: { json: { memories: [] } },
     }));
     mount('/agent');
-    await until(() => text().includes('doubao-a'));
+    await until(() => text().includes('deepseek-flash'));
     expect(text()).toContain('当前模型');
     expect(text()).toContain('已配置');
+
+    // 服务端给了几个模型，下拉里就得有几个（DeepSeek 这两把都在）
+    await click(document.querySelector('button[aria-label="切换模型"]')!);
+    const opts = Array.from(document.querySelectorAll('[role="option"]')).map((li) => li.textContent?.trim());
+    expect(opts).toEqual(['deepseek-flash', 'deepseek-v4-pro']);
   });
 
   test('管理员看到的是完整版每日上限，而不是"不限次"', async () => {
@@ -145,6 +166,14 @@ describe('提取 Agent', () => {
     await click(button('添加 API Key'));
     await until(() => document.querySelector('input[type="password"]') !== null);
 
+    // 这个弹窗只负责"加一把新的"：顶部那个"已添加 N 个"不再出现在这里
+    expect(text()).not.toContain('已添加');
+    // 括号里的「Bearer 头」也去掉了
+    expect(text()).toContain('只支持 OpenAI 兼容接口');
+    expect(text()).not.toContain('Bearer');
+    // 平台的提示语（「模型名填接入点 ID」）已删
+    expect(text()).not.toContain('模型名填接入点 ID');
+
     const pw = document.querySelector('input[type="password"]') as HTMLInputElement;
     await act(async () => {
       pw.value = 'sk-test-abcdefgh1234';
@@ -157,7 +186,90 @@ describe('提取 Agent', () => {
     expect(post.body).toMatchObject({
       provider: 'openai', base_url: 'https://api.openai.com/v1', api_key: 'sk-test-abcdefgh1234',
     });
+    // 回执落在弹窗里（不是遮罩背后），并且带一个关闭按钮
     await until(() => text().includes('已保存'));
+    expect(document.querySelector('.modal .alert-tip .alert-x')).not.toBeNull();
+  });
+
+  test('密钥弹窗：点遮罩不关，只有右上角的叉能关；平台下拉选完自己收起', async () => {
+    server(ownerRoutes({
+      [STATUS]: { json: statusOf() },
+      [CONVS]: { json: { conversations: [] } },
+      [MEMS]: { json: { memories: [] } },
+    }));
+    mount('/agent');
+    await until(() => text().includes('添加 API Key'));
+    await click(button('添加 API Key'));
+    await until(() => document.querySelector('.modal') !== null);
+
+    // 点到弹窗外面：不能消失（里面有正在填的密钥，手一滑就得重填）
+    await click(document.querySelector('.modal-mask')!);
+    expect(document.querySelector('.modal')).not.toBeNull();
+
+    // 平台下拉选完就收起来，不留在那里挡着下面的输入框
+    await choose('平台', '自定义（OpenAI 兼容）');
+    expect(document.querySelectorAll('[role="option"]').length).toBe(0);
+    expect((document.querySelector('button[aria-label="平台"]') as HTMLButtonElement).textContent)
+      .toContain('自定义');
+
+    // 右上角的叉才是出口
+    await click(document.querySelector('.modal-x')!);
+    expect(document.querySelector('.modal')).toBeNull();
+  });
+
+  test('页面提示条：右侧有关闭按钮，点掉就没了', async () => {
+    server(ownerRoutes({
+      [STATUS]: { json: statusOf({
+        tier: 'admin', can_edit_cap: true, calls_today: 0, daily_cap: 200,
+        limit: { unlimited: true, cap: 0, used: 0, reason: 'admin' },
+      }) },
+      [CONVS]: { json: { conversations: [] } },
+      [MEMS]: { json: { memories: [] } },
+      'PUT /v2/admin/limits': { json: { values: {}, ranges: {}, overrides: [] } },
+    }));
+    mount('/agent');
+    await until(() => text().includes('0 / 200'));
+
+    await click(button('修改'));
+    await until(() => text().includes('修改完整版每日上限'));
+    await click(button('保存'));
+    await until(() => text().includes('完整版每日上限已保存'));
+
+    const tip = document.querySelector('.alert-tip')!;
+    expect(tip.querySelector('.alert-x')).not.toBeNull();
+    await click(tip.querySelector('.alert-x')!);
+    expect(text()).not.toContain('完整版每日上限已保存');
+  });
+
+  test('页面提示条：5 秒后自己消失', async () => {
+    // `shouldAdvanceTime` 让假计时器跟着真实时间走：`until` 里那个 5ms 的轮询还能用，
+    // 而 `advanceTimersByTime` 又能一步拨到 5 秒，不必真等。
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      server(ownerRoutes({
+        [STATUS]: { json: statusOf({
+          tier: 'admin', can_edit_cap: true, calls_today: 0, daily_cap: 200,
+          limit: { unlimited: true, cap: 0, used: 0, reason: 'admin' },
+        }) },
+        [CONVS]: { json: { conversations: [] } },
+        [MEMS]: { json: { memories: [] } },
+        'PUT /v2/admin/limits': { json: { values: {}, ranges: {}, overrides: [] } },
+      }));
+      mount('/agent');
+      await until(() => text().includes('0 / 200'));
+      await click(button('修改'));
+      await until(() => text().includes('修改完整版每日上限'));
+      await click(button('保存'));
+      await until(() => text().includes('完整版每日上限已保存'));
+
+      // 只拨计时器，不去等真的 5 秒
+      await act(async () => { vi.advanceTimersByTime(4999); });
+      expect(text()).toContain('完整版每日上限已保存');
+      await act(async () => { vi.advanceTimersByTime(1); });
+      expect(text()).not.toContain('完整版每日上限已保存');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   test('切换模型：下拉框里选完提交 source 与模型名', async () => {
@@ -177,7 +289,7 @@ describe('提取 Agent', () => {
     expect(calls.find((c) => c.path === '/v2/agent/model')!.body).toEqual({ source: 'server', model: 'doubao-a' });
   });
 
-  test('自有密钥：显示首尾掩码，模型进下拉框', async () => {
+  test('自有密钥：掩码进弹窗的下拉，模型进「切换模型」', async () => {
     server(ownerRoutes({
       [STATUS]: { json: statusOf({
         engine: 'model', keys: [KEY], selection: { source: 'own', key_id: 7, model: 'gpt-4o-mini' },
@@ -187,9 +299,16 @@ describe('提取 Agent', () => {
       [MEMS]: { json: { memories: [] } },
     }));
     mount('/agent');
-    await until(() => text().includes('当前密钥：OpenAI sk-t…1234'));
+    await until(() => text().includes('gpt-4o-mini'));
+
     // 下拉框里就是这个密钥的模型
     await choose('切换模型', 'gpt-4o-mini');
+
+    // 已保存的密钥不摆在页面上，进弹窗从下拉里看：只有首尾几位
+    await click(button('添加 API Key（1）'));
+    await until(() => text().includes('已保存的密钥'));
+    expect(text()).toContain('sk-t…1234');
+    expect(text()).not.toContain('sk-test-abcdefgh1234');
   });
 
   test('发消息：带上会话号，回来刷新会话列表与消息', async () => {

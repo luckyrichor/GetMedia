@@ -10,6 +10,7 @@
 - 12-02 起的新增能力：语音合成目标流水线（翻唱 / 训练 / 试转 / 混音，模型下载由 Windows Worker 执行）、管理台「格式转换」（FFmpeg 串行转换，批量上传共用目标格式，schema v28 `convert_jobs` / v29 `sources_json`）、表格分页与列宽可拖、媒体库取流错误可见。细节见 HANDOVER §6.7–§6.9。
 - 本机测试复核（2026-12-03）：vitest **393**（24 文件）、pytest **914 passed / 60 skipped**。
 - 同日 Agent 页支持用户自带模型密钥（schema v31 `agent_api_keys` / `agent_prefs`）：管理员不限次、完整版按每日上限（Agent 页可改）、自有密钥不计次；管理台产物 `index-CtFqI043.js` / `style-CY-NZUo-.css`（首包 gzip 87.4 KB）。测试：pytest **927**、vitest **398**。
+- 同日 Agent 页交互收尾：密钥弹窗只能点右上角的叉关（遮罩不再关闭），顶部「已添加 N 个」删掉、改成一个「已保存的密钥」下拉查看已有密钥；表单四个输入框字号从浏览器默认 13px 提到 15px；对话区去掉「发一句话开始」空状态块、快捷键提示与 placeholder 里的括号；页面内提示统一带关闭按钮并在 5 秒后自动消失（弹窗内的回执显示在弹窗里）。生产 `/etc/getmedia/llm.env` 的 DeepSeek 实测只支持 `deepseek-flash`、`deepseek-v4-pro` 两个模型，都在切换下拉里。管理台 `index-BN22KuM5.js` / `style-BB1aF-DB.css`（首包 gzip 87.8 KB）。测试：vitest **402**。
 
 
 > **这份文件是流水账式的里程碑记录。** 想知道「现在是什么版本、下一步做什么」，

@@ -3016,3 +3016,36 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
 .tag.st-bad { color: #a4271c; border-color: currentColor; }
 .tag.st-ignored { color: var(--muted); }
 @media (prefers-color-scheme: dark) { .tag.st-bad { color: #f0a49c; } }
+
+/* ============================================================================
+   Agent 页：可关闭的提示条 + 「添加密钥」表单
+   ========================================================================== */
+/* 提示条：左边文字，右边一个叉。文案可能很长（密钥校验失败的原文），
+   所以文字列 `flex: 1` 且允许换行，叉始终贴右上角，不跟着文字一起被挤走。 */
+.alert-tip { display: flex; align-items: flex-start; gap: 10px; }
+.alert-text { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.alert-x {
+  flex: none; display: inline-flex; align-items: center; justify-content: center;
+  width: 22px; height: 22px; margin: -2px -4px 0 0; padding: 0;
+  border: 0; border-radius: 6px; background: transparent;
+  color: var(--muted); cursor: pointer; line-height: 1;
+}
+.alert-x:hover { background: var(--hover); color: var(--text); }
+
+/* 弹窗里那把已保存密钥的详情：浅底 + 细边，和下面的「添加新的密钥」分开 */
+.agent-key-detail {
+  background: var(--bg); border: 1px solid var(--line); border-radius: var(--radius);
+  padding: 10px 12px; margin: 0 0 12px;
+}
+.agent-key-detail .kv-grid { margin: 0 0 2px; }
+.agent-key-detail .kv-grid > .wide { grid-column: 1 / -1; }
+
+/* 这几个框没有 `type="text"`（默认就是 text），上面那条按属性选择器的规则选不到，
+   会退回浏览器默认的 13px——看起来比旁边的说明字还小。这里统一成正文 15px，
+   和页面里其它输入框一致；标签也一起提一档。 */
+.agent-key-form .field > span, .agent-key-field > span { font-size: 0.875rem; }
+.agent-key-form input {
+  font: inherit; font-size: 0.9375rem; color: var(--text); background: var(--bg);
+  border: 1px solid var(--line); border-radius: 8px; padding: 7px 10px; width: 100%;
+}
+.agent-key-form input::placeholder { color: var(--muted); }

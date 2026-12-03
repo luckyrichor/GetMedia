@@ -230,6 +230,8 @@ python3 tools/scan_forbidden.py heavy android/app/src/main android/app/src/free 
 
 ## 更新日志
 
+- 2026-12-03：Agent 页交互收尾。密钥弹窗改成**只有右上角的叉能关**（`maskClose={false}`，遮罩点了不消失）；顶部「已添加 N 个」那句删掉，换成一个「已保存的密钥」下拉——选一把就能看平台、首尾掩码、接口地址、模型列表，以及使用 / 刷新模型 / 手填 / 删除。表单四个输入框原来没有 `type="text"`，按属性写的输入框样式选不到，字号退到浏览器默认 13px；现在统一成正文 15px（标签 14px）。对话区删掉「发一句话开始」空状态块、`Ctrl/⌘ + Enter` 提示与 placeholder 里的括号（只剩「发一句话开始」）。页面内所有提示收成同一个 `TipBar`：右侧带关闭按钮，5 秒自动消失；弹窗里的回执用独立状态，显示在弹窗里而不是遮罩背后。平台下拉原来包在 `<label>` 里，点选项时 label 会把点击转发给触发按钮、把刚关掉的菜单又 toggle 开，改成 `<div class="field">` 后选完自动收起。生产 DeepSeek 实测只支持 `deepseek-flash`（V4.1-Flash）与 `deepseek-v4-pro`（V4-Pro），两个都在「切换模型」下拉里。测试：vitest 402、管理台首包 gzip 87.8 KB（上限 90）。
+
 - 2026-12-03：Agent 页支持**用户自带模型密钥**。服务端 `GETMEDIA_LLM_API_KEY` 没配（生产就是这种）时，完整版与管理员都能在页面填自己的 OpenAI 兼容密钥（平台 + Base URL + API Key + 模型），密钥走 `GETMEDIA_CRED_KEY` 保险箱只存密文、接口只回首尾各 4 位（如 `sk-t…1234`）；添加后可自动 `GET /models` 拉列表或手填，选中后按该密钥调用、**不计次**。额度口径：管理员不限次；完整版用服务端密钥时按每日上限（`llm_daily_cap`，新增到 `/v2/admin/limits` 与 `limits.json`，Agent 页上管理员可改，默认 200，0 = 关闭）；自有密钥不计次。新增 schema v31（`agent_api_keys` / `agent_prefs`）、`server/getmedia/agent_keys.py`、`/v2/agent/keys*` 与 `PUT /v2/agent/model`；页面删掉「对话式找作品…」引导语与「当前是规则应答」提示；添加密钥收进弹窗，模型用下拉切换，管理员在「今日调用」卡上点「修改」改完整版上限。生产已用 DeepSeek 配好服务端密钥（火山账户欠费、腾讯可用但未接入）。测试：pytest 927 passed / 60 skipped、vitest 398、管理台首包 gzip 87.4 KB（上限 90）。
 
 - 2026-12-03：管理台格式转换页的保存成功提示增加右侧关闭按钮，并在显示 5 秒后自动收起。直接保存和手动确认保存共用提示规则，确认及文件清理协议沿用。发布和回退记录见本机 `docs/STATUS.local.md`。

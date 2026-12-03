@@ -13,10 +13,49 @@ import {
 } from '../api';
 import { ACTION } from '../labels';
 import { Select } from '../select';
-import { Empty, ErrorBox, fmtTime, Loading, Modal, NumUnit, relTime } from '../ui';
+import { ErrorBox, fmtTime, Loading, Modal, NumUnit, relTime } from '../ui';
 
 const providerLabel = (status: AgentStatus | null, id: string) =>
   status?.providers.find((p) => p.id === id)?.label ?? id;
+
+/** 提示条停留时长：保存完就没人再看的回执，5 秒够读完一行字。 */
+const TIP_MS = 5000;
+
+interface Tip { kind: 'info' | 'warn'; text: string }
+
+/** 页面里的提示条：右侧一个关闭按钮，到点自己消失。
+ *
+ *  这一页的提示都是"刚做完一件小事"的回执（存了上限、加了密钥），不是需要长期盯着的结果；
+ *  一直挂在顶上会把下面的卡片和会话往下推，而用户往往已经滚到别处了。想早点收掉就点那个叉。
+ */
+function TipBar({ tip, onClose }: { tip: Tip; onClose: () => void }) {
+  return (
+    <div class={`alert ${tip.kind} small alert-tip`} role="status">
+      <span class="alert-text">{tip.text}</span>
+      <button type="button" class="alert-x" aria-label="关闭提示" title="关闭" onClick={onClose}>
+        <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true">
+          <path d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor"
+                stroke-width="2" stroke-linecap="round" />
+        </svg>
+      </button>
+    </div>
+  );
+}
+
+/** 一条提示的生命周期：`say` 换文案（同文案再叫一次也重新计时），到点或点叉就清掉。 */
+function useTip() {
+  const [tip, setTip] = useState<Tip | null>(null);
+  useEffect(() => {
+    if (!tip) return;
+    const timer = window.setTimeout(() => setTip(null), TIP_MS);
+    return () => window.clearTimeout(timer);
+  }, [tip]);
+  return {
+    tip,
+    say: (kind: Tip['kind'], text: string) => setTip({ kind, text }),
+    clear: () => setTip(null),
+  };
+}
 
 export function AgentPage() {
   const [status, setStatus] = useState<AgentStatus | null>(null);
@@ -27,17 +66,20 @@ export function AgentPage() {
   const [detailErr, setDetailErr] = useState('');
   const [draft, setDraft] = useState('');
   const [busy, setBusy] = useState(false);
-  const [err, setErr] = useState('');
-  const [notice, setNotice] = useState('');
   const [memories, setMemories] = useState<Memory[]>([]);
   const [memKey, setMemKey] = useState('');
   const [memVal, setMemVal] = useState('');
   const bottom = useRef<HTMLDivElement | null>(null);
+  // 页面级提示 / 弹窗内提示分开：弹窗里的回执要显示在弹窗里，不能落在遮罩背后
+  const page = useTip();
+  const keyTip = useTip();
 
   // 添加密钥的子页面（弹窗）与表单
   const [keyModal, setKeyModal] = useState(false);
   const [form, setForm] = useState({ provider: 'openai', base_url: 'https://api.openai.com/v1',
                                      api_key: '', label: '', models: '' });
+  // 弹窗里正在查看哪一把已保存的密钥（空 = 跟着列表第一把走）
+  const [viewKeyId, setViewKeyId] = useState<number | null>(null);
   // 某把密钥还没有模型时，手动填模型名
   const [manualFor, setManualFor] = useState<number | null>(null);
   const [manualText, setManualText] = useState('');
@@ -61,7 +103,7 @@ export function AgentPage() {
     try {
       setConvs(await ownerApi.conversations());
     } catch (e) {
-      setErr(messageFor(e));
+      page.say('warn', messageFor(e));
     }
   }
 
@@ -69,7 +111,7 @@ export function AgentPage() {
     try {
       setMemories(await ownerApi.memories());
     } catch (e) {
-      setErr(messageFor(e));
+      page.say('warn', messageFor(e));
     }
   }
 
@@ -98,7 +140,7 @@ export function AgentPage() {
     const message = draft.trim();
     if (!message) return;
     setBusy(true);
-    setErr('');
+    page.clear();
     try {
       const out = await ownerApi.chat(message, curId);
       setDraft('');
@@ -106,7 +148,7 @@ export function AgentPage() {
       await open(out.conversation_id);
       await loadStatus();
     } catch (e) {
-      setErr(messageFor(e));
+      page.say('warn', messageFor(e));
     } finally {
       setBusy(false);
     }
@@ -114,13 +156,13 @@ export function AgentPage() {
 
   async function newConv() {
     setBusy(true);
-    setErr('');
+    page.clear();
     try {
       const c = await ownerApi.newConversation('');
       await loadConvs();
       await open(c.id);
     } catch (e) {
-      setErr(messageFor(e));
+      page.say('warn', messageFor(e));
     } finally {
       setBusy(false);
     }
@@ -129,7 +171,7 @@ export function AgentPage() {
   async function dropConv(c: Conversation) {
     if (!confirm(`删除会话「${c.title || '未命名'}」？消息会一起删掉，记忆不受影响。`)) return;
     setBusy(true);
-    setErr('');
+    page.clear();
     try {
       await ownerApi.dropConversation(c.id);
       if (curId === c.id) {
@@ -138,7 +180,7 @@ export function AgentPage() {
       }
       await loadConvs();
     } catch (e) {
-      setErr(messageFor(e));
+      page.say('warn', messageFor(e));
     } finally {
       setBusy(false);
     }
@@ -147,18 +189,18 @@ export function AgentPage() {
   async function saveMemory() {
     const key = memKey.trim();
     if (!key) {
-      setErr('记忆的键不能为空');
+      page.say('warn', '记忆的键不能为空');
       return;
     }
     setBusy(true);
-    setErr('');
+    page.clear();
     try {
       await ownerApi.putMemory(key, memVal);
       setMemKey('');
       setMemVal('');
       await loadMemories();
     } catch (e) {
-      setErr(messageFor(e));
+      page.say('warn', messageFor(e));
     } finally {
       setBusy(false);
     }
@@ -166,12 +208,12 @@ export function AgentPage() {
 
   async function dropMemory(m: Memory) {
     setBusy(true);
-    setErr('');
+    page.clear();
     try {
       await ownerApi.dropMemory(m.key);
       await loadMemories();
     } catch (e) {
-      setErr(messageFor(e));
+      page.say('warn', messageFor(e));
     } finally {
       setBusy(false);
     }
@@ -185,8 +227,7 @@ export function AgentPage() {
 
   async function submitKey() {
     setBusy(true);
-    setErr('');
-    setNotice('');
+    keyTip.clear();
     try {
       const models = form.models.split(/[,，\s]+/).map((m) => m.trim()).filter(Boolean);
       const out = await ownerApi.agentAddKey({
@@ -194,12 +235,14 @@ export function AgentPage() {
         label: form.label.trim(), models,
       });
       setForm((f) => ({ ...f, api_key: '', label: '', models: '' }));
-      setNotice(out.warning
-        ? `密钥已保存，但没能自动拿到模型列表：${out.warning}`
-        : `已保存「${providerLabel(status, out.key.provider)}」的密钥，可以在「切换模型」里选了。`);
+      setViewKeyId(out.key.id);
+      keyTip.say(out.warning ? 'warn' : 'info',
+        out.warning
+          ? `密钥已保存，但没能自动拿到模型列表：${out.warning}`
+          : `已保存「${providerLabel(status, out.key.provider)}」的密钥，可以在「切换模型」里选了。`);
       await loadStatus();
     } catch (e) {
-      setErr(messageFor(e));
+      keyTip.say('warn', messageFor(e));
     } finally {
       setBusy(false);
     }
@@ -208,12 +251,13 @@ export function AgentPage() {
   /** 把某把密钥设为当前：模型先用它列表里的第一个。 */
   async function useKey(k: AgentKey) {
     setBusy(true);
-    setErr('');
+    keyTip.clear();
     try {
       await ownerApi.agentChooseModel({ source: 'own', key_id: k.id, model: k.models[0] ?? '' });
       await loadStatus();
+      keyTip.say('info', `已切到「${providerLabel(status, k.provider)}」的密钥。`);
     } catch (e) {
-      setErr(messageFor(e));
+      keyTip.say('warn', messageFor(e));
     } finally {
       setBusy(false);
     }
@@ -222,13 +266,13 @@ export function AgentPage() {
   async function dropKey(k: AgentKey) {
     if (!confirm(`删除「${providerLabel(status, k.provider)}」的密钥？删掉后这条路上的模型就不能用了。`)) return;
     setBusy(true);
-    setErr('');
-    setNotice('');
+    keyTip.clear();
     try {
       await ownerApi.agentDeleteKey(k.id);
+      setViewKeyId(null);
       await loadStatus();
     } catch (e) {
-      setErr(messageFor(e));
+      keyTip.say('warn', messageFor(e));
     } finally {
       setBusy(false);
     }
@@ -236,14 +280,13 @@ export function AgentPage() {
 
   async function refreshModels(k: AgentKey) {
     setBusy(true);
-    setErr('');
-    setNotice('');
+    keyTip.clear();
     try {
       const out = await ownerApi.agentRefreshModels(k.id);
-      setNotice(`「${providerLabel(status, k.provider)}」拉到 ${out.models.length} 个模型。`);
+      keyTip.say('info', `「${providerLabel(status, k.provider)}」拉到 ${out.models.length} 个模型。`);
       await loadStatus();
     } catch (e) {
-      setErr(messageFor(e));
+      keyTip.say('warn', messageFor(e));
     } finally {
       setBusy(false);
     }
@@ -252,18 +295,18 @@ export function AgentPage() {
   async function saveManualModels(k: AgentKey) {
     const models = manualText.split(/[,，\s]+/).map((m) => m.trim()).filter(Boolean);
     if (models.length === 0) {
-      setErr('至少填一个模型名');
+      keyTip.say('warn', '至少填一个模型名');
       return;
     }
     setBusy(true);
-    setErr('');
+    keyTip.clear();
     try {
       await ownerApi.agentSaveModels(k.id, models);
       setManualFor(null);
       setManualText('');
       await loadStatus();
     } catch (e) {
-      setErr(messageFor(e));
+      keyTip.say('warn', messageFor(e));
     } finally {
       setBusy(false);
     }
@@ -271,12 +314,12 @@ export function AgentPage() {
 
   async function chooseModel(sel: { source: 'server' | 'own'; key_id?: number | null; model: string }) {
     setBusy(true);
-    setErr('');
+    page.clear();
     try {
       await ownerApi.agentChooseModel(sel);
       await loadStatus();
     } catch (e) {
-      setErr(messageFor(e));
+      page.say('warn', messageFor(e));
     } finally {
       setBusy(false);
     }
@@ -294,7 +337,7 @@ export function AgentPage() {
       await ownerApi.setLimits({ llm_daily_cap: n });
       await loadStatus();
       setCapModal(false);
-      setNotice('完整版每日上限已保存。');
+      page.say('info', '完整版每日上限已保存。');
     } catch (e) {
       setCapErr(messageFor(e));
     } finally {
@@ -309,11 +352,8 @@ export function AgentPage() {
   // 「切换模型」下拉：有当前密钥就列它的模型，否则列服务端的
   const modelOptions = (currentKey ? currentKey.models : (status?.models ?? []))
     .map((m) => ({ value: m, label: m }));
-  const keyLabel = !status
-    ? ''
-    : currentKey
-      ? `当前密钥：${providerLabel(status, currentKey.provider)} ${currentKey.key_hint}`
-      : status.server_ready ? '当前使用服务端密钥' : '还没有可用的密钥';
+  // 弹窗里正在看的那把：没选过就落在第一把，删掉最后一把时自然变回空
+  const viewKey = status?.keys.find((k) => k.id === viewKeyId) ?? status?.keys[0] ?? null;
 
   return (
     <>
@@ -352,10 +392,10 @@ export function AgentPage() {
         </div>
       )}
 
-      {notice && <div class="alert info small">{notice}</div>}
+      {page.tip && <TipBar tip={page.tip} onClose={page.clear} />}
 
       {status && (
-        <div class="row-actions agent-tools">
+        <div class="row-actions">
           <button type="button" class="btn small" onClick={() => setKeyModal(true)}>
             添加 API Key{status.keys.length > 0 ? `（${status.keys.length}）` : ''}
           </button>
@@ -367,10 +407,8 @@ export function AgentPage() {
                       ? { source: 'own', key_id: status.selection.key_id, model: v }
                       : { source: 'server', model: v },
                   )} />
-          <span class="small muted">{keyLabel}</span>
         </div>
       )}
-
 
       <div class="split">
         <div class="col">
@@ -434,12 +472,6 @@ export function AgentPage() {
 
           {detailErr && <ErrorBox message={detailErr} retry={() => curId && void open(curId)} />}
           {!detail && !detailErr && curId && <Loading what="会话消息" />}
-          {!detail && !curId && (
-            <Empty>
-              <strong>发一句话开始</strong>
-              <p class="small muted">例如："把最近 20 条里时长超过 10 分钟的发我"。带作品链接时，服务端会直接建一条待领取动作。</p>
-            </Empty>
-          )}
 
           {detail && (
             <>
@@ -486,7 +518,7 @@ export function AgentPage() {
             <textarea
               rows={3}
               maxLength={4000}
-              placeholder="说一句你要什么…（不要粘贴 Cookie 或令牌）"
+              placeholder="发一句话开始"
               value={draft}
               onInput={(e) => setDraft((e.target as HTMLTextAreaElement).value)}
               onKeyDown={(e) => {
@@ -497,10 +529,8 @@ export function AgentPage() {
               <button type="button" class="btn" disabled={busy || !draft.trim()} onClick={() => void send()}>
                 {busy ? '等待回复…' : '发送'}
               </button>
-              <span class="small muted">Ctrl/⌘ + Enter 也能发</span>
             </div>
           </div>
-          {err && <div class="alert warn small">{err}</div>}
         </div>
       </div>
 
@@ -526,87 +556,118 @@ export function AgentPage() {
         </Modal>
       )}
 
+      {/* 这个弹窗只能靠右上角的叉关：里面有正在填的密钥，手一滑点到遮罩就得重填一遍。
+          Esc 仍然保留（对应手机端返回键，键盘用户的唯一退路）。 */}
       {keyModal && status && (
-        <Modal title="API Key" onClose={() => setKeyModal(false)} closeIcon>
-          <p class="small muted">
-            已添加 <strong>{status.keys.length}</strong> 个。密钥只以密文保存，这里只显示首尾几位。
-          </p>
+        <Modal title="API Key" onClose={() => setKeyModal(false)} closeIcon maskClose={false}>
+          {keyTip.tip && <TipBar tip={keyTip.tip} onClose={keyTip.clear} />}
 
-          {status.keys.length > 0 && (
-            <ul class="plain tight">
-              {status.keys.map((k) => (
-                <li class="mem">
-                  <span class="grow ellipsis" title={k.base_url}>
-                    <code>{k.key_hint}</code>
-                    <span class="small muted">
-                      {' '}· {providerLabel(status, k.provider)} · {k.models.length} 个模型
-                    </span>
-                    {k.last_error
-                      ? <span class="small" style="color:#a4271c"> · 上次失败：{k.last_error}</span>
-                      : null}
-                  </span>
-                  <button type="button" class="btn btn-ghost small" disabled={busy}
-                          onClick={() => void useKey(k)}>
-                    {status.selection.source === 'own' && status.selection.key_id === k.id ? '使用中' : '使用'}
-                  </button>
-                  <button type="button" class="btn btn-ghost small" disabled={busy}
-                          onClick={() => void refreshModels(k)}>刷新模型</button>
-                  <button type="button" class="btn btn-ghost small" disabled={busy}
-                          onClick={() => { setManualFor(k.id); setManualText(k.models.join(', ')); }}>
-                    手填
-                  </button>
-                  <button type="button" class="btn btn-ghost small" disabled={busy}
-                          onClick={() => void dropKey(k)}>删</button>
-                </li>
-              ))}
-            </ul>
-          )}
-
-          {manualFor != null && (
-            <div class="row-actions">
-              <input class="search" placeholder="模型名，逗号分隔" value={manualText}
-                     onInput={(e) => setManualText((e.target as HTMLInputElement).value)} />
-              <button type="button" class="btn small" disabled={busy}
-                      onClick={() => {
-                        const k = status.keys.find((x) => x.id === manualFor);
-                        if (k) void saveManualModels(k);
-                      }}>保存模型</button>
-              <button type="button" class="btn btn-ghost small" onClick={() => setManualFor(null)}>取消</button>
-            </div>
+          {status.keys.length > 0 ? (
+            <>
+              <div class="field agent-key-field">
+                <span>已保存的密钥</span>
+                <Select value={viewKey ? String(viewKey.id) : ''} ariaLabel="查看已保存的密钥"
+                        options={status.keys.map((k) => ({
+                          value: String(k.id),
+                          label: `${providerLabel(status, k.provider)} · ${k.key_hint}`,
+                        }))}
+                        onChange={(v) => { setViewKeyId(Number(v)); setManualFor(null); }} />
+              </div>
+              {viewKey && (
+                <div class="agent-key-detail">
+                  <div class="kv-grid">
+                    <div>
+                      <div class="kv-k">平台</div>
+                      <div class="kv-v">{providerLabel(status, viewKey.provider)}</div>
+                    </div>
+                    <div>
+                      <div class="kv-k">密钥</div>
+                      <div class="kv-v mono">{viewKey.key_hint}</div>
+                    </div>
+                    {/* 地址和模型名都长，占满整行，免得在中间断成两截 */}
+                    <div class="wide">
+                      <div class="kv-k">接口地址</div>
+                      <div class="kv-v mono">{viewKey.base_url}</div>
+                    </div>
+                    <div class="wide">
+                      <div class="kv-k">模型（{viewKey.models.length}）</div>
+                      <div class="kv-v">{viewKey.models.length > 0 ? viewKey.models.join('、') : '还没拿到，点「刷新模型」或手填'}</div>
+                    </div>
+                    {viewKey.label ? (
+                      <div>
+                        <div class="kv-k">备注</div>
+                        <div class="kv-v">{viewKey.label}</div>
+                      </div>
+                    ) : null}
+                    {viewKey.last_error ? (
+                      <div>
+                        <div class="kv-k">上次失败</div>
+                        <div class="kv-v text-bad">{viewKey.last_error}</div>
+                      </div>
+                    ) : null}
+                  </div>
+                  <div class="row-actions">
+                    <button type="button" class="btn small" disabled={busy}
+                            onClick={() => void useKey(viewKey)}>
+                      {status.selection.source === 'own' && status.selection.key_id === viewKey.id ? '使用中' : '使用'}
+                    </button>
+                    <button type="button" class="btn btn-ghost small" disabled={busy}
+                            onClick={() => void refreshModels(viewKey)}>刷新模型</button>
+                    <button type="button" class="btn btn-ghost small" disabled={busy}
+                            onClick={() => { setManualFor(viewKey.id); setManualText(viewKey.models.join(', ')); }}>
+                      手填模型
+                    </button>
+                    <button type="button" class="btn btn-ghost small" disabled={busy}
+                            onClick={() => void dropKey(viewKey)}>删除</button>
+                  </div>
+                  {manualFor === viewKey.id && (
+                    <div class="row-actions">
+                      <input class="search grow" placeholder="模型名，逗号分隔" value={manualText}
+                             onInput={(e) => setManualText((e.target as HTMLInputElement).value)} />
+                      <button type="button" class="btn small" disabled={busy}
+                              onClick={() => void saveManualModels(viewKey)}>保存模型</button>
+                      <button type="button" class="btn btn-ghost small" onClick={() => setManualFor(null)}>取消</button>
+                    </div>
+                  )}
+                </div>
+              )}
+            </>
+          ) : (
+            <p class="small muted">还没有密钥。填下面这一栏就能用上自己的模型。</p>
           )}
 
           <h3>添加新的密钥</h3>
           <div class="agent-key-form">
-            <label class="field">
+            <div class="field">
               <span>平台</span>
               <Select value={form.provider} ariaLabel="平台"
-                      options={status.providers.map((p) => ({ value: p.id, label: p.label, hint: p.hint }))}
+                      options={status.providers.map((p) => ({ value: p.id, label: p.label }))}
                       onChange={pickProvider} />
-            </label>
-            <label class="field">
+            </div>
+            <div class="field">
               <span>接口地址（OpenAI 兼容）</span>
               <input value={form.base_url} placeholder="https://…"
                      onInput={(e) => setForm((f) => ({ ...f, base_url: (e.target as HTMLInputElement).value }))} />
-            </label>
-            <label class="field">
+            </div>
+            <div class="field">
               <span>API Key</span>
               <input type="password" value={form.api_key} autocomplete="off" placeholder="sk-…"
                      onInput={(e) => setForm((f) => ({ ...f, api_key: (e.target as HTMLInputElement).value }))} />
-            </label>
-            <label class="field">
+            </div>
+            <div class="field">
               <span>模型（可选，逗号分隔；留空自动拉取）</span>
               <input value={form.models} placeholder="deepseek-flash, hy4-flash…"
                      onInput={(e) => setForm((f) => ({ ...f, models: (e.target as HTMLInputElement).value }))} />
-            </label>
-            <label class="field">
+            </div>
+            <div class="field">
               <span>备注（可选）</span>
               <input value={form.label} maxLength={60} placeholder="例如：自己的 DeepSeek"
                      onInput={(e) => setForm((f) => ({ ...f, label: (e.target as HTMLInputElement).value }))} />
-            </label>
+            </div>
             <div class="row-actions">
               <button type="button" class="btn small" disabled={busy || !form.api_key.trim()}
                       onClick={() => void submitKey()}>保存密钥</button>
-              <span class="small muted">只支持 OpenAI 兼容接口（Bearer 头）</span>
+              <span class="small muted">只支持 OpenAI 兼容接口</span>
             </div>
           </div>
         </Modal>
