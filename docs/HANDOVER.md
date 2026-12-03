@@ -122,7 +122,7 @@ ssh <别名> "sudo chown -R www-data:www-data /var/www/getmedia/owner"
   `docs/STATUS.local.md` 里能查到（**本文件不写主机信息，仓库是 public**）。
 - 公开页同理，目标是 `/var/www/getmedia/`（`base` 已经是 `/getmedia/`）。**不要动 owner 子目录。**
 - 忘 `chown` → 页面 403。
-- `/getmedia/owner/` 匿名 404 是 nginx `auth_request` 的**预期行为**，不是坏了。
+- 公开站改版上线后，管理台页面（含 TTS）的 `auth_request` 拒绝会返回 302 到公开登录页，管理台 API 与静态资源仍返回 404。发布时同时更新两个 Nginx 片段，运行 `nginx -t` 后重载，详见 [部署说明](../deploy/DEPLOY.md)。
 - 改完在 `docs/STATUS.local.md` 顶部加一节：起因 / 改动 / 部署（新产物名 + 备份目录）/ 验证。
 
 ### 4.2 服务端改动

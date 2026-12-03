@@ -7,6 +7,7 @@
 |---|---|---|
 | `nginx/getmedia-http.conf` | `/etc/nginx/conf.d/getmedia-http.conf` | http 级：免费路径白名单 `map`、限流 zone、专用 `log_format`。不含任何全局调优指令 |
 | `nginx/getmedia-prefix.conf` | `/etc/nginx/snippets/getmedia-prefix.conf` | `/getmedia/` 下全部路由；在 443 块里 include 这**一行** |
+| `nginx/getmedia-tts-page.conf` | `/etc/nginx/snippets/getmedia-tts-page.conf` | TTS 专用页面的管理员认证与登录跳转片段 |
 | `nginx/443-server-block.example.conf` | 不安装 | 示意那一行 include 放在哪 |
 | `logrotate/getmedia` | `/etc/logrotate.d/getmedia` | 访问日志单独成文件，保留 14 天 |
 | `systemd/getmedia-api.service` | `/etc/systemd/system/` | 单 worker、加固、`StateDirectory` |
@@ -32,7 +33,8 @@
 `test_deploy_nginx.py` 需要 nginx（沙箱里 `apt-get install nginx-light`）；没有 nginx 时整体跳过。
 它起一个真实 nginx 和一个假上游，在一个模拟的"共用 443 块"里 include 本目录的模板，验证：
 白名单、前缀剥离、`X-Forwarded-For` 覆盖、请求体大小、限流、静态回退、下载限制、
-访问日志不含 Cookie/会话头/查询串，以及不影响同一块里其他项目的路径与限流状态码。
+匿名/free 的普通与 TTS 管理页 302、两类 API 和静态资源 404、访问日志不含 Cookie/会话头/查询串，
+以及不影响同一块里其他项目的路径与限流状态码。
 
 ## 语音合成
 

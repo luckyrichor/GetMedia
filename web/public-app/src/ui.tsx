@@ -2,14 +2,14 @@ import type { ButtonHTMLAttributes, ComponentChildren } from 'preact';
 import { useEffect, useId, useRef, useState } from 'preact/hooks';
 
 /** 页面标题：同时设置 <title>，并把焦点放到 h1（切换页面时读屏用户能知道已跳转）。 */
-export function Page({ title, children, lead }: { title: string; children: ComponentChildren; lead?: ComponentChildren }) {
+export function Page({ title, children, lead, layout }: { title: string; children: ComponentChildren; lead?: ComponentChildren; layout?: 'form' | 'article' | 'home' }) {
   const h = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
     document.title = `${title} · GetMedia`;
     h.current?.focus({ preventScroll: true });
   }, [title]);
   return (
-    <section class="page">
+    <section class={layout ? `page page-${layout}` : 'page'}>
       <h1 ref={h} tabIndex={-1}>{title}</h1>
       {lead ? <p class="lead">{lead}</p> : null}
       {children}
@@ -114,11 +114,13 @@ export function Field({ label, value, onInput, type = 'text', hint, error, autoC
   );
 }
 
-export function Check({ checked, onChange, children }: { checked: boolean; onChange: (v: boolean) => void; children: ComponentChildren }) {
+export function Check({ checked, onChange, children, errorId }: {
+  checked: boolean; onChange: (v: boolean) => void; children: ComponentChildren; errorId?: string;
+}) {
   const id = useId();
   return (
     <div class="check">
-      <input id={id} type="checkbox" checked={checked} onChange={(e) => onChange((e.currentTarget as HTMLInputElement).checked)} />
+      <input id={id} type="checkbox" checked={checked} aria-invalid={errorId ? true : undefined} aria-describedby={errorId} onChange={(e) => onChange((e.currentTarget as HTMLInputElement).checked)} />
       <label for={id}>{children}</label>
     </div>
   );

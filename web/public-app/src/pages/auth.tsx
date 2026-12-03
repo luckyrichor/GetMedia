@@ -49,13 +49,15 @@ export function Register() {
   const pwErr = touched ? passwordProblem(pw, norm) : null;
   const pw2Err = touched && pw2 !== pw ? '两次输入的密码不一致' : null;
 
+  const agreementError = touched && !agree;
+
   async function submit(e: Event) {
     e.preventDefault();
     setTouched(true);
     setErr(null);
     if (loginNameProblem(norm) || passwordProblem(pw, norm) || pw !== pw2) return;
     if (needInvite && !invite.trim()) return setErr('当前需要邀请码才能注册，请填写邀请码');
-    if (!agree) return setErr('请先阅读并勾选同意《用户协议》和《隐私说明》');
+    if (!agree) return;
     const docs = legal.data;
     if (!docs) return setErr('协议文本还没有加载出来，请稍后再试');
     setBusy(true);
@@ -88,32 +90,26 @@ export function Register() {
   }
 
   return (
-    <Page title="注册账号" lead="账号用于登录、管理设备和联系作者。你的媒体文件只保存在自己的手机上。">
+    <Page title="注册账号" layout="form">
       {closed ? (
         <Alert kind="warn">
-          目前未开放自由注册。如果你有邀请码，仍然可以在下面填写后注册。
+          目前未开放自由注册，持有邀请码仍可注册。
         </Alert>
       ) : null}
       <form onSubmit={submit} noValidate>
         <Field label="登录名" value={name} onInput={setName} autoComplete="username" name="username" maxLength={64} required
-          hint="3–32 位小写字母、数字、下划线或连字符；注册后不能修改" error={nameErr} />
+          hint="3–32 位小写字母、数字、下划线或连字符，注册后不能修改" error={nameErr} />
         <Field label="密码" type="password" value={pw} onInput={setPw} autoComplete="new-password" name="new-password" maxLength={128} required
           hint="8–128 位，不能与登录名相同" error={pwErr} />
         <Field label="再次输入密码" type="password" value={pw2} onInput={setPw2} autoComplete="new-password" name="confirm-password" maxLength={128} required error={pw2Err} />
         {needInvite ? (
           <Field label="邀请码" value={invite} onInput={setInvite} autoComplete="off" name="invite" maxLength={64} required />
         ) : null}
-        <Check checked={agree} onChange={setAgree}><ConsentLabel /></Check>
-        {legal.data ? (
-          <p class="hint" data-testid="legal-versions">
-            用户协议 v{legal.data.user_agreement.version}（{legal.data.user_agreement.effective_date} 生效）·
-            隐私说明 v{legal.data.privacy_policy.version}（{legal.data.privacy_policy.effective_date} 生效）
-          </p>
-        ) : legal.error ? (
+        <Check checked={agree} onChange={setAgree} errorId={agreementError ? 'register-agreement-error' : undefined}><ConsentLabel /></Check>
+        {agreementError ? <p id="register-agreement-error" class="field-error" role="alert">请先勾选同意《用户协议》和《隐私说明》。</p> : null}
+        {legal.error ? (
           <Alert>无法加载协议文本：{messageFor(legal.error)} <button type="button" class="btn btn-link" onClick={legal.reload}>重试</button></Alert>
-        ) : (
-          <Spinner label="正在加载协议…" />
-        )}
+        ) : !legal.data ? <Spinner label="正在加载协议…" /> : null}
         {err ? <Alert>{err}</Alert> : null}
         <Button type="submit" busy={busy} disabled={!legal.data}>注册</Button>
       </form>
@@ -160,7 +156,7 @@ export function Login() {
       await api.login({ login_name: normalizeLoginName(name), password: pw, client: clientInfo(), evict_device_id: evict || undefined });
       const me = await s.refresh();
       if (wantOwner) {
-        // 登录成功但账号不是 owner：不跳 /owner/（那里只会回 404），就地说清楚
+        // 登录成功但账号不是 owner：不跳 /owner/，就地说清楚
         if (canUseConsole(me?.tier)) goOwner();
         return;
       }
@@ -180,10 +176,10 @@ export function Login() {
 
   if (authed && wantOwner && !canUseConsole(authed.tier)) {
     return (
-      <Page title="登录">
-        <Alert kind="warn">当前账号没有完整版权限，管理台不对外开放。手机应用和这个网页不受影响。</Alert>
+      <Page title="登录" layout="form">
+        <Alert kind="warn">当前账号没有完整版权限，无法进入管理台。</Alert>
         <p class="muted small">
-          如果登录错了账号，先到<Link to="/account">账户页</Link>退出，再用完整版或管理员账号登录。
+          请退出后用完整版或管理员账号登录。
         </p>
         <p>
           <Link to="/account">查看当前账号</Link>
@@ -193,7 +189,7 @@ export function Login() {
   }
 
   return (
-    <Page title="登录">
+    <Page title="登录" layout="form">
       {s.flash ? <Alert kind={s.flash.kind}>{s.flash.text}</Alert> : null}
       <form onSubmit={submit} noValidate>
         <Field label="登录名" value={name} onInput={setName} autoComplete="username" name="username" maxLength={64} required />

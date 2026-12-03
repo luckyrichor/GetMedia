@@ -1,18 +1,12 @@
-/** owner 认证壳：状态门（未登录 / 无权 / 已授权）+ 导航骨架。
- *
- * 门怎么判：只调 `GET /v2/config/owner`。
- *   404 → 边缘把"匿名"和"非 owner"都回成 404（对外不区分，也不承认管理台存在）：显示中性提示，不跳登录；
- *   401 → 未登录（只有没经过 nginx 时才可能出现，例如本地 dev）：给登录入口，页面不自动跳转；
- *   403 → 不是 owner（同上，应用自己回的状态）：说明原因，不把人绕回登录页；
- *   200 → 已授权：再取一次 `/account/me` 显示身份。
- * 边缘（nginx auth_request）与应用（require_tier）各自还有一层校验，这里只是第三层"体验"。
+/** 管理台认证壳。页面登录跳转由边缘处理；接口的 404 仍可能是正常的资源错误。
+ * 客户端只有在公开会话接口确认 401 后才提示会话已过期并返回登录页。
  */
 import type { ComponentChildren } from 'preact';
 import type { JSX } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { isApiError, messageFor } from '@shared/errors';
 import { isAdmin } from '@shared/api';
-import { LOGIN_URL, PUBLIC_BASE, ownerApi, type Me, type OwnerConfig } from './api';
+import { LOGIN_URL, PUBLIC_BASE, SESSION_EXPIRED_EVENT, checkOwnerSession, ownerApi, type Me, type OwnerConfig } from './api';
 import { Link, navigate, useRoute } from './router';
 import { prefetchLists } from './swr';
 import { Placeholder, sectionFor, visibleSections } from './sections';
@@ -73,7 +67,7 @@ function useGate(): { gate: Gate; retry: () => void } {
        *
        *  判定优先级沿用串行时的顺序：隐藏 > 未登录 > 无权限 > 其他错误，
        *  这样「两个都 404」和「404 + 401」都仍然落回「页面不存在」。 */
-      const [cfgR, meR] = await Promise.allSettled([ownerApi.config(), ownerApi.me()]);
+      const [cfgR, meR] = await ownerApi.enter();
       if (!alive) return;
       const errs = [cfgR, meR]
         .filter((r): r is PromiseRejectedResult => r.status === 'rejected')
@@ -378,6 +372,23 @@ function Missing() {
 
 export function App() {
   const { gate, retry } = useGate();
+  const [expired, setExpired] = useState(false);
+  useEffect(() => {
+    const onExpired = () => setExpired(true);
+    const onChunkError = () => { void checkOwnerSession(); };
+    window.addEventListener(SESSION_EXPIRED_EVENT, onExpired);
+    window.addEventListener('vite:preloadError', onChunkError);
+    return () => {
+      window.removeEventListener(SESSION_EXPIRED_EVENT, onExpired);
+      window.removeEventListener('vite:preloadError', onChunkError);
+    };
+  }, []);
+  useEffect(() => {
+    if (!expired) return;
+    const timer = window.setTimeout(goLogin, 900);
+    return () => window.clearTimeout(timer);
+  }, [expired]);
+
   useEffect(() => {
     // 从栏目页直接刷新时，路由已经在 URL 里；这里只保证首屏不滚到中间
     window.scrollTo(0, 0);
@@ -389,6 +400,16 @@ export function App() {
   useEffect(() => {
     if (gate.k === 'ready') prefetchLists();
   }, [gate.k]);
+
+  if (expired) return (
+    <Center>
+      <div role="alert">
+        <h1>登录已过期</h1>
+        <p class="lead">正在前往登录页…</p>
+      </div>
+      <a class="btn" href={LOGIN_URL}>去登录</a>
+    </Center>
+  );
 
   switch (gate.k) {
     case 'loading':

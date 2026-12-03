@@ -17,6 +17,7 @@ export interface SessionCtx {
   state: SessionState;
   config: Config | null;
   configError: boolean;
+  reloadConfig(): void;
   /** 重新向服务端确认登录状态；返回最新账号信息，未登录返回 null */
   refresh(): Promise<Me | null>;
   logout(): Promise<void>;
@@ -67,13 +68,18 @@ export function SessionProvider({ children }: { children: ComponentChildren }) {
     }
   }, []);
 
-  useEffect(() => {
-    void refresh();
+  const reloadConfig = useCallback(() => {
+    setConfigError(false);
     api.config().then(
       (c) => setConfig(c),
       () => setConfigError(true),
     );
-  }, [refresh]);
+  }, []);
+
+  useEffect(() => {
+    void refresh();
+    reloadConfig();
+  }, [refresh, reloadConfig]);
 
   // 已登录时每天最多上报一次活跃（服务端也会去重）；失败不打扰用户
   useEffect(() => {
@@ -101,8 +107,8 @@ export function SessionProvider({ children }: { children: ComponentChildren }) {
   }, []);
 
   const value = useMemo<SessionCtx>(
-    () => ({ state, config, configError, refresh, logout, fail, pendingRecovery, setPendingRecovery, flash, setFlash }),
-    [state, config, configError, refresh, logout, fail, pendingRecovery, flash],
+    () => ({ state, config, configError, reloadConfig, refresh, logout, fail, pendingRecovery, setPendingRecovery, flash, setFlash }),
+    [state, config, configError, reloadConfig, refresh, logout, fail, pendingRecovery, flash],
   );
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }

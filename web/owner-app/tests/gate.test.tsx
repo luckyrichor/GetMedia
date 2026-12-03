@@ -67,6 +67,29 @@ describe('owner 认证壳', () => {
     expect(callKeys().sort()).toEqual(['GET /account/me', 'GET /v2/config/owner']);
   });
 
+  test.each([true, false])('工作期间的 API 404：统一探测会话，过期=%s', async (expired) => {
+    let initialized = false;
+    server({
+      'GET /v2/config/owner': { json: CONFIG },
+      'GET /account/me': () => initialized && expired ? { status: 401 } : { json: ME },
+      'GET /v2/tracks': { status: 404 },
+      'GET /v2/extraction-jobs': { json: { jobs: [] } },
+      'GET /v2/creators/jobs': { json: { jobs: [] } },
+    });
+    mount();
+    await until(() => text().includes('owner1'));
+    initialized = true;
+    await click(Array.from(document.querySelectorAll('nav a')).find((element) => element.textContent?.trim() === '媒体库')!);
+    await until(() => callKeys().filter((key) => key === 'GET /account/me').length > 1);
+    if (expired) {
+      await until(() => text().includes('登录已过期'));
+      expect(document.querySelector('a[href*="next=%2Fowner%2F"]')).not.toBeNull();
+    } else {
+      expect(text()).not.toContain('登录已过期');
+      expect(text()).toContain('owner1');
+    }
+  });
+
   test('非 owner（403）：说明原因，不把人绕回登录页', async () => {
     server({
       'GET /v2/config/owner': { status: 403, json: { detail: '需要完整版权限', code: 'forbidden_tier' } },

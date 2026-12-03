@@ -1,4 +1,4 @@
-import { useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import { api } from '@shared/api';
 import { clientInfo } from '@shared/clientinfo';
 import { formatBytes, shortId } from '@shared/format';
@@ -34,12 +34,34 @@ export function imageProblem(files: File[]): string | null {
 
 const newKey = () => crypto.randomUUID();
 
+// Decode the local image directly, so the preview works with the site's same-origin image policy.
+function Thumbnail({ file }: { file: File }) {
+  const canvas = useRef<HTMLCanvasElement>(null);
+  useEffect(() => {
+    let mounted = true;
+    if (typeof createImageBitmap === 'function') {
+      void createImageBitmap(file, { resizeWidth: 160, resizeHeight: 160 }).then((image) => {
+        try {
+          if (mounted) canvas.current?.getContext('2d')?.drawImage(image, 0, 0);
+        } finally {
+          image.close();
+        }
+      }).catch(() => undefined);
+    }
+    return () => { mounted = false; };
+  }, [file]);
+  return <canvas ref={canvas} width={160} height={160} role="img" aria-label={file.name} />;
+}
+
 export function Contact() {
   const s = useSession();
   const [category, setCategory] = useState('bug');
   const [text, setText] = useState('');
   const [contact, setContact] = useState('');
   const [files, setFiles] = useState<File[]>([]);
+  const [dragOver, setDragOver] = useState(false);
+  const [uploadError, setUploadError] = useState<string | null>(null);
+  const input = useRef<HTMLInputElement>(null);
   const [withDiag, setWithDiag] = useState(true);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -47,13 +69,20 @@ export function Contact() {
   // 同一份内容重试时沿用同一个幂等键：第一次其实已送达只是响应丢了，也不会重复入库
   const [key, setKey] = useState(newKey);
 
-  const imgErr = imageProblem(files);
+  function appendFiles(incoming: File[]) {
+    if (busy || !incoming.length) return;
+    const next = [...files, ...incoming];
+    const problem = imageProblem(next);
+    setUploadError(problem);
+    if (!problem) setFiles(next);
+  }
 
   async function submit(e: Event) {
     e.preventDefault();
     setErr(null);
     if (!text.trim()) return setErr('请填写要反馈的内容');
-    if (imgErr) return setErr(imgErr);
+    const problem = imageProblem(files);
+    if (problem) return setErr(problem);
     const form = new FormData();
     form.set('text', text.trim());
     form.set('category', category);
@@ -71,6 +100,7 @@ export function Contact() {
       setText('');
       setContact('');
       setFiles([]);
+      setUploadError(null);
       setKey(newKey());
     } catch (ex) {
       setErr(s.fail(ex));
@@ -81,7 +111,7 @@ export function Contact() {
 
   if (sent) {
     return (
-      <Page title="联系作者">
+      <Page title="联系作者" layout="form">
         <Alert kind="ok">已收到你的反馈，编号 <code data-testid="feedback-id">{shortId(sent)}</code>。谢谢！</Alert>
         <Button variant="secondary" onClick={() => setSent(null)}>再写一条</Button>
       </Page>
@@ -89,7 +119,7 @@ export function Contact() {
   }
 
   return (
-    <Page title="联系作者" lead="遇到问题、有建议，或想提出账号数据的更正、删除请求，都可以在这里写。">
+    <Page title="联系作者" layout="form" lead="问题、建议、账号数据更正或删除请求，都可以在这里写。">
       <form onSubmit={submit} noValidate>
         <div class="field">
           <label for="fb-cat">类别</label>
@@ -99,36 +129,57 @@ export function Contact() {
         </div>
         <div class="field">
           <label for="fb-text">内容</label>
-          <textarea id="fb-text" rows={7} maxLength={MAX_TEXT} value={text} required
-            onInput={(e) => setText((e.currentTarget as HTMLTextAreaElement).value)} />
-          <p class="hint" data-testid="counter">{[...text].length} / {MAX_TEXT}</p>
+          <div class="feedback-text">
+            <textarea id="fb-text" rows={5} maxLength={MAX_TEXT} value={text} required
+              onInput={(e) => setText(e.currentTarget.value)} />
+            <span class="small muted feedback-count" data-testid="counter">{[...text].length} / {MAX_TEXT}</span>
+          </div>
         </div>
         <div class="field">
           <label for="fb-contact">联系方式（选填）</label>
-          <input id="fb-contact" type="text" maxLength={MAX_CONTACT} value={contact} autoComplete="off"
+          <input id="fb-contact" type="text" maxLength={MAX_CONTACT} value={contact} autoComplete="off" placeholder="邮箱或其他联系方式"
             onInput={(e) => setContact((e.currentTarget as HTMLInputElement).value)} />
-          <p class="hint">只会写在反馈正文里，不会被当作已验证的联系方式；不想留可以不填。</p>
         </div>
         <div class="field">
-          <label for="fb-img">图片（选填，最多 {MAX_IMAGES} 张）</label>
-          <input id="fb-img" type="file" accept={IMAGE_TYPES.join(',')} multiple
-            onChange={(e) => setFiles(Array.from((e.currentTarget as HTMLInputElement).files ?? []))} />
-          <p class="hint">JPEG、PNG、WebP，单张 ≤ 5 MB，合计 ≤ 12 MB。图片会在服务器上重新编码并去除位置等元数据。</p>
-          {files.length ? (
-            <ul class="files">
-              {files.map((f, i) => (
-                <li key={`${f.name}-${i}`}>
-                  <span>{f.name} <small class="muted">（{formatBytes(f.size)}）</small></span>
-                  <button type="button" class="btn btn-link" onClick={() => setFiles(files.filter((_, j) => j !== i))}>移除</button>
-                </li>
-              ))}
-            </ul>
-          ) : null}
-          {imgErr ? <p class="field-error">{imgErr}</p> : null}
+          <label for="fb-img">图片（选填）</label>
+          <input id="fb-img" ref={input} type="file" hidden accept={IMAGE_TYPES.join(',')} multiple disabled={busy}
+            onChange={(e) => {
+              appendFiles(Array.from(e.currentTarget.files ?? []));
+              e.currentTarget.value = '';
+            }} />
+          <div class={dragOver ? 'feedback-drop is-dragging' : 'feedback-drop'}
+            onDragOver={(e) => { e.preventDefault(); if (!busy) setDragOver(true); }}
+            onDragLeave={(e) => {
+              if (!(e.relatedTarget instanceof Node) || !e.currentTarget.contains(e.relatedTarget)) setDragOver(false);
+            }}
+            onDrop={(e) => {
+              e.preventDefault();
+              setDragOver(false);
+              appendFiles(Array.from(e.dataTransfer?.files ?? []));
+            }}>
+            {files.length > 0 ? (
+              <ul class="feedback-thumbnails">
+                {files.map((f, i) => (
+                  <li key={`${f.name}-${f.lastModified}-${i}`}>
+                    <Thumbnail file={f} />
+                    <button type="button" class="btn thumbnail-remove" disabled={busy} aria-label={`移除 ${f.name}`}
+                      onClick={() => { setFiles(files.filter((_, j) => i !== j)); setUploadError(null); }}>×</button>
+                  </li>
+                ))}
+              </ul>
+            ) : null}
+            <div class="feedback-drop-actions">
+              <Button type="button" variant="secondary" disabled={busy || files.length >= MAX_IMAGES}
+                onClick={() => input.current?.click()}>{files.length ? '添加图片' : '选择或拖入图片'}</Button>
+              <span class="small muted">{files.length} / {MAX_IMAGES}</span>
+            </div>
+          </div>
+          <p class="hint">JPEG、PNG、WebP，单张 ≤ 5 MB</p>
+          {uploadError ? <p class="field-error" role="alert">{uploadError}</p> : null}
         </div>
-        <Check checked={withDiag} onChange={setWithDiag}>附带诊断信息（网页版本、系统、浏览器大类、语言），帮助定位问题</Check>
+        <Check checked={withDiag} onChange={setWithDiag}>附带诊断信息（网页版本、系统、浏览器、语言）</Check>
         {err ? <Alert>{err}</Alert> : null}
-        <Button type="submit" busy={busy} disabled={Boolean(imgErr)}>提交</Button>
+        <Button type="submit" busy={busy}>提交</Button>
       </form>
     </Page>
   );

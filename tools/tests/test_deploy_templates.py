@@ -97,9 +97,9 @@ def test_snippet_locations_cover_expected_paths():
     assert set(locations()) == {
         "= /getmedia", "= /getmedia/api/v2/feedback", "^~ /getmedia/api/", "^~ /getmedia/download/",
         "^~ /getmedia/assets/", "^~ /getmedia/",
-        # P6 新增：owner 通道 + 内部探测 + 统一 404 + owner 静态页（P5b）
+        # owner 页面跳登录，API 与静态资源仍统一 404
         "^~ /getmedia/owner/api/", "= /_getmedia_owner_check",
-        "^~ /getmedia/owner/", "@gm_owner_hidden",
+        "^~ /getmedia/owner/assets/", "^~ /getmedia/owner/", "@gm_owner_hidden", "@gm_owner_login",
         "= /_getmedia_tts_check", "= /getmedia/owner/tts", "^~ /getmedia/owner/tts/",
         "^~ /getmedia/owner/api/v2/tts/",
     }
@@ -478,16 +478,35 @@ def test_owner_page_is_gated_and_separate_from_public_root():
     assert "auth_request /_getmedia_owner_check;" in owner
     assert "alias /var/www/getmedia/owner/;" in owner
     assert "/var/www/getmedia/public/" not in owner
-    # 匿名与非 owner 都回 404，且不跳登录（跳转等于承认"这里需要登录"）
-    assert "error_page 401 403 = @gm_owner_hidden;" in owner
+    # 匿名与非 owner 的页面请求都跳固定登录地址，不回显原请求参数
+    assert "error_page 401 403 = @gm_owner_login;" in owner
     assert "auth_request_set $gm_owner_status $upstream_status;" not in owner
-    assert "login" not in re.sub(r"#.*", "", owner)
+    login = locations()["@gm_owner_login"]
+    assert "absolute_redirect off;" in login
+    assert "return 302 /getmedia/login?next=%2Fowner%2F;" in login
+    assert "$uri" not in login and "$request_uri" not in login and "$args" not in login
     hidden = locations()["@gm_owner_hidden"]
     assert "return 404;" in hidden
     # 隐藏页不能自带状态码/内容提示
     assert "X-GM-Owner" not in hidden and "application/json" not in hidden
     # 前端路由回退，且回退目标仍在本 location 内（会再次过 auth_request）
     assert "try_files $uri $uri/ /getmedia/owner/index.html;" in owner
+
+
+def test_owner_assets_stay_hidden_instead_of_redirecting():
+    assets = locations()["^~ /getmedia/owner/assets/"]
+    assert "auth_request /_getmedia_owner_check;" in assets
+    assert "error_page 401 403 = @gm_owner_hidden;" in assets
+    assert "try_files $uri =404;" in assets
+    assert "@gm_owner_login" not in assets
+
+
+def test_tts_page_redirects_but_tts_api_stays_hidden():
+    for name in ("= /getmedia/owner/tts", "^~ /getmedia/owner/tts/"):
+        assert "error_page 401 403 = @gm_owner_login;" in locations()[name]
+    api = locations()["^~ /getmedia/owner/api/v2/tts/"]
+    assert "error_page 401 403 = @gm_owner_hidden;" in api
+    assert "@gm_owner_login" not in api
 
 
 def test_owner_api_prefix_wins_over_owner_page_prefix():

@@ -10,8 +10,8 @@
 - **不打印密钥**：读 `/proc/<pid>/environ` 时只数每个键出现了几次（0/1），值一个字节都不输出。
 - **可重复**：随机路径每次不同，检查之间无先后依赖，跑多少遍结果一致（会话过期除外）。
 
-覆盖：健康检查、公开页与公开配置、匿名/free/owner 对 owner 通道与 `/getmedia/owner/` 的 404/200、
-nginx 四个 location（三个入口）、密钥是否加载、TLS 证书到期日。
+覆盖：健康检查、公开页与公开配置、匿名/free 的普通与 TTS 管理页 302、两类 owner API 404、
+owner 页面与 API 200、nginx location、密钥是否加载、TLS 证书到期日。
 
 用法：
 
@@ -60,7 +60,11 @@ PASS, FAIL, SKIP = "PASS", "FAIL", "SKIP"
 
 BASE_PREFIX = "/getmedia"
 OWNER_PROBE = f"{BASE_PREFIX}/owner/api/v2/config/owner"
+TTS_PROBE = f"{BASE_PREFIX}/owner/api/v2/tts/tasks"
 OWNER_PAGE = f"{BASE_PREFIX}/owner/"
+OWNER_DEEP_PAGE = f"{BASE_PREFIX}/owner/creators"
+TTS_PAGE = f"{BASE_PREFIX}/owner/tts"
+LOGIN_LOCATION = f"{BASE_PREFIX}/login?next=%2Fowner%2F"
 PUBLIC_CONFIG = f"{BASE_PREFIX}/api/v2/config"
 PUBLIC_HEALTH = f"{BASE_PREFIX}/api/health"
 PUBLIC_ME = f"{BASE_PREFIX}/api/account/me"
@@ -103,7 +107,7 @@ class NetError(Exception):
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    """不跟随跳转：302 要能被看见（未登录访问管理台不该出现跳转）。"""
+    """不跟随跳转：必须直接核对管理台的 302 与 Location。"""
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: D102 - 标准签名
         return None
@@ -221,44 +225,54 @@ def check_public(c: Client) -> list[Check]:
 
 
 def check_owner_hidden(c: Client, label: str, cookie: str | None) -> list[Check]:
-    """匿名或 free：owner 通道与页面都必须是 404，且与"真不存在"逐字节一致。"""
+    """匿名或 free：页面跳固定登录地址；普通与 TTS API 都保持无特征 404。"""
     out: list[Check] = []
     try:
-        api = c.get(OWNER_PROBE, cookie=cookie)
-        page = c.get(OWNER_PAGE, cookie=cookie)
+        apis = {
+            "owner API": c.get(OWNER_PROBE, cookie=cookie),
+            "TTS API": c.get(TTS_PROBE, cookie=cookie),
+        }
+        pages = {
+            "管理台页面": c.get(OWNER_PAGE, cookie=cookie),
+            "管理台深链接": c.get(OWNER_DEEP_PAGE, cookie=cookie),
+            "TTS 页面": c.get(TTS_PAGE, cookie=cookie),
+        }
     except NetError as exc:
         return [Check(f"{label}：owner 通道", FAIL, str(exc))]
 
-    bad_headers = [h for h in ("x-gm-owner", "location", "www-authenticate") if api.header(h)]
-    looks_json = "json" in api.header("content-type")
-    leaked = [w for w in ("owner", "登录", "管理台") if w.encode().lower() in api.body.lower()]
-    api_ok = api.status == 404 and not bad_headers and not looks_json and not leaked
-    detail = f"HTTP {api.status}"
-    if bad_headers:
-        detail += f"，多余响应头 {bad_headers}"
-    if looks_json:
-        detail += "，返回了 JSON"
-    if leaked:
-        detail += f"，响应体出现 {leaked}"
-    out.append(Check(f"{label}：owner API 返回 404", PASS if api_ok else FAIL, detail))
+    for name, api in apis.items():
+        bad_headers = [h for h in ("x-gm-owner", "location", "www-authenticate") if api.header(h)]
+        looks_json = "json" in api.header("content-type")
+        leaked = [w for w in ("owner", "登录", "管理台") if w.encode().lower() in api.body.lower()]
+        api_ok = api.status == 404 and not bad_headers and not looks_json and not leaked
+        detail = f"HTTP {api.status}"
+        if bad_headers:
+            detail += f"，多余响应头 {bad_headers}"
+        if looks_json:
+            detail += "，返回了 JSON"
+        if leaked:
+            detail += f"，响应体出现 {leaked}"
+        out.append(Check(f"{label}：{name} 返回 404", PASS if api_ok else FAIL, detail))
 
     # 与另一个"边缘自己 return 404"的响应对比：状态码与响应体必须逐字节一致。
     # 注意不能用 /getmedia/<随机>：公开页有 SPA 回退（try_files … /index.html），那里会返回 200。
     try:
         probe = f"{BASE_PREFIX}/api/not-a-real-path-{secrets.token_hex(6)}"
         ghost = c.get(probe, cookie=cookie)
+        api = apis["owner API"]
         same = ghost.status == api.status and ghost.body == api.body
         out.append(Check(f"{label}：404 与白名单外路径一致", PASS if same else FAIL,
                          f"owner={api.status}/{len(api.body)}B  参照={ghost.status}/{len(ghost.body)}B"))
     except NetError as exc:
         out.append(Check(f"{label}：404 与白名单外路径一致", SKIP, str(exc)))
 
-    redirects = page.status in (301, 302, 303, 307, 308)
-    out.append(Check(
-        f"{label}：管理台页面 404 且不跳登录",
-        PASS if page.status == 404 and not redirects else FAIL,
-        f"HTTP {page.status}" + (f"  Location={page.header('location')}" if redirects else ""),
-    ))
+    for name, page in pages.items():
+        location = page.header("location")
+        page_ok = page.status == 302 and location == LOGIN_LOCATION
+        out.append(Check(
+            f"{label}：{name}跳登录", PASS if page_ok else FAIL,
+            f"HTTP {page.status}  Location={location or '无'}",
+        ))
     return out
 
 
@@ -379,15 +393,18 @@ def check_nginx() -> list[Check]:
         "owner API /getmedia/owner/api/": "location ^~ /getmedia/owner/api/",
         "owner 页面 /getmedia/owner/": "location ^~ /getmedia/owner/",
         "404 兜底 @gm_owner_hidden": "location @gm_owner_hidden",
+        "302 兜底 @gm_owner_login": "location @gm_owner_login",
         "边缘探针 /_getmedia_owner_check": "location = /_getmedia_owner_check",
+        "TTS 探针 /_getmedia_tts_check": "location = /_getmedia_tts_check",
     }
     missing = [name for name, token in need.items() if token not in dump]
     probes = dump.count("auth_request /_getmedia_owner_check;")
     hidden = "location @gm_owner_hidden" in dump and "return 404;" in dump.split("location @gm_owner_hidden", 1)[-1][:200]
-    ok = not missing and probes >= 2 and hidden
+    login = "location @gm_owner_login" in dump and "return 302 /getmedia/login?next=%2Fowner%2F;" in dump
+    ok = not missing and probes >= 3 and hidden and login
     return [Check("nginx：三入口", PASS if ok else FAIL,
-                  "四个 location 就位  auth_request×%d  404 兜底=%s%s" % (
-                      probes, "是" if hidden else "否",
+                  "location 就位  auth_request×%d  404 兜底=%s  302 兜底=%s%s" % (
+                      probes, "是" if hidden else "否", "是" if login else "否",
                       "  缺：" + ",".join(missing) if missing else ""))]
 
 
@@ -496,7 +513,7 @@ def run(plan: Plan) -> list[Check]:
             out.append(Check("free：tier 匹配", FAIL, f"这个 Cookie 的 tier 是 {tier}，不是 free"))
         out += check_owner_hidden(client, "free", plan.free_cookie)
     else:
-        out.append(Check("free：owner 通道 404", SKIP, "未提供 --free-cookie"))
+        out.append(Check("free：owner 页面与 API", SKIP, "未提供 --free-cookie"))
 
     if plan.owner_cookie:
         ident, tier = check_identity(client, "owner", plan.owner_cookie)

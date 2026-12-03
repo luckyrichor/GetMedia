@@ -1,10 +1,10 @@
 import { useState } from 'preact/hooks';
-import { api, canRedeemInvite, canUseConsole, isAdmin, type Device } from '@shared/api';
+import { api, canRedeemInvite, canUseConsole, type Device } from '@shared/api';
 import { messageFor } from '@shared/errors';
 import { formatDateTime } from '@shared/format';
 import { normalizeLoginName, passwordProblem } from '@shared/validate';
 import { useAsync } from '../hooks';
-import { Link, href, navigate } from '../router';
+import { href, navigate } from '../router';
 import { useSession } from '../session';
 import { Alert, Button, Check, Field, Page, Spinner } from '../ui';
 
@@ -14,37 +14,20 @@ export function Account() {
   if (!me) return null;
   return (
     <Page title="账号与安全">
-      <div class="card">
-        <p><strong>登录名</strong>：<span data-testid="login-name">{me.login_name}</span></p>
-        <p><strong>账号类型</strong>：<span data-testid="tier">{tierLabel(me.tier)}</span>
-          {me.tier !== 'free' && me.tier_expires_at
-            ? <span class="muted">（有效期至 {formatDateTime(me.tier_expires_at)}）</span>
-            : null}
-        </p>
-        <p class="muted">需要联系作者时，请使用「<Link to="/contact">联系作者</Link>」。</p>
-      </div>
-      {canUseConsole(me.tier) ? (
-        <div class="card">
-          <h2>管理台</h2>
-          <p class="muted">
-            {isAdmin(me.tier) ? '这个账号是管理员。' : '这个账号有完整版权限。'}
-            管理台是单独的页面，进去要重新加载一次。
-          </p>
-          {/* 管理台是独立构建，必须整页跳转；用 <a> 而不是 SPA 的 <Link> */}
-          <a href={href('/owner/')}>进入管理台</a>
+      <section class="card account-identity">
+        <span class="avatar" aria-hidden="true">{[...me.login_name][0]?.toUpperCase()}</span>
+        <div class="account-name">
+          <strong data-testid="login-name">{me.login_name}</strong>
+          <span class="badge" data-testid="tier">{tierLabel(me.tier)}</span>
+          {me.tier !== 'free' && me.tier_expires_at ? (
+            <div class="small muted">有效期至 {formatDateTime(me.tier_expires_at)}</div>
+          ) : null}
         </div>
-      ) : null}
+        {canUseConsole(me.tier) ? <a class="btn btn-primary" href={href('/owner/')}>进入管理台</a> : null}
+      </section>
       {canRedeemInvite(me.tier, me.tier_expires_at) ? <RedeemInvite onDone={() => void s.refresh()} /> : null}
       <Devices />
       <ChangePassword />
-      <div class="card">
-        <h2>协议</h2>
-        <p><Link to="/legal/user-agreement">用户协议</Link> · <Link to="/legal/privacy-policy">隐私说明</Link></p>
-      </div>
-      <div class="card">
-        <h2>退出登录</h2>
-        <Button variant="secondary" onClick={() => void s.logout().then(() => navigate('/', true))}>退出当前设备</Button>
-      </div>
       <DeleteAccount />
     </Page>
   );
@@ -75,18 +58,18 @@ function Devices() {
   return (
     <div class="card">
       <h2>登录的设备</h2>
-      <p class="muted">手机应用最多 5 台，网页最多 3 个。看到不认识的设备，请退出它并修改密码。</p>
+      <p class="muted">手机最多 5 台，网页最多 3 个。看到不认识的设备，请退出并修改密码。</p>
       {list.loading && !list.data ? <Spinner /> : null}
       {list.error ? <Alert>{s.fail(list.error)}</Alert> : null}
       {list.data ? (
         <ul class="devices">
           {list.data.map((d) => (
             <li key={d.id}>
-              <div>
+              <div class="device-name">
                 <strong>{d.device || '未命名设备'}</strong>
                 {d.current ? <span class="badge">当前设备</span> : null}
                 <div class="muted small">
-                  {d.channel === 'web' ? '网页' : '手机应用'}{d.app_version ? ` ${d.app_version}` : ''} · 登录于 {formatDateTime(d.created_at)} · 最近使用 {formatDateTime(d.last_used_at)}
+                  {d.channel === 'web' ? '网页' : '手机应用'}{d.app_version ? ` ${d.app_version}` : ''} · 最近使用 {recentDeviceTime(d.last_used_at)}
                 </div>
               </div>
               {!d.current ? (
@@ -147,17 +130,19 @@ function ChangePassword() {
   }
 
   return (
-    <form class="card" onSubmit={submit} noValidate>
-      <h2>修改密码</h2>
-      <p class="muted">修改成功后，其他设备会退出登录，当前设备保持登录。</p>
-      <input type="text" name="username" value={login} autoComplete="username" readOnly hidden aria-hidden="true" tabIndex={-1} />
-      <Field label="当前密码" type="password" value={oldPw} onInput={setOld} autoComplete="current-password" name="current-password" maxLength={256} />
-      <Field label="新密码" type="password" value={pw} onInput={setPw} autoComplete="new-password" name="new-password" maxLength={128} error={pwErr} hint="8–128 位，不能与登录名相同" />
-      <Field label="再次输入新密码" type="password" value={pw2} onInput={setPw2} autoComplete="new-password" name="confirm-password" maxLength={128} error={pw2Err} />
-      {ok ? <Alert kind="ok">密码已修改，其他设备已退出登录。</Alert> : null}
-      {err ? <Alert>{err}</Alert> : null}
-      <Button type="submit" busy={busy}>修改密码</Button>
-    </form>
+    <details class="card account-details">
+      <summary>修改密码</summary>
+      <form onSubmit={submit} noValidate>
+        <p class="muted">修改成功后，其他设备会退出登录，当前设备保持登录。</p>
+        <input type="text" name="username" value={login} autoComplete="username" readOnly hidden aria-hidden="true" tabIndex={-1} />
+        <Field label="当前密码" type="password" value={oldPw} onInput={setOld} autoComplete="current-password" name="current-password" maxLength={256} />
+        <Field label="新密码" type="password" value={pw} onInput={setPw} autoComplete="new-password" name="new-password" maxLength={128} error={pwErr} hint="8–128 位，不能与登录名相同" />
+        <Field label="再次输入新密码" type="password" value={pw2} onInput={setPw2} autoComplete="new-password" name="confirm-password" maxLength={128} error={pw2Err} />
+        {ok ? <Alert kind="ok">密码已修改，其他设备已退出登录。</Alert> : null}
+        {err ? <Alert>{err}</Alert> : null}
+        <Button type="submit" busy={busy}>修改密码</Button>
+      </form>
+    </details>
   );
 }
 
@@ -191,7 +176,7 @@ function DeleteAccount() {
   }
 
   return (
-    <details class="card danger-zone">
+    <details class="card account-details danger-zone">
       <summary>注销账号</summary>
       <form onSubmit={submit} noValidate>
         <p>
@@ -206,6 +191,18 @@ function DeleteAccount() {
       </form>
     </details>
   );
+}
+
+function recentDeviceTime(seconds: number): string {
+  const date = new Date(seconds * 1000);
+  const today = new Date();
+  const yesterday = new Date();
+  yesterday.setDate(yesterday.getDate() - 1);
+  const day = date.toDateString();
+  const label = day === today.toDateString() ? '今天' : day === yesterday.toDateString() ? '昨天'
+    : `${date.getMonth() + 1}月${date.getDate()}日`;
+  const time = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+  return `${label} ${time.format(date)}`;
 }
 
 function tierLabel(tier: string): string {

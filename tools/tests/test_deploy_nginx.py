@@ -189,13 +189,18 @@ def site(tmp_path):
     up.stop()
 
 
+LOGIN_LOCATION = "/getmedia/login?next=%2Fowner%2F"
+
+
 @pytest.mark.parametrize("path", ["/getmedia/owner/tts", "/getmedia/owner/tts/", "/getmedia/owner/tts?task=1"])
 def test_tts_deep_link_requires_designated_admin(site, path):
-    for cookie, expected in (("gm_tier=admin", 200), ("gm_tier=owner", 404),
-                             ("gm_tier=other-admin", 404), ("", 404)):
-        status, _, body = site.req("GET", path, headers={"Cookie": cookie})
+    for cookie, expected in (("gm_tier=admin", 200), ("gm_tier=owner", 302),
+                             ("gm_tier=other-admin", 302), ("", 302)):
+        status, headers, body = site.req("GET", path, headers={"Cookie": cookie})
         assert status == expected
         assert (b"GM-OWNER" in body) == (expected == 200)
+        if expected == 302:
+            assert headers["location"] == LOGIN_LOCATION
         assert site.hits()[-1]["path"] == "/v2/tts/access"
 
 
@@ -367,34 +372,43 @@ def test_other_projects_in_the_same_server_block_are_unaffected(site):
     assert 503 in codes and 429 not in codes
 
 
-# ---------------------------------------------------------------- owner 通道：一律 404
-OWNER_PATHS = [
+# ---------------------------------------------------------------- owner 页面跳登录，API 与资源保持 404
+OWNER_PAGE_PATHS = [
     "/getmedia/owner/",                       # 管理台首页
     "/getmedia/owner/index.html",
     "/getmedia/owner/creators",               # 前端路由的深链接
-    "/getmedia/owner/api/v2/config/owner",    # 接口通道
+]
+OWNER_API_PATHS = [
+    "/getmedia/owner/api/v2/config/owner",    # 普通接口通道
     "/getmedia/owner/api/v2/tracks",
+    "/getmedia/owner/api/v2/tts/tasks",        # TTS 专用接口通道
 ]
 
 
-@pytest.mark.parametrize("path", OWNER_PATHS)
-def test_anonymous_owner_paths_are_404_and_never_reach_the_app(site, path):
-    """匿名访问 /getmedia/owner/ 与 /getmedia/owner/api/* 都是 404（不区分"要登录"）。"""
-    st, h, body = site.req("GET", path)
-    assert st == 404
-    assert "x-gm-owner" not in h
-    assert b"GM-OWNER" not in body and b'{"ok":true}' not in body
-    # 只有认证子请求打到上游；目标路径没有被转发（匿名根本走不到应用）
+@pytest.mark.parametrize("path", OWNER_PAGE_PATHS)
+@pytest.mark.parametrize("cookie", ["", "gm_tier=free"])
+def test_anonymous_and_free_owner_pages_redirect_to_fixed_login(site, path, cookie):
+    st, h, body = site.req("GET", path, headers={"Cookie": cookie})
+    assert st == 302 and h["location"] == LOGIN_LOCATION
+    assert "x-gm-owner" not in h and b"GM-OWNER" not in body
     assert site.hits() and all(hit["path"].startswith("/v2/config/owner") for hit in site.hits())
 
 
-@pytest.mark.parametrize("path", OWNER_PATHS)
-def test_free_user_owner_paths_are_404_too(site, path):
-    """已登录但不是 owner：与匿名完全一样的 404。"""
-    st, h, body = site.req("GET", path, headers={"Cookie": "gm_tier=free"})
+@pytest.mark.parametrize("path", OWNER_API_PATHS)
+@pytest.mark.parametrize("cookie", ["", "gm_tier=free"])
+def test_anonymous_and_free_owner_apis_are_404_and_never_reach_the_app(site, path, cookie):
+    st, h, body = site.req("GET", path, headers={"Cookie": cookie})
     assert st == 404
-    assert "x-gm-owner" not in h
+    assert "x-gm-owner" not in h and "location" not in h
     assert b"GM-OWNER" not in body and b'{"ok":true}' not in body
+    probe = "/v2/tts/access" if "/api/v2/tts/" in path else "/v2/config/owner"
+    assert site.hits() and all(hit["path"].startswith(probe) for hit in site.hits())
+
+
+@pytest.mark.parametrize("cookie", ["", "gm_tier=free"])
+def test_anonymous_and_free_owner_assets_are_404_not_redirects(site, cookie):
+    st, h, body = site.req("GET", "/getmedia/owner/assets/owner.js", headers={"Cookie": cookie})
+    assert st == 404 and "location" not in h and b"owner" not in body.lower()
     assert all(hit["path"].startswith("/v2/config/owner") for hit in site.hits())
 
 
@@ -412,6 +426,8 @@ def test_owner_sees_the_console_and_api_with_prefix_stripped(site):
     assert st == 200 and b"GM-OWNER" in body
     st, _, body = site.req("GET", "/getmedia/owner/creators", headers={"Cookie": "gm_tier=owner"})
     assert st == 200 and b"GM-OWNER" in body                                  # 深链接回退到 index.html
+    st, _, body = site.req("GET", "/getmedia/owner/assets/owner.js", headers={"Cookie": "gm_tier=owner"})
+    assert st == 200 and body == b"console.log('owner')"
     st, _, body = site.req("GET", "/getmedia/owner/api/v2/config/owner?x=1", headers={"Cookie": "gm_tier=owner"})
     assert st == 200 and b"cache_ttl_seconds" in body                          # 探针路由本身也可直连（owner 才通）
     st, _, body = site.req("GET", "/getmedia/owner/api/v2/tracks?x=1", headers={"Cookie": "gm_tier=owner"})

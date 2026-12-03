@@ -16,7 +16,7 @@ export interface LegalDocs { user_agreement: LegalDoc; privacy_policy: LegalDoc 
 export interface DocConsent { version: number; sha256: string }
 export interface ConsentBody { user_agreement: DocConsent; privacy_policy: DocConsent }
 
-export interface LatestRelease { version: string; notes: string; apk: string | null; sha256: string | null }
+export interface LatestRelease { version: string; notes: string; apk: string | null; sha256: string | null; free?: { apk: string; sha256: string } }
 export interface Config {
   registration_open: boolean;
   invite_required: boolean;

@@ -10,8 +10,8 @@
 # /var/www/getmedia/owner/ 留了 6 个，页面能跑但目录很脏。这里固定排除规则。
 #
 # 不做的事：不构建（先自己跑 `npm run build:owner`）、不 reload nginx（静态文件不需要）、
-# 不动 API release。匿名访问 /getmedia/owner/ 回 404 是 auth_request 的预期行为，
-# 不是发布失败。
+# 不动 API release。匿名访问 /getmedia/owner/ 回 302 并跳公开登录页是 auth_request 的预期行为，
+# 不是发布失败；API 与静态资源仍回 404。
 set -u
 SSH_ALIAS="${1:-tx}"
 DIST="web/owner-app/dist"
@@ -69,4 +69,4 @@ else
 fi
 
 echo
-echo "完成。匿名访问 /getmedia/owner/ 回 404 是 auth_request 的预期行为。"
+echo "完成。匿名管理页回 302 并跳登录；API 与静态资源回 404。"

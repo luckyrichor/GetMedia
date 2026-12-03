@@ -80,6 +80,12 @@ python3 tools/scan_forbidden.py heavy android/app/src/main android/app/src/free 
 - 能力库将可提交模型与下载目录分开。分离目录 `web/owner-app/src/pages/tts-separation-catalog.json` 是工作机 audio-separator 0.48.0 的包内 `models.json` 按 `list_supported_model_files` 的规则与 [UVR download_checks](https://github.com/TRvlvr/application_data/blob/main/filelists/download_checks.json) 合并、按模型文件名去重的 169 项快照，包含 Demucs v4 的 YAML 标识。预训练目录 `tts-pretrained-catalog.json` 来自工作机 Applio 的 `rvc/models/pretraineds/custom/pretrains.json`（22 个名称/采样率组合）。更新目录时核对运行环境中的清单和入口，不把目录项加入提交选项。原始素材与产物共用已鉴权的取回、下载和 SHA-256 校验/确认接口。
 - Windows 进展、实测数据、实际回退命令及卸载方式见 `E:\TTS\PROGRESS.md` 的「页面重做」小节。需要维护生产时先核对真实 release 与打包 SHA，而后查看 [TTS Worker](docs/tts-worker.md)。飞书归档位于「我的文档库 → GetMedia」的《GetMedia 项目概览与接手指南》，链接见本机 `docs/STATUS.local.md`。
 
+## 公开站改版（2026-12-03）
+
+- `web/public-app` 的首页、登录、注册、账号和联系作者已更新。首页分别读取 `latest.apk` 和 `latest.free.apk`。账号页保留设备管理、密码修改与注销，联系作者保留原有反馈协议及图片限额。
+- `deploy/nginx/getmedia-prefix.conf` 与 `getmedia-tts-page.conf` 将未授权的管理台页面跳转到公开登录页。管理台 API 与静态资源保持 404，应用鉴权继续生效。运行中的管理台通过公开会话接口确认失效后提示「登录已过期」并跳转。
+- 已在本地 Chromium 核对 390px / 1280px 与浅色 / 深色模式，并验证管理员进入管理台、免费账号收到说明、会话过期跳转。部署需更新两套网页静态文件与两个 Nginx 片段，通过 `nginx -t` 后重载并运行部署探测。实际发布版本、线上验证和回退点见本机 `docs/STATUS.local.md` 与飞书发布记录。
+
 ## 当前进度（2026-11-30）
 
 **接手先看 [docs/HANDOVER.md](docs/HANDOVER.md)**——那份是唯一跟着版本走的现状说明（版本、基线、

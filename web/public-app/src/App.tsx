@@ -13,18 +13,18 @@ function Header({ path }: { path: string }) {
   const cur = (p: string) => (path === p ? ('page' as const) : undefined);
   return (
     <header class="top">
-      <Link to="/" class="brand">GetMedia</Link>
+      <Link to="/" class="brand" aria-current={cur('/')}>GetMedia</Link>
       <nav aria-label="主导航">
         <Link to="/contact" aria-current={cur('/contact')}>联系作者</Link>
         {authed ? (
           <>
             <Link to="/account" aria-current={cur('/account')}>账号</Link>
-            <button type="button" class="btn btn-link" onClick={() => void s.logout().then(() => navigate('/', true))}>退出</button>
+            <button type="button" class="nav-link" onClick={() => void s.logout().then(() => navigate('/', true))}>退出</button>
           </>
         ) : (
           <>
-            <Link to="/login" aria-current={cur('/login')}>登录</Link>
-            <Link to="/register" aria-current={cur('/register')}>注册</Link>
+            <Link to="/login" class="btn btn-secondary" aria-current={cur('/login')}>登录</Link>
+            <Link to="/register" class="btn btn-primary" aria-current={cur('/register')}>注册</Link>
           </>
         )}
       </nav>
@@ -32,12 +32,12 @@ function Header({ path }: { path: string }) {
   );
 }
 
-function Banners() {
+function Banners({ path }: { path: string }) {
   const s = useSession();
   return (
     <>
       {s.config?.maintenance ? <Alert kind="warn"><strong>维护提示：</strong>{s.config.maintenance}</Alert> : null}
-      {s.configError ? <Alert kind="warn">暂时无法连接服务器，部分内容可能无法显示。</Alert> : null}
+      {s.configError && path !== '/' ? <Alert kind="warn">暂时无法连接服务器，部分内容可能无法显示。</Alert> : null}
     </>
   );
 }
@@ -62,7 +62,7 @@ function Shell() {
     <>
       <Header path={path} />
       <main>
-        <Banners />
+        <Banners path={path} />
         <Routes path={path} />
       </main>
       <footer class="foot">

@@ -132,6 +132,7 @@ sudo getmedia-admin mail-test         # 邮件通道自检；成功只提示成�
 sudo cp -a /etc/nginx /root/nginx-backup-$(date +%F)          # 备份留在服务器，不进仓库
 sudo install -m 644 /opt/getmedia/deploy/nginx/getmedia-http.conf   /etc/nginx/conf.d/getmedia-http.conf
 sudo install -m 644 /opt/getmedia/deploy/nginx/getmedia-prefix.conf /etc/nginx/snippets/getmedia-prefix.conf
+sudo install -m 644 /opt/getmedia/deploy/nginx/getmedia-tts-page.conf /etc/nginx/snippets/getmedia-tts-page.conf
 sudo install -m 644 /opt/getmedia/deploy/logrotate/getmedia          /etc/logrotate.d/getmedia
 sudo install -d /var/www/getmedia/public /var/www/getmedia/download
 ```
@@ -148,6 +149,10 @@ sudo sh /opt/getmedia/deploy/bin/verify-deploy.sh after /root/gm-before.txt
 ```
 
 `verify-deploy.sh after` 会对比：监听端口集合与 GetAudio / GetVideo 入口状态码是否与部署前一致，并检查 GetMedia 的路由、白名单之外 404、安全头、无 CORS。
+管理台普通页面、前端深链接和 TTS 专用页面在认证探针返回 401/403 时，都返回 302，Location 固定为
+`/getmedia/login?next=%2Fowner%2F`。`/getmedia/owner/api/`、`/getmedia/owner/api/v2/tts/` 以及
+`/getmedia/owner/assets/` 不是页面请求，匿名或 free 访问仍统一返回 404，不返回 Location。
+这些规则只改变未授权响应，不改变普通管理台、TTS 管理员及各类 API 的现有授权判定。
 注意：网页（WP7）尚未构建，`/getmedia/` 在放入 `web-public` 构建产物之前会是 404，`after` 里对应一项会失败，属预期。
 
 日志属主：`logrotate/getmedia` 里的 `create 0640 www-data adm` 适用于 Debian/Ubuntu；其他发行版按实际 nginx 用户改。

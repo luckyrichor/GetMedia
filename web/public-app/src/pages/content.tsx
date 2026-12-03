@@ -7,68 +7,69 @@ import { Link } from '../router';
 import { useSession } from '../session';
 import { Alert, Button, Page, Spinner } from '../ui';
 
+const highlights = [
+  { text: '提取 B 站、抖音公开作品', path: 'M12 3v12m-4-4 4 4 4-4M5 16v4h14v-4' },
+  { text: '本地保存、整理、剪辑和播放', path: 'M4 7h6l2 2h8v11H4zM4 7V4h6l2 3' },
+  { text: '本地文件由你保管', path: 'M12 3l7 3v5c0 5-3 8-7 10-4-2-7-5-7-10V6zM9 12l2 2 4-4' },
+];
+
+function DownloadCard({ name, variant, description, version, apk, loading }: {
+  name: string; variant: 'full' | 'free'; description: string; version?: string;
+  apk?: string | null; loading: boolean;
+}) {
+  return (
+    <article class="card download-card" aria-busy={loading || undefined}>
+      <div class="download-heading">
+        <h3>{name}</h3>
+        {version ? <span class="small muted" data-testid="latest-version">v{version}</span> : null}
+      </div>
+      <p class="muted">{description}</p>
+      {loading ? <div class="download-skeleton" aria-label="正在加载下载地址" role="status" />
+        : apk ? <a class="btn btn-primary" href={apk} rel="noopener noreferrer" data-testid={`apk-link-${variant}`}>下载{name}</a>
+        : <Button variant="secondary" disabled>暂未发布</Button>}
+    </article>
+  );
+}
+
 export function Home() {
   const s = useSession();
   const cfg = s.config;
-  const authed = s.state.status === 'authed';
   const setFlash = s.setFlash;
   useEffect(() => () => setFlash(null), [setFlash]);
-  const latest = cfg?.latest ?? null;
+  const latest = cfg?.latest;
+  const loading = !cfg && !s.configError;
 
   return (
-    <Page title="GetMedia" lead="把你有权访问的公开视频和音频，提取、保存、整理并播放在自己的手机上。">
+    <Page title="GetMedia" layout="home" lead="把你有权访问的公开视频和音频，提取、保存、整理并播放在自己的手机上。">
       {s.flash ? <Alert kind={s.flash.kind}>{s.flash.text}</Alert> : null}
-
-      <div class="card">
-        <h2>它是什么</h2>
-        <ul>
-          <li>手机应用：提取 B 站、抖音的公开作品，保存音频或视频，并在本地整理、剪辑和播放。</li>
-          <li>大部分功能在你的手机本地运行，你的媒体文件不会上传到服务器。</li>
-          <li>需要注册账号才能使用；账号用于登录、管理设备和联系作者。</li>
-        </ul>
-        <p class="muted">这个网页只用于下载安装包、注册和管理账号、联系作者，<strong>不能在网页里提取或播放</strong>。</p>
-      </div>
-
-      <div class="card" id="download">
-        <h2>下载手机应用（Android）</h2>
-        {cfg === null && !s.configError ? <Spinner /> : null}
-        {s.configError ? <Alert kind="warn">暂时无法获取最新版本信息，请稍后刷新重试。</Alert> : null}
-        {cfg !== null && !latest ? <p class="muted">安装包暂未发布。</p> : null}
-        {latest ? (
-          <>
-            <p>
-              最新版本 <strong data-testid="latest-version">{latest.version}</strong>
-              {latest.notes ? <><br /><span class="muted">{latest.notes}</span></> : null}
-            </p>
-            {latest.apk ? (
-              <p>
-                <a class="btn btn-primary" href={latest.apk} rel="noopener noreferrer" data-testid="apk-link">下载安装包</a>
-              </p>
-            ) : (
-              <p class="muted">下载地址暂未提供。</p>
-            )}
-            {latest.sha256 ? (
-              <p class="small muted">
-                SHA-256（下载后可核对文件是否完整）：<br />
-                <code class="wrap" data-testid="apk-sha">{latest.sha256}</code>
-              </p>
-            ) : null}
-          </>
-        ) : null}
-        <p class="small muted">安装时系统可能提示“允许安装未知来源应用”，这是安装不经应用商店分发的应用时的正常提示。</p>
-      </div>
-
-      <div class="card">
-        <h2>账号</h2>
-        {authed ? (
-          <p><Link class="btn btn-primary" to="/account">账号与安全</Link> <Link class="btn btn-secondary" to="/contact">联系作者</Link></p>
+      <ul class="highlights">
+        {highlights.map(({ text, path }) => (
+          <li key={text}>
+            <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8"
+                 stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d={path} /></svg>
+            {text}
+          </li>
+        ))}
+      </ul>
+      <section id="download" aria-labelledby="download-title">
+        <h2 id="download-title">下载手机应用（Android）</h2>
+        {s.configError ? (
+          <Alert kind="warn">暂时无法获取版本信息。 <Button type="button" variant="secondary" onClick={s.reloadConfig}>重试</Button></Alert>
         ) : (
-          <>
-            {cfg && !cfg.registration_open ? <p class="muted">目前未开放自由注册；持有邀请码仍可注册。</p> : null}
-            <p><Link class="btn btn-primary" to="/register">注册</Link> <Link class="btn btn-secondary" to="/login">登录</Link></p>
-          </>
+          <div class="download-grid">
+            <DownloadCard name="完整版" variant="full" description="支持云端同步、原件归档和批量导出" version={latest?.version} apk={latest?.apk} loading={loading} />
+            <DownloadCard name="免费版" variant="free" description="本地提取、整理、剪辑和播放" version={latest?.free?.apk ? latest.version : undefined} apk={latest?.free?.apk} loading={loading} />
+          </div>
         )}
-      </div>
+      </section>
+      {s.state.status === 'anon' ? (
+        <div class="account-prompt">
+          <div><strong>使用前需要账号</strong>
+            {cfg && !cfg.registration_open ? <div class="small muted">目前未开放自由注册，持有邀请码仍可注册。</div> : null}
+          </div>
+          <div class="page-actions"><Link class="btn btn-primary" to="/register">注册</Link><Link class="btn btn-secondary" to="/login">登录</Link></div>
+        </div>
+      ) : null}
     </Page>
   );
 }
@@ -85,7 +86,7 @@ export function Legal({ doc }: { doc: keyof typeof DOCS }) {
   // 文档首行是 "# GetMedia 用户协议"，与页面标题重复，去掉
   const body = d ? d.text.replace(/^\s*#\s+[^\n]*\n+/, '') : '';
   return (
-    <Page title={meta.title}>
+    <Page title={meta.title} layout="article">
       {legal.loading && !d ? <Spinner /> : null}
       {legal.error ? (
         <Alert>
@@ -109,7 +110,7 @@ export function Legal({ doc }: { doc: keyof typeof DOCS }) {
 
 export function NotFound() {
   return (
-    <Page title="页面不存在">
+    <Page title="页面不存在" layout="article">
       <p><Link to="/">回到首页</Link></p>
     </Page>
   );

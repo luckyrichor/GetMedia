@@ -46,15 +46,20 @@ export function fakeServer(routes: Record<string, Handler>) {
 let container: HTMLElement | null = null;
 
 export function mount(path: string) {
-  history.replaceState(null, '', path);
   unmount();
+  history.replaceState(null, '', path);
   container = document.createElement('div');
   document.body.appendChild(container);
-  render(<App />, container);
+  const root = container;
+  void act(() => { render(<App />, root); });
 }
 
 export function unmount() {
-  if (container) { render(null, container); container.remove(); container = null; }
+  const root = container;
+  if (!root) return;
+  void act(() => { render(null, root); });
+  root.remove();
+  container = null;
 }
 
 export async function until<T>(fn: () => T | null | undefined | false, ms = 3000): Promise<T> {
@@ -81,7 +86,10 @@ export function inputByLabel(label: string): HTMLInputElement | HTMLTextAreaElem
 }
 
 export function buttonByText(label: string): HTMLElement | null {
-  return Array.from(document.querySelectorAll<HTMLElement>('button, a.btn')).find((b) => b.textContent?.trim() === label) ?? null;
+  const matches = (element: HTMLElement) => element.textContent?.trim() === label;
+  return Array.from(document.querySelectorAll<HTMLElement>('main button, main a.btn')).find(matches)
+    ?? Array.from(document.querySelectorAll<HTMLElement>('header button, header a.btn')).find(matches)
+    ?? null;
 }
 
 export async function type(label: string, value: string) {

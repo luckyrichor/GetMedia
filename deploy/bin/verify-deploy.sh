@@ -14,6 +14,9 @@ OTHER_PATHS="${OTHER_PATHS:-/getaudio/ /getvideo/}"
 BASE="https://$HOST"
 
 code() { curl -sk -o /dev/null -m 10 -w '%{http_code}' "$@"; }
+location_header() {
+    curl -sk -m 10 -D - -o /dev/null "$@" | tr -d '\r' | awk 'tolower($1) == "location:" { print $2; exit }'
+}
 
 snapshot() {
     echo "[ports]"
@@ -51,6 +54,14 @@ check "白名单路径但方法不对 → 404" 404 "$(code -X DELETE "$BASE/getm
 check "GET  /getmedia （无斜杠）→ 308" 308 "$(code "$BASE/getmedia")"
 check "GET  /getmedia/ （网页）" 200 "$(code "$BASE/getmedia/")"
 check "未登录访问 /account/me → 401" 401 "$(code "$BASE/getmedia/api/account/me")"
+
+for p in /getmedia/owner/ /getmedia/owner/creators /getmedia/owner/tts; do
+    check "匿名页面 $p → 302" 302 "$(code "$BASE$p")"
+    check "匿名页面 $p 的固定登录地址" "/getmedia/login?next=%2Fowner%2F" "$(location_header "$BASE$p")"
+done
+for p in /getmedia/owner/api/v2/config/owner /getmedia/owner/api/v2/tts/tasks /getmedia/owner/assets/missing.js; do
+    check "匿名非页面 $p → 404" 404 "$(code "$BASE$p")"
+done
 
 echo "== 安全头（/getmedia/ 与 /getmedia/api/health）=="
 for u in /getmedia/ /getmedia/api/health; do

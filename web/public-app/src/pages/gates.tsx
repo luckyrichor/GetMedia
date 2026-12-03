@@ -56,7 +56,7 @@ function ConsentGate() {
   }
 
   return (
-    <Page title="协议已更新" lead="继续使用前，请阅读并同意最新版本的《用户协议》和《隐私说明》。">
+    <Page title="协议已更新" layout="form" lead="继续使用前，请阅读并同意最新版本的《用户协议》和《隐私说明》。">
       <form onSubmit={submit}>
         {legal.data ? (
           <p class="hint">
@@ -100,7 +100,7 @@ function RecoveryGate({ me }: { me: Me }) {
 
   if (pending) {
     return (
-      <Page title="请保存你的恢复码">
+      <Page title="请保存你的恢复码" layout="form">
         <RecoveryCodeBox code={pending.code} />
         <Check checked={saved} onChange={setSaved}>我已把恢复码保存在安全的地方</Check>
         {err ? <Alert>{err}</Alert> : null}
@@ -110,7 +110,7 @@ function RecoveryGate({ me }: { me: Me }) {
   }
   // 页面被刷新或换了浏览器：恢复码只在生成时显示一次，已无法再显示
   return (
-    <Page title="确认恢复码">
+    <Page title="确认恢复码" layout="form">
       <Alert kind="warn">
         你的账号还没有确认保存恢复码。恢复码只在生成的那一刻显示一次，现在已经无法再次显示。
         忘记密码时，恢复码是找回账号的唯一方式。

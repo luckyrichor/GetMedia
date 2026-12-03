@@ -45,7 +45,32 @@ export const PUBLIC_BASE = BASE.replace(/owner$/, '');
 
 export const LOGIN_URL = `${PUBLIC_BASE}login?next=${encodeURIComponent('/owner/')}`;
 
-const api = createApi({ base: `${BASE}/api` });
+export const SESSION_EXPIRED_EVENT = 'getmedia:owner-session-expired';
+let checkingSession: Promise<void> | undefined;
+
+export function checkOwnerSession(): Promise<void> {
+  // Owner 404 can also be a missing object or an admin-only route. Check the public
+  // session endpoint before interpreting the response as expired authentication.
+  return checkingSession ??= (async () => {
+    try {
+      const response = await fetch(`${PUBLIC_BASE}api/account/me`, {
+        credentials: 'same-origin', cache: 'no-store', referrerPolicy: 'no-referrer',
+      });
+      if (response.status === 401) window.dispatchEvent(new Event(SESSION_EXPIRED_EVENT));
+    } catch {
+      // Keep the original error if the session could not be checked.
+    }
+  })().finally(() => { checkingSession = undefined; });
+}
+
+const ownerFetch: typeof fetch = async (input, init) => {
+  const response = await fetch(input, init);
+  if (response.status === 401 || response.status === 404) await checkOwnerSession();
+  return response;
+};
+
+const gateApi = createApi({ base: `${BASE}/api` });
+const api = createApi({ base: `${BASE}/api`, fetch: ownerFetch });
 
 /** 交给 `<audio>/<video>/<img>` 直接加载的地址（不是 fetch，所以单独拼）。 */
 export const mediaUrl = (trackId: number) => `${BASE}/api/v2/media/${trackId}`;
@@ -964,7 +989,7 @@ export interface TtsControlBody {
 async function rawRequest(path: string, init: RequestInit = {}): Promise<Response> {
   let res: Response;
   try {
-    res = await fetch(`${BASE}/api${path}`, {
+    res = await ownerFetch(`${BASE}/api${path}`, {
       credentials: 'same-origin',
       cache: 'no-store',
       referrerPolicy: 'no-referrer',
@@ -989,6 +1014,7 @@ async function rawRequest(path: string, init: RequestInit = {}): Promise<Respons
 }
 
 export const ownerApi = {
+  enter: () => Promise.allSettled([gateApi.request<OwnerConfig>('GET', '/v2/config/owner'), gateApi.me()]),
   /** 认证探针：匿名与非 owner 在边缘都被回成 404，只有 owner 能拿到 200。 */
   config: () => api.request<OwnerConfig>('GET', '/v2/config/owner'),
   me: () => api.me(),

@@ -42,7 +42,7 @@ describe('注册', () => {
     });
     const srv = fakeServerRef();
     mount('/register');
-    await until(() => hasText('用户协议 v1'));
+    await until(() => buttonByText('注册') && !(buttonByText('注册') as HTMLButtonElement).disabled);
     await type('登录名', 'Alice');
     await type('密码', PW);
     await type('再次输入密码', PW);
@@ -79,7 +79,7 @@ describe('注册', () => {
     accountServer({ 'POST /account/register': { status: 409, json: { detail: '协议已更新，请阅读最新版本后重新同意', code: 'legal_outdated' } } });
     const srv = fakeServerRef();
     mount('/register');
-    await until(() => hasText('用户协议 v1'));
+    await until(() => buttonByText('注册') && !(buttonByText('注册') as HTMLButtonElement).disabled);
     await type('登录名', 'alice'); await type('密码', PW); await type('再次输入密码', PW);
     await check('我已年满 18 周岁');
     await click(buttonByText('注册')!);
@@ -92,14 +92,15 @@ describe('注册', () => {
     accountServer({ 'POST /account/register': { status: 500 } });
     const srv = fakeServerRef();
     mount('/register');
-    await until(() => hasText('用户协议 v1'));
+    await until(() => buttonByText('注册') && !(buttonByText('注册') as HTMLButtonElement).disabled);
     await type('登录名', '13800138000'); await type('密码', PW); await type('再次输入密码', PW + 'x');
     await click(buttonByText('注册')!);
     await until(() => hasText('登录名不能是手机号'));
     expect(hasText('两次输入的密码不一致')).toBe(true);
     await type('登录名', 'alice'); await type('再次输入密码', PW);
     await click(buttonByText('注册')!);
-    await until(() => hasText('请先阅读并勾选同意'));
+    await until(() => document.querySelector('#register-agreement-error'));
+    expect(inputByLabel('我已年满 18 周岁')?.getAttribute('aria-describedby')).toBe('register-agreement-error');
     expect(srv.count('POST /account/register')).toBe(0);
   });
 
@@ -279,6 +280,11 @@ describe('账号与安全', () => {
     mount('/account');
     await until(() => hasText('Chrome（Windows）a'));
     expect(hasText('当前设备')).toBe(true);
+    const revoke = document.querySelector<HTMLButtonElement>('.devices li .btn');
+    expect(revoke?.textContent).toBe('退出');
+    expect(revoke?.children).toHaveLength(0);
+    expect(text()).not.toContain('登录于');
+    expect(text()).toMatch(/最近使用 (今天|昨天|\d+月\d+日) \d{2}:\d{2}/);
     await click(buttonByText('退出其他所有设备')!);
     expect(confirm).toHaveBeenCalled();
     expect(srv.count('POST /account/devices/revoke-others')).toBe(0);
@@ -292,6 +298,10 @@ describe('账号与安全', () => {
     s.st.authed = true;
     const srv = fakeServerRef();
     mount('/account');
+    const password = await until(() => Array.from(document.querySelectorAll('details')).find((el) => el.querySelector('summary')?.textContent === '修改密码'));
+    expect(password.open).toBe(false);
+    await click(password.querySelector('summary')!);
+    expect(password.open).toBe(true);
     await type('当前密码', PW); await type('新密码', 'short'); await type('再次输入新密码', 'short');
     await click(buttonByText('修改密码')!);
     await until(() => hasText('密码长度需为 8–128 位'));
@@ -326,23 +336,33 @@ describe('账号与安全', () => {
 });
 
 describe('首页、协议与心跳', () => {
-  test('首页：展示最新版本、https 下载链接与 SHA-256；维护提示显示在页面顶部', async () => {
-    accountServer({ 'GET /v2/config': { json: { ...CONFIG, maintenance: '今晚 23:00 维护' } } });
+  const free = { apk: 'https://example.invalid/getmedia-free.apk', sha256: sha('d') };
+  const download = (edition: 'full' | 'free') =>
+    document.querySelector<HTMLAnchorElement>(`[data-testid="apk-link-${edition}"]`);
+
+  test.each([
+    ['两个包都提供', { ...CONFIG.latest, free }, CONFIG.latest.apk, free.apk],
+    ['缺少免费版', CONFIG.latest, CONFIG.latest.apk, null],
+    ['缺少完整版', { ...CONFIG.latest, apk: null, free }, null, free.apk],
+  ])('首页下载：%s', async (_, latest, fullUrl, freeUrl) => {
+    accountServer({ 'GET /v2/config': { json: { ...CONFIG, latest, maintenance: '今晚 23:00 维护' } } });
     mount('/');
-    await until(() => document.querySelector('[data-testid="apk-link"]'));
-    const a = document.querySelector<HTMLAnchorElement>('[data-testid="apk-link"]')!;
-    expect(a.href).toBe('https://example.invalid/getmedia-0.1.0.apk');
-    expect(a.rel).toContain('noopener');
-    expect(document.querySelector('[data-testid="apk-sha"]')!.textContent).toBe(sha('c'));
-    expect(document.querySelector('[data-testid="latest-version"]')!.textContent).toBe('0.1.0');
-    expect(hasText('今晚 23:00 维护')).toBe(true);
+    await until(() => !document.querySelector('.download-skeleton') && hasText('今晚 23:00 维护'));
+    expect(download('full')?.href ?? null).toBe(fullUrl);
+    expect(download('free')?.href ?? null).toBe(freeUrl);
+    expect(document.querySelectorAll('.download-card button:disabled')).toHaveLength(Number(!fullUrl) + Number(!freeUrl));
+    expect(document.querySelector('[data-testid="latest-version"]')?.textContent).toBe('v0.1.0');
+    expect(text()).not.toMatch(/首个版本|SHA-256|允许安装未知来源|它是什么/);
   });
 
-  test('首页：服务器不可达时不白屏，给出提示；仍可看到注册/登录入口', async () => {
-    vi.stubGlobal('fetch', vi.fn(async () => { throw new TypeError('Failed to fetch'); }));
+  test('首页配置请求失败可重试', async () => {
+    let attempts = 0;
+    accountServer({ 'GET /v2/config': () => ++attempts === 1 ? { status: 500 } : { json: CONFIG } });
     mount('/');
-    await until(() => hasText('暂时无法连接服务器'));
+    await until(() => hasText('暂时无法获取版本信息'));
     expect(buttonByText('注册')).not.toBeNull();
+    await click(buttonByText('重试')!);
+    await until(() => download('full'));
   });
 
   test('协议页：渲染 Markdown（去掉与页面标题重复的一级标题，表格可见）', async () => {
@@ -379,7 +399,7 @@ describe('首页、协议与心跳', () => {
     await type('登录名', 'alice'); await type('密码', PW);
     await click((await until(() => buttonByText('登录')))!);
     await until(() => hasText('当前账号没有完整版权限'));
-    expect(location.pathname).toBe('/login');                 // 没有被送到 /owner/（那里只会回 404）
+    expect(location.pathname).toBe('/login');                 // 没有被送到 /owner/
     expect(document.querySelector('a[href*="owner"]')).toBeNull();
   });
 

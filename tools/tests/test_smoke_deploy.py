@@ -77,11 +77,17 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/getmedia/owner/api/v2/tracks":
             return self._send(200, b'{"items": [], "count": 0}', "application/json") if owner \
                 else self._send(404, NGINX_404)
+        if path == "/getmedia/owner/api/v2/tts/tasks":
+            return self._send(200, b'{"items": []}', "application/json") if owner \
+                else self._send(404, NGINX_404)
         if path == "/getmedia/owner/api/v2/recreations/capabilities":
             return self._send(200, b'{"available": false, "reason": "x", "modes": [], "max_upload_bytes": 1}',
                               "application/json") if owner else self._send(404, NGINX_404)
-        if path == "/getmedia/owner/":
-            return self._send(200, OWNER_HTML) if owner else self._send(404, NGINX_404)
+        if path in ("/getmedia/owner/", "/getmedia/owner/creators", "/getmedia/owner/tts"):
+            if owner:
+                return self._send(200, OWNER_HTML)
+            return self._send(302, b"", None,
+                              extra=[("Location", "/getmedia/login?next=%2Fowner%2F")])
 
         # 公开页有 SPA 回退（try_files … /getmedia/index.html）：/getmedia/<随机> 是 200，不是 404。
         # 冒烟脚本必须用 /getmedia/api/<随机> 当"边缘 404"的参照，这一条由 handler 行为守住。
@@ -132,12 +138,15 @@ def test_anonymous_happy_path(site):
     assert failures(checks) == []
     assert status(checks, "健康检查") == S.PASS
     assert status(checks, "公开 config") == S.PASS
-    # 匿名：owner API 与页面都必须 404，且与白名单外路径逐字节一致
+    # 匿名：两类 API 都是 404，普通页、深链接和 TTS 页都跳固定登录地址
     assert status(checks, "匿名：owner API 返回 404") == S.PASS
+    assert status(checks, "匿名：TTS API 返回 404") == S.PASS
     assert status(checks, "匿名：404 与白名单外路径一致") == S.PASS
-    assert status(checks, "匿名：管理台页面 404") == S.PASS
+    assert status(checks, "匿名：管理台页面跳登录") == S.PASS
+    assert status(checks, "匿名：管理台深链接跳登录") == S.PASS
+    assert status(checks, "匿名：TTS 页面跳登录") == S.PASS
     # 没给 Cookie 的两类只能跳过
-    assert status(checks, "free：owner 通道 404") == S.SKIP
+    assert status(checks, "free：owner 页面与 API") == S.SKIP
     assert status(checks, "owner：owner 通道 200") == S.SKIP
 
 
@@ -154,13 +163,16 @@ def test_owner_cookie_gets_200(site):
     assert status(checks, "匿名：owner API 返回 404") == S.PASS
 
 
-def test_free_cookie_is_still_404(site):
+def test_free_cookie_redirects_pages_but_keeps_apis_hidden(site):
     base = site()
     checks = run(base, free="s=free")
     assert failures(checks) == []
     assert status(checks, "free：会话有效") == S.PASS
     assert status(checks, "free：owner API 返回 404") == S.PASS
-    assert status(checks, "free：管理台页面 404") == S.PASS
+    assert status(checks, "free：TTS API 返回 404") == S.PASS
+    assert status(checks, "free：管理台页面跳登录") == S.PASS
+    assert status(checks, "free：管理台深链接跳登录") == S.PASS
+    assert status(checks, "free：TTS 页面跳登录") == S.PASS
 
 
 def test_wrong_tier_cookie_is_reported(site):
@@ -182,8 +194,8 @@ def test_public_config_leak_is_caught(site):
     assert status(checks, "公开 config") == S.FAIL
 
 
-def test_owner_page_that_redirects_is_caught(site):
-    """未登录时 302 到登录页 = 泄露"这里需要登录"，必须判失败。"""
+def test_owner_page_with_wrong_redirect_is_caught(site):
+    """跳转到带原始路径的地址不符合固定 next 约定，必须判失败。"""
     class Redirect(Handler):
         def do_GET(self):  # noqa: N802
             if self.path.split("?")[0] == "/getmedia/owner/":
@@ -194,7 +206,7 @@ def test_owner_page_that_redirects_is_caught(site):
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     try:
         checks = run(f"http://127.0.0.1:{srv.server_address[1]}")
-        assert status(checks, "匿名：管理台页面 404") == S.FAIL
+        assert status(checks, "匿名：管理台页面跳登录") == S.FAIL
     finally:
         srv.shutdown()
         srv.server_close()
