@@ -11,6 +11,7 @@
 - 本机测试复核（2026-12-03）：vitest **393**（24 文件）、pytest **914 passed / 60 skipped**。
 - 同日 Agent 页支持用户自带模型密钥（schema v31 `agent_api_keys` / `agent_prefs`）：管理员不限次、完整版按每日上限（Agent 页可改）、自有密钥不计次；管理台产物 `index-CtFqI043.js` / `style-CY-NZUo-.css`（首包 gzip 87.4 KB）。测试：pytest **927**、vitest **398**。
 - 同日 Agent 页交互收尾：密钥弹窗只能点右上角的叉关（遮罩不再关闭），顶部「已添加 N 个」删掉、改成一个「已保存的密钥」下拉查看已有密钥；表单四个输入框字号从浏览器默认 13px 提到 15px；对话区去掉「发一句话开始」空状态块、快捷键提示与 placeholder 里的括号；页面内提示统一带关闭按钮并在 5 秒后自动消失（弹窗内的回执显示在弹窗里）。生产 `/etc/getmedia/llm.env` 的 DeepSeek 实测只支持 `deepseek-flash`、`deepseek-v4-pro` 两个模型，都在切换下拉里。管理台 `index-BN22KuM5.js` / `style-BB1aF-DB.css`（首包 gzip 87.8 KB）。测试：vitest **402**。
+- 同日 Agent 页三处修正：额度文案按服务端 `limit.reason` 分开说（管理员「今日 N 次 · 不限次」、自有密钥「不计次」、完整版才是「N / cap」），修掉管理员被显示成「今日 2 / 50」的问题；快捷键改成 **Enter 发送**、Shift / ⌘ / Ctrl + Enter 换行；输入框占位去掉「（不要粘贴 Cookie 或令牌）」。测试：vitest **404**（agent 16 例）。
 - 同日 Agent 页重排（纯前端）：删 4 张统计卡并入标题行与新的引擎条，两栏按视口高度各自滚动，<1100px 会话栏收进抽屉；密钥拆成「添加 API Key」与「我的密钥」两个弹窗，服务器默认密钥固定在第一项；模型下拉展示官方名称并在 >10 项时带搜索；本页原生 `confirm` 全部换成 `ConfirmDialog`（新增 `maskClose` / `closeIcon` 透传）；偏好记忆整块撤掉（接口保留）。新增 `agent-host.tsx` 把这一页拆成按需 chunk，首包 gzip 86.0 KB（上限 90）。测试：vitest **401**（agent 13 例），Chromium 5 宽度 × 7 状态共 35 张截图，无横向滚动、无整页纵向滚动。
 
 

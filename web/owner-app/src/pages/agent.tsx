@@ -174,6 +174,24 @@ export function AgentPage() {
     if (h > 0) el.style.height = `${Math.min(h, 240)}px`;
   }
 
+  /** 在光标处插一个换行。
+   *
+   *  **不能指望浏览器的默认行为**：⌘ / Ctrl + 回车在 Chromium 里压根不会往 textarea
+   *  里插换行（macOS 上 Cmd 是系统修饰键，组合键被吞掉），所以这里自己插——改值，
+   *  等重渲染把 value 设回来之后，再把光标放回插入点后面。
+   */
+  function newline() {
+    const el = box.current;
+    if (!el) return;
+    const start = el.selectionStart ?? el.value.length;
+    const end = el.selectionEnd ?? start;
+    setDraft(el.value.slice(0, start) + '\n' + el.value.slice(end));
+    requestAnimationFrame(() => {
+      el.selectionStart = el.selectionEnd = start + 1;
+      grow();
+    });
+  }
+
   async function send() {
     const message = draft.trim();
     if (!message || busy) return;
@@ -386,6 +404,26 @@ export function AgentPage() {
   const modelOptions = models.map((m) => ({ value: m, label: modelName(m) }));
   const noModels = modelOptions.length === 0;
 
+  /** 标题行右侧的额度口径，按**服务端给的 `limit.reason`** 分三种说法。
+   *
+   *  - `admin`：管理员不限次，`cap` 是 0，所以绝不能显示成「x / 0」或者拿
+   *    `daily_cap`（那个是**完整版**的上限参数）来当分母——这就是之前管理员
+   *    看到「今日 2 / 50」的原因：那 50 根本不是他的额度。
+   *  - `own_key`：走自己的密钥，服务端压根不记账，只说「不计次」。
+   *  - `tier`：完整版按每日上限，这才是唯一该出现「x / y」的情况。
+   */
+  const quota = status?.limit;
+  const quotaText = !quota ? '' : quota.reason === 'admin'
+    ? `今日 ${quota.used} 次 · 不限次`
+    : quota.reason === 'own_key'
+      ? '自有密钥 · 不计次'
+      : `今日 ${quota.used} / ${quota.cap}`;
+  const quotaHint = !quota ? '' : quota.reason === 'admin'
+    ? '管理员不限次，这里只是记录今天调了几次；每日上限只对完整版账号生效'
+    : quota.reason === 'own_key'
+      ? '用的是你自己的密钥，不计次'
+      : `完整版账号每天 ${quota.cap} 次，今天已用 ${quota.used} 次`;
+
   const messages = detail?.messages ?? [];
   const actsById = new Map((detail?.actions ?? []).map((a) => [a.id, a]));
   const referenced = new Set(messages.map((m) => m.meta?.action_id).filter(Boolean));
@@ -446,9 +484,10 @@ export function AgentPage() {
         </div>
         {status && (
           <div class="agent-head-right">
-            <span class="agent-cap">今日 {status.calls_today} / {status.daily_cap}</span>
+            <span class="agent-cap" title={quotaHint}>{quotaText}</span>
             {status.can_edit_cap && (
               <button type="button" class="text-btn agent-cap-edit"
+                      title="完整版账号用服务端密钥时的每日上限"
                       onClick={() => { setCapDraft(String(status.daily_cap)); setCapErr(''); setCapOpen(true); }}>
                 修改
               </button>
@@ -575,11 +614,21 @@ export function AgentPage() {
                 ref={box}
                 rows={4}
                 maxLength={4000}
-                placeholder="说一句你要什么…（不要粘贴 Cookie 或令牌）"
+                placeholder="说一句你要什么…"
                 value={draft}
                 onInput={(e) => { setDraft((e.target as HTMLTextAreaElement).value); grow(); }}
                 onKeyDown={(e) => {
-                  if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) void send();
+                  if (e.key !== 'Enter') return;
+                  // 中文输入法选词时那一下回车是确认候选词，不是发送
+                  if (e.isComposing || e.keyCode === 229) return;
+                  // Shift / ⌘ / Ctrl + 回车 = 换行（自己插，见 newline()）
+                  if (e.shiftKey || e.metaKey || e.ctrlKey) {
+                    e.preventDefault();
+                    newline();
+                    return;
+                  }
+                  e.preventDefault();
+                  void send();
                 }}
               />
               <button type="button" class="btn agent-send" disabled={busy || !draft.trim()}
@@ -587,7 +636,7 @@ export function AgentPage() {
                 {busy ? '发送中…' : '发送'}
               </button>
             </div>
-            <p class="agent-hint">Ctrl / ⌘ + Enter 发送</p>
+            <p class="agent-hint">Enter 发送 · Shift / ⌘ / Ctrl + Enter 换行</p>
           </div>
         </section>
       </div>

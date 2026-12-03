@@ -336,9 +336,104 @@ describe('提取 Agent', () => {
     expect(area.getAttribute('rows')).toBe('4');
     expect(area.getAttribute('maxlength')).toBe('4000');
     expect(send.disabled).toBe(true);
-    expect(area.getAttribute('placeholder')).toBe('说一句你要什么…（不要粘贴 Cookie 或令牌）');
+    expect(area.getAttribute('placeholder')).toBe('说一句你要什么…');
+    // 占位里不再劝「不要粘贴 Cookie 或令牌」
+    expect(area.getAttribute('placeholder')).not.toContain('Cookie');
     // 快捷键提示留在输入区下面
-    expect(text()).toContain('Ctrl / ⌘ + Enter 发送');
+    expect(text()).toContain('Enter 发送');
+    expect(text()).toContain('换行');
+  });
+
+  test('快捷键：Enter 直接发送，⌘ / Ctrl + Enter 只换行不发', async () => {
+    server(ownerRoutes({
+      [STATUS]: { json: statusOf() },
+      [CONVS]: { json: { conversations: [CONV] } },
+      'GET /v2/agent/conversations/c_1': { json: detail() },
+      'POST /v2/agent/chat': {
+        json: {
+          conversation_id: 'c_1', reply: '收到', created_at: 1_800_000_002,
+          engine: 'rules', model: null, reason: null, action: null,
+        },
+      },
+    }));
+    mount('/agent');
+    await until(() => document.querySelector('.agent-conv-main') !== null);
+    await click(document.querySelector('.agent-conv-main')!);
+    await until(() => document.querySelector('.agent-composer textarea') !== null);
+
+    const box = document.querySelector('.agent-composer textarea') as HTMLTextAreaElement;
+    const key = (init: KeyboardEventInit) => act(async () => {
+      box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true, ...init }));
+    });
+
+    // 先填一句话
+    await act(async () => {
+      box.value = '第一行';
+      box.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+
+    // ⌘ / Ctrl + 回车：只换行，不发请求。
+    // 浏览器不会替我们插（Chromium 把 ⌘+Enter 吞了），页面自己插，所以这里能直接看到 \n
+    await key({ metaKey: true });
+    expect(box.value).toBe('第一行\n');
+    await key({ ctrlKey: true });
+    expect(box.value).toBe('第一行\n\n');
+    expect(calls.some((c) => c.path === '/v2/agent/chat')).toBe(false);
+
+    // 纯回车：发送
+    await key({});
+    await until(() => calls.some((c) => c.path === '/v2/agent/chat'));
+    expect(calls.find((c) => c.path === '/v2/agent/chat')!.body)
+      .toEqual({ message: '第一行', conversation_id: 'c_1' });
+  });
+
+  test('额度显示：管理员说「不限次」，不拿完整版上限当分母', async () => {
+    server(ownerRoutes({
+      [STATUS]: {
+        json: statusOf({
+          tier: 'admin', can_edit_cap: true, calls_today: 2, daily_cap: 50,
+          limit: { unlimited: true, cap: 0, used: 2, reason: 'admin' },
+        }),
+      },
+      [CONVS]: { json: { conversations: [] } },
+    }));
+    mount('/agent');
+    await until(() => document.querySelector('.agent-cap') !== null);
+
+    const cap = document.querySelector('.agent-cap')!;
+    expect(cap.textContent).toBe('今日 2 次 · 不限次');
+    // 50 是完整版的上限参数，不能出现在管理员的用量旁边
+    expect(cap.textContent).not.toContain('50');
+    expect(cap.textContent).not.toContain('/');
+  });
+
+  test('额度显示：完整版按每日上限显示「x / y」，自有密钥说不计次', async () => {
+    server(ownerRoutes({
+      [STATUS]: {
+        json: statusOf({
+          tier: 'full', calls_today: 12, daily_cap: 50,
+          limit: { unlimited: false, cap: 50, used: 12, reason: 'tier' },
+        }),
+      },
+      [CONVS]: { json: { conversations: [] } },
+    }));
+    mount('/agent');
+    await until(() => document.querySelector('.agent-cap') !== null);
+    expect(document.querySelector('.agent-cap')!.textContent).toBe('今日 12 / 50');
+
+    cleanup();
+    server(ownerRoutes({
+      [STATUS]: {
+        json: statusOf({
+          tier: 'full', calls_today: 0, daily_cap: 50,
+          limit: { unlimited: true, cap: 0, used: 0, reason: 'own_key' },
+        }),
+      },
+      [CONVS]: { json: { conversations: [] } },
+    }));
+    mount('/agent');
+    await until(() => document.querySelector('.agent-cap') !== null);
+    expect(document.querySelector('.agent-cap')!.textContent).toBe('自有密钥 · 不计次');
   });
 
   test('空会话：三条示例，点一下只填进输入框，不自动发送', async () => {
@@ -413,7 +508,7 @@ describe('提取 Agent', () => {
       'PUT /v2/admin/limits': { json: { values: {}, ranges: {}, overrides: [] } },
     }));
     mount('/agent');
-    await until(() => text().includes('今日 0 / 200'));
+    await until(() => text().includes('今日 0 次 · 不限次'));
 
     await click(button('修改'));
     await until(() => text().includes('修改完整版每日上限'));
