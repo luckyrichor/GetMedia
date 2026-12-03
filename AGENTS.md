@@ -230,7 +230,7 @@ python3 tools/scan_forbidden.py heavy android/app/src/main android/app/src/free 
 
 ## 更新日志
 
-- 2026-12-03：Agent 页三处修正（纯前端，提交在重排之后）。**额度文案按服务端 `limit.reason` 分三种**：`admin` → 「今日 N 次 · 不限次」、`own_key` → 「自有密钥 · 不计次」、`tier` → 「今日 N / cap」；之前管理员看到「今日 2 / 50」是把**完整版的上限参数** `daily_cap` 当成了自己的分母（管理员 `limit.cap` 恒为 0）。**快捷键改成 Enter 直接发送**，Shift / ⌘ / Ctrl + Enter 换行——注意 ⌘/Ctrl + Enter 在 Chromium 里不会触发 textarea 的默认换行（macOS 上 Cmd 是系统修饰键），必须页面自己插；输入法组合中的回车不发送。占位去掉「（不要粘贴 Cookie 或令牌）」，只留「说一句你要什么…」。
+- 2026-12-03：Agent 页三处修正（纯前端，提交在重排之后）。**额度文案**：管理员那一格显示的是**参数本身**——「完整版每日 50 次」（就是 `llm_daily_cap`，旁边「修改」改的也是它），**不显示自己的用量**（管理员本来不限次，说"今日用了几次"只会让人以为有额度）；普通完整版才是「今日 N / cap」，自有密钥是「自有密钥 · 不计次」。之前一律显示 `calls_today / daily_cap`，管理员看到「今日 2 / 50」，是把完整版的上限参数当成了自己的分母（管理员 `limit.cap` 恒为 0）。**快捷键改成 Enter 直接发送**，Shift / ⌘ / Ctrl + Enter 换行——注意 ⌘/Ctrl + Enter 在 Chromium 里不会触发 textarea 的默认换行（macOS 上 Cmd 是系统修饰键），必须页面自己插；输入法组合中的回车不发送。占位去掉「（不要粘贴 Cookie 或令牌）」，只留「说一句你要什么…」。
 
 - 2026-12-03：**Agent 页重排**（纯前端，接口/服务端/nginx 一律没动）。删掉 4 张统计卡，信息并进标题行（引擎标签 + 额度文案 +「修改」）与新增的引擎条（`密钥：当前来源` / `模型` / `＋ 添加 API Key`）；主区两栏高度按视口算、各自内部滚动，页面不再整页长滚，<1100px 会话栏收进「会话 ▾」抽屉、<640px 引擎条折两行。密钥拆成「添加 API Key」（只添加）与「我的密钥」（第一项是服务器默认密钥，用户密钥卡片带使用中绿标 / 使用 / 刷新 / 手填 / 删除）两个弹窗；模型下拉展示官方名称（`deepseek-flash` → `DeepSeek-V4.1-Flash`）、当前项打勾、>10 项带搜索、没模型时「暂无模型 → 去刷新模型」。本页所有 `window.confirm` 换成 `ConfirmDialog`（新增 `maskClose` / `closeIcon` 透传给 `Modal`，默认值不变），弹窗只有 ✕、取消、Esc 能关。输入区改成圆角容器 + 右下角发送键（自动增高 118→240，`resize:none`），空会话给 3 条可点示例，动作改成默认折叠的「查看这一轮的动作（n）」。偏好记忆整块撤掉（`ownerApi` 的 memories 函数与接口保留）。新增 `pages/agent-host.tsx` 把这一页拆成按需 chunk：首包 gzip 86.0 KB（上限 90），agent chunk 5.8 KB。测试 vitest 401（agent 13 例），Chromium 5 宽度 × 7 状态共 35 张截图，无横向滚动、无整页纵向滚动。
 

@@ -404,25 +404,31 @@ export function AgentPage() {
   const modelOptions = models.map((m) => ({ value: m, label: modelName(m) }));
   const noModels = modelOptions.length === 0;
 
-  /** 标题行右侧的额度口径，按**服务端给的 `limit.reason`** 分三种说法。
+  /** 标题行右侧的额度说法。
    *
-   *  - `admin`：管理员不限次，`cap` 是 0，所以绝不能显示成「x / 0」或者拿
-   *    `daily_cap`（那个是**完整版**的上限参数）来当分母——这就是之前管理员
-   *    看到「今日 2 / 50」的原因：那 50 根本不是他的额度。
-   *  - `own_key`：走自己的密钥，服务端压根不记账，只说「不计次」。
-   *  - `tier`：完整版按每日上限，这才是唯一该出现「x / y」的情况。
+   *  **管理员看的是参数本身，不是自己的用量**：他本来就不限次，说「今日用了几次」
+   *  只会让人以为有额度。所以管理员这一格显示「完整版每日 50 次」——那 50 就是
+   *  `llm_daily_cap`，是**给完整版账号**用的上限，旁边「修改」改的也是它。
+   *
+   *  普通账号才显示自己的额度：完整版「今日 12 / 50」，用自有密钥「不计次」
+   *  （服务端走自有密钥时压根不记账）。
    */
   const quota = status?.limit;
-  const quotaText = !quota ? '' : quota.reason === 'admin'
-    ? `今日 ${quota.used} 次 · 不限次`
-    : quota.reason === 'own_key'
-      ? '自有密钥 · 不计次'
-      : `今日 ${quota.used} / ${quota.cap}`;
-  const quotaHint = !quota ? '' : quota.reason === 'admin'
-    ? '管理员不限次，这里只是记录今天调了几次；每日上限只对完整版账号生效'
-    : quota.reason === 'own_key'
-      ? '用的是你自己的密钥，不计次'
-      : `完整版账号每天 ${quota.cap} 次，今天已用 ${quota.used} 次`;
+  const isAdmin = !!status?.can_edit_cap;
+  const quotaText = !status
+    ? ''
+    : isAdmin
+      ? `完整版每日 ${status.daily_cap} 次`
+      : quota?.reason === 'own_key'
+        ? '自有密钥 · 不计次'
+        : `今日 ${quota?.used ?? 0} / ${quota?.cap ?? status.daily_cap}`;
+  const quotaHint = !status
+    ? ''
+    : isAdmin
+      ? '这是完整版账号用服务端密钥时的每日上限，点「修改」可改；管理员自己不限次'
+      : quota?.reason === 'own_key'
+        ? '用的是你自己的密钥，不计次'
+        : `完整版账号每天 ${quota?.cap ?? status.daily_cap} 次，今天已用 ${quota?.used ?? 0} 次`;
 
   const messages = detail?.messages ?? [];
   const actsById = new Map((detail?.actions ?? []).map((a) => [a.id, a]));

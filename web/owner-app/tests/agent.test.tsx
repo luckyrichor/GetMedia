@@ -387,7 +387,7 @@ describe('提取 Agent', () => {
       .toEqual({ message: '第一行', conversation_id: 'c_1' });
   });
 
-  test('额度显示：管理员说「不限次」，不拿完整版上限当分母', async () => {
+  test('额度显示：管理员看到的是「完整版每日 N 次」这个参数，不是自己的用量', async () => {
     server(ownerRoutes({
       [STATUS]: {
         json: statusOf({
@@ -401,10 +401,11 @@ describe('提取 Agent', () => {
     await until(() => document.querySelector('.agent-cap') !== null);
 
     const cap = document.querySelector('.agent-cap')!;
-    expect(cap.textContent).toBe('今日 2 次 · 不限次');
-    // 50 是完整版的上限参数，不能出现在管理员的用量旁边
-    expect(cap.textContent).not.toContain('50');
+    expect(cap.textContent).toBe('完整版每日 50 次');
+    // 管理员不限次：既不说「今日用了几次」，也不出现「x / y」的配额感
+    expect(cap.textContent).not.toContain('今日');
     expect(cap.textContent).not.toContain('/');
+    expect(cap.textContent).not.toContain('不限次');
   });
 
   test('额度显示：完整版按每日上限显示「x / y」，自有密钥说不计次', async () => {
@@ -508,7 +509,7 @@ describe('提取 Agent', () => {
       'PUT /v2/admin/limits': { json: { values: {}, ranges: {}, overrides: [] } },
     }));
     mount('/agent');
-    await until(() => text().includes('今日 0 次 · 不限次'));
+    await until(() => text().includes('完整版每日 200 次'));
 
     await click(button('修改'));
     await until(() => text().includes('修改完整版每日上限'));
