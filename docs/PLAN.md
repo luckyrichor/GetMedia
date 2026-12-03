@@ -445,7 +445,11 @@ GetMedia/
 
 **语音合成 MP4 输入（2026-12-01）**：已就绪的 MP4 可选作分离或转换的输入，Windows Worker 用 FFmpeg 提取音轨。任务按创建时间从新到旧。生产 release `20261201-main-2`（schema **25**），管理台 `index-Cl-uCPOA.js` / `style-C78TVI7W.css`。
 
-**2026-12-03**：双风味源码版本为 `0.1.69 / 70`，含注册、协议和注销提示更新。固定发布密钥在本次构建环境不可用，未生成正式 APK，因此没有包哈希、正式归档或 Release。待固定签名环境首次构建 0.1.69 时使用 70，下一版本继续递增。
+**2026-12-03 · Android 0.1.69 / 70**。两包使用固定发布证书，核对与 0.1.68 一致。Android 构建源码为 `357e64c`。
+
+- 免费版 `GetMedia-free-0.1.69-20261203.apk` · SHA-256 `2e49572843413a06e793e941d628a81ecf48c971a58aafbfc6c894a91e0d167e`
+- 完整版 `GetMedia-full-0.1.69-20261203.apk` · SHA-256 `049ca7ef66af81d358cf209f41a63a84651fde716d84039a28eeb6e395406615`
+- 两包归档于 `local-artifacts/getmedia-apk/`。GitHub Release 仅挂免费版。下次构建使用 `versionCode >= 71`。
    - **两个包怎么打**：正式包 `./gradlew :app:assembleFullRelease`；预览包 `./gradlew :app:assembleFullPreview`。`preview` 是独立构建类型（同名源集 `src/preview`），自带 `.preview` 包名与「GetMedia 新版」桌面名，同签名可覆盖安装、与正式包并存。只在预览包出现的代码（如「重置云端恢复决策」诊断入口）必须放 `src/preview`，`main` 里只能留一个由 debug/release 空实现占位的调用点——正式包 APK 里不得出现它的代码或文案。
 8. **续期任务交接（GetMedia 上线后，由用户手动执行）**：
    - 前置：GetMedia 已在真实环境正常运行；新续期任务已安装但**未启用**；用其 dry-run / 测试模式验证通过（不消耗正式额度）。

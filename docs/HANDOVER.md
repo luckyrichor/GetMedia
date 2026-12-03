@@ -145,7 +145,7 @@ sqlite3 "file:路径.db?mode=ro&immutable=1" "…"
 ### 4.3 Android 发版
 
 1. 改 `android/app/build.gradle.kts` 的 `versionName` / `versionCode`（**必须递增**，否则覆盖安装被系统拒绝）。
-   双风味源码为 0.1.69 / 70。本版本尚未签名，未生成可发布的 APK。首次签发 0.1.69 使用 70，随后继续递增。
+   双风味 0.1.69 / 70 已签名归档，证书与 0.1.68 一致。下次构建应递增至至少 71。两包 SHA-256 见 PLAN §15-7。
 2. 构建：`assembleFreeRelease` + `assembleFullRelease`。
 3. 把版本、versionCode、两个包的 SHA-256 登记到 `docs/PLAN.md` §15-7。
 4. 归档到 `local-artifacts/getmedia-apk/`，并上传到服务器 `/var/www/getmedia/download/`。
