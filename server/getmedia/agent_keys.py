@@ -116,7 +116,12 @@ def validate_key(raw: str) -> str:
 
 
 def hint_of(key: str) -> str:
-    return "…" + key[-4:] if len(key) >= 4 else "…"
+    """给人认的掩码：留首尾各 4 位，中间省略（既不回显完整密钥，也够区分是哪一把）。"""
+    if len(key) >= 12:
+        return f"{key[:4]}…{key[-4:]}"
+    if len(key) >= 6:
+        return f"{key[:2]}…{key[-2:]}"
+    return "…"
 
 
 class ModelFetchError(RuntimeError):

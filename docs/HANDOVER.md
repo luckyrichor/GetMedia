@@ -315,10 +315,11 @@ sqlite3 "file:路径.db?mode=ro&immutable=1" "…"
 |---|---|
 | 服务端 | 新增 `agent_keys.py`（平台预设 / 校验 / 拉模型 / 加密存取）+ schema **v31**（`agent_api_keys`、`agent_prefs`）；`agent_model.ModelBrain` 先试用户自有密钥、再试服务端密钥、最后落回规则 |
 | 接口 | `GET/POST /v2/agent/keys`、`DELETE /v2/agent/keys/{id}`、`POST|PUT /v2/agent/keys/{id}/models`、`PUT /v2/agent/model`；`GET /v2/agent/status` 扩成含 `server_ready` / `limit` / `selection` / `keys` / `providers` / `can_edit_cap` |
-| 密钥安全 | 只存 `CredentialVault` 密文（`GETMEDIA_CRED_KEY`），接口只回 `key_hint`（后 4 位）；日志只记平台与异常类型；只接受 `https` + `Bearer` 的 OpenAI 兼容地址 |
+| 密钥安全 | 只存 `CredentialVault` 密文（`GETMEDIA_CRED_KEY`），接口只回 `key_hint`（首尾各 4 位，如 `sk-t…1234`）；日志只记平台与异常类型；只接受 `https` + `Bearer` 的 OpenAI 兼容地址 |
 | 额度 | 管理员不限次（仍记账）；完整版用服务端密钥按 `llm_daily_cap`（默认 200，0 = 关闭）；**自有密钥不计次**。`llm_daily_cap` 进了 `limits.SPECS`，写 `limits.json` 并就地生效，Agent 页上管理员可改（非管理员看不到输入框） |
-| 模型切换 | 页面列出「服务端 · 模型」与「平台 · 模型」，点一下就 `PUT /v2/agent/model`；添加密钥时没填模型会自动 `GET {base}/models`，拉不到就提示手填 |
-| 页面 | 删掉 `对话式找作品…` 引导语与「当前是规则应答」提示；新增「模型与密钥」两栏（可用模型 / 我的密钥 + 添加表单） |
+| 模型切换 | 页面上一个「切换模型」下拉，列出当前密钥支持的模型，选中即 `PUT /v2/agent/model`；添加密钥时没填模型会自动 `GET {base}/models`，拉不到就提示手填 |
+| 页面 | 删掉 `对话式找作品…` 引导语与「当前是规则应答」提示；顶部只留「添加 API Key（N）」按钮与「切换模型」下拉。密钥列表与添加表单都在弹窗里（右上角叉关闭），只显示首尾掩码；管理员在「今日调用」卡上点「修改」改完整版上限（与概览页同一套弹窗） |
+| 生产密钥 | 2026-12-03 实测 `~/.config/llm/` 三份：DeepSeek **可用**（`deepseek-flash` / `deepseek-v4-pro`）、腾讯 tokenhub **可用**（`hy4-flash`）、火山方舟 **不可用**（`AccountOverdueError` 欠费）。`/etc/getmedia/llm.env` 已配 DeepSeek，`llm_daily_cap` 默认 200 |
 | 测试 | pytest **927 passed / 60 skipped**（新增 `test_agent_keys.py` 13 例）、vitest **398**、管理台首包 gzip **87.4 KB**（上限 90，余量 2.6 KB） |
 
 ## 7. 踩过的坑（省时间用）

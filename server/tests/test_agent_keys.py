@@ -74,7 +74,7 @@ def test_key_is_encrypted_and_never_echoed(open_reg):
     r = _add_key(open_reg, token)
     assert r.status_code == 201, r.text
     key = r.json()["key"]
-    assert key["key_hint"] == "…1234"
+    assert key["key_hint"] == "sk-t…1234"
     assert "sk-test-abcdefgh1234" not in r.text
     assert key["models"] == ["gpt-4o-mini"]
     # 落库的是密文：表里搜不到明文
@@ -83,7 +83,7 @@ def test_key_is_encrypted_and_never_echoed(open_reg):
     assert b"sk-test-abcdefgh1234" not in bytes(blob)
     # 列表接口同样不回显明文
     listing = open_reg.client.get("/v2/agent/keys", headers=hdr(token)).json()
-    assert listing["keys"][0]["key_hint"] == "…1234"
+    assert listing["keys"][0]["key_hint"] == "sk-t…1234"
     assert "sk-test" not in json.dumps(listing)
     assert {p["id"] for p in listing["providers"]} >= {"openai", "volcengine", "custom"}
 
@@ -109,7 +109,7 @@ def test_same_provider_updates_instead_of_duplicating(open_reg):
     again = _add_key(open_reg, token, api_key="sk-second-99998888")
     assert again.status_code == 201
     keys = open_reg.client.get("/v2/agent/keys", headers=hdr(token)).json()["keys"]
-    assert len(keys) == 1 and keys[0]["key_hint"] == "…8888"
+    assert len(keys) == 1 and keys[0]["key_hint"] == "sk-s…8888"
 
 
 def test_refresh_models_from_provider(open_reg):

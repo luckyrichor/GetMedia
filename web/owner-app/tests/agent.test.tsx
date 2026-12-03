@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { act } from 'preact/test-utils';
 import {
-  button, calls, cleanup, click, mount, ownerRoutes, server, text, until,
+  button, calls, choose, cleanup, click, mount, ownerRoutes, server, text, until,
 } from './harness';
 
 const STATUS = 'GET /v2/agent/status';
@@ -28,7 +28,7 @@ function statusOf(over: Record<string, unknown> = {}) {
 
 const KEY = {
   id: 7, provider: 'openai', base_url: 'https://api.openai.com/v1', label: '',
-  key_hint: '…1234', models: ['gpt-4o-mini'], created_at: 1_800_000_000, updated_at: 1_800_000_000,
+  key_hint: 'sk-t…1234', models: ['gpt-4o-mini'], created_at: 1_800_000_000, updated_at: 1_800_000_000,
   last_used_at: null, last_error: '',
 };
 
@@ -65,7 +65,7 @@ describe('提取 Agent', () => {
   test('没有密钥时如实说明，并显示今日用量与上限', async () => {
     server(ownerRoutes({ [STATUS]: { json: statusOf() }, [CONVS]: { json: { conversations: [] } }, [MEMS]: { json: { memories: [] } } }));
     mount('/agent');
-    await until(() => text().includes('还没有可用模型'));
+    await until(() => text().includes('还没有可用的密钥'));
 
     expect(text()).toContain('3 / 200');
     expect(text()).toContain('未配置');
@@ -87,29 +87,29 @@ describe('提取 Agent', () => {
     }));
     mount('/agent');
     await until(() => text().includes('doubao-a'));
-    expect(text()).toContain('使用中');
+    expect(text()).toContain('当前模型');
     expect(text()).toContain('已配置');
   });
 
-  test('管理员不限次：今日调用显示"不限次"，并出现每日上限编辑器', async () => {
+  test('管理员看到的是完整版每日上限，而不是"不限次"', async () => {
     server(ownerRoutes({
       [STATUS]: { json: statusOf({
-        tier: 'admin', can_edit_cap: true,
+        tier: 'admin', can_edit_cap: true, calls_today: 7, daily_cap: 200,
         limit: { unlimited: true, cap: 0, used: 7, reason: 'admin' },
       }) },
       [CONVS]: { json: { conversations: [] } },
       [MEMS]: { json: { memories: [] } },
     }));
     mount('/agent');
-    await until(() => text().includes('完整版每日上限'));
-    expect(text()).toContain('不限次');
-    expect(text()).toContain('管理员不限次');
+    await until(() => text().includes('7 / 200'));
+    expect(text()).not.toContain('不限次');
+    expect(text()).toContain('修改');
   });
 
-  test('管理员改每日上限：只提交 llm_daily_cap', async () => {
+  test('管理员改每日上限：点「修改」开弹窗，只提交 llm_daily_cap', async () => {
     server(ownerRoutes({
       [STATUS]: { json: statusOf({
-        tier: 'admin', can_edit_cap: true,
+        tier: 'admin', can_edit_cap: true, calls_today: 0, daily_cap: 200,
         limit: { unlimited: true, cap: 0, used: 0, reason: 'admin' },
       }) },
       [CONVS]: { json: { conversations: [] } },
@@ -117,14 +117,17 @@ describe('提取 Agent', () => {
       'PUT /v2/admin/limits': { json: { values: {}, ranges: {}, overrides: [] } },
     }));
     mount('/agent');
-    await until(() => text().includes('完整版每日上限'));
+    await until(() => text().includes('0 / 200'));
 
-    const input = document.querySelector('input[type="number"]') as HTMLInputElement;
+    await click(button('修改'));
+    await until(() => text().includes('修改完整版每日上限'));
+
+    const input = document.querySelector('input[aria-label="完整版每日上限"]') as HTMLInputElement;
     await act(async () => {
       input.value = '55';
       input.dispatchEvent(new Event('input', { bubbles: true }));
     });
-    await click(button('保存上限'));
+    await click(button('保存'));
     await until(() => calls.some((c) => c.method === 'PUT' && c.path === '/v2/admin/limits'));
     expect(calls.find((c) => c.path === '/v2/admin/limits')!.body).toEqual({ llm_daily_cap: 55 });
   });
@@ -137,9 +140,9 @@ describe('提取 Agent', () => {
       'POST /v2/agent/keys': { status: 201, json: { key: KEY, warning: '' } },
     }));
     mount('/agent');
-    await until(() => text().includes('还没有添加'));
+    await until(() => text().includes('添加 API Key'));
 
-    await click(button('添加'));
+    await click(button('添加 API Key'));
     await until(() => document.querySelector('input[type="password"]') !== null);
 
     const pw = document.querySelector('input[type="password"]') as HTMLInputElement;
@@ -157,7 +160,7 @@ describe('提取 Agent', () => {
     await until(() => text().includes('已保存'));
   });
 
-  test('切换模型：提交 source 与模型名', async () => {
+  test('切换模型：下拉框里选完提交 source 与模型名', async () => {
     server(ownerRoutes({
       [STATUS]: { json: statusOf({
         engine: 'model', models: ['doubao-a'], server_ready: true,
@@ -168,13 +171,13 @@ describe('提取 Agent', () => {
       'PUT /v2/agent/model': { json: { selection: { source: 'server', key_id: null, model: 'doubao-a' } } },
     }));
     mount('/agent');
-    await until(() => text().includes('服务端 · doubao-a'));
-    await click(button('切换'));
+    await until(() => document.querySelector('button[aria-label="切换模型"]') !== null);
+    await choose('切换模型', 'doubao-a');
     await until(() => calls.some((c) => c.path === '/v2/agent/model'));
     expect(calls.find((c) => c.path === '/v2/agent/model')!.body).toEqual({ source: 'server', model: 'doubao-a' });
   });
 
-  test('自有密钥的模型也能选，并且列表里带密钥后 4 位', async () => {
+  test('自有密钥：显示首尾掩码，模型进下拉框', async () => {
     server(ownerRoutes({
       [STATUS]: { json: statusOf({
         engine: 'model', keys: [KEY], selection: { source: 'own', key_id: 7, model: 'gpt-4o-mini' },
@@ -184,9 +187,9 @@ describe('提取 Agent', () => {
       [MEMS]: { json: { memories: [] } },
     }));
     mount('/agent');
-    await until(() => text().includes('OpenAI · gpt-4o-mini'));
-    expect(text()).toContain('…1234');
-    expect(text()).toContain('不计次');
+    await until(() => text().includes('当前密钥：OpenAI sk-t…1234'));
+    // 下拉框里就是这个密钥的模型
+    await choose('切换模型', 'gpt-4o-mini');
   });
 
   test('发消息：带上会话号，回来刷新会话列表与消息', async () => {

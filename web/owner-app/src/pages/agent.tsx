@@ -13,16 +13,7 @@ import {
 } from '../api';
 import { ACTION } from '../labels';
 import { Select } from '../select';
-import { Empty, ErrorBox, fmtTime, Loading, relTime } from '../ui';
-
-/** 一条可选的模型：来自服务端密钥，或某把自有密钥。 */
-interface ModelEntry {
-  key: string;
-  source: 'server' | 'own';
-  keyId?: number;
-  model: string;
-  label: string;
-}
+import { Empty, ErrorBox, fmtTime, Loading, Modal, NumUnit, relTime } from '../ui';
 
 const providerLabel = (status: AgentStatus | null, id: string) =>
   status?.providers.find((p) => p.id === id)?.label ?? id;
@@ -43,15 +34,17 @@ export function AgentPage() {
   const [memVal, setMemVal] = useState('');
   const bottom = useRef<HTMLDivElement | null>(null);
 
-  // 添加密钥的表单
-  const [adding, setAdding] = useState(false);
+  // 添加密钥的子页面（弹窗）与表单
+  const [keyModal, setKeyModal] = useState(false);
   const [form, setForm] = useState({ provider: 'openai', base_url: 'https://api.openai.com/v1',
                                      api_key: '', label: '', models: '' });
   // 某把密钥还没有模型时，手动填模型名
   const [manualFor, setManualFor] = useState<number | null>(null);
   const [manualText, setManualText] = useState('');
   // 管理员改"完整版每日上限"
+  const [capModal, setCapModal] = useState(false);
   const [capDraft, setCapDraft] = useState('');
+  const [capErr, setCapErr] = useState('');
 
   async function loadStatus() {
     try {
@@ -200,11 +193,24 @@ export function AgentPage() {
         provider: form.provider, base_url: form.base_url.trim(), api_key: form.api_key.trim(),
         label: form.label.trim(), models,
       });
-      setAdding(false);
       setForm((f) => ({ ...f, api_key: '', label: '', models: '' }));
       setNotice(out.warning
         ? `密钥已保存，但没能自动拿到模型列表：${out.warning}`
-        : `已保存「${providerLabel(status, out.key.provider)}」的密钥，可以在下面选模型了。`);
+        : `已保存「${providerLabel(status, out.key.provider)}」的密钥，可以在「切换模型」里选了。`);
+      await loadStatus();
+    } catch (e) {
+      setErr(messageFor(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  /** 把某把密钥设为当前：模型先用它列表里的第一个。 */
+  async function useKey(k: AgentKey) {
+    setBusy(true);
+    setErr('');
+    try {
+      await ownerApi.agentChooseModel({ source: 'own', key_id: k.id, model: k.models[0] ?? '' });
       await loadStatus();
     } catch (e) {
       setErr(messageFor(e));
@@ -263,13 +269,11 @@ export function AgentPage() {
     }
   }
 
-  async function choose(entry: ModelEntry) {
+  async function chooseModel(sel: { source: 'server' | 'own'; key_id?: number | null; model: string }) {
     setBusy(true);
     setErr('');
     try {
-      await ownerApi.agentChooseModel(entry.source === 'own'
-        ? { source: 'own', key_id: entry.keyId, model: entry.model }
-        : { source: 'server', model: entry.model });
+      await ownerApi.agentChooseModel(sel);
       await loadStatus();
     } catch (e) {
       setErr(messageFor(e));
@@ -280,43 +284,36 @@ export function AgentPage() {
 
   async function saveCap() {
     const n = Number(capDraft);
-    if (!Number.isFinite(n) || n < 0) {
-      setErr('每日上限要填 0 或正整数');
+    if (!capDraft.trim() || !Number.isFinite(n) || n < 0 || !Number.isInteger(n)) {
+      setCapErr('请填一个不小于 0 的整数');
       return;
     }
     setBusy(true);
-    setErr('');
+    setCapErr('');
     try {
-      await ownerApi.setLimits({ llm_daily_cap: Math.round(n) });
+      await ownerApi.setLimits({ llm_daily_cap: n });
       await loadStatus();
+      setCapModal(false);
       setNotice('完整版每日上限已保存。');
     } catch (e) {
-      setErr(messageFor(e));
+      setCapErr(messageFor(e));
     } finally {
       setBusy(false);
     }
   }
 
-  const entries: ModelEntry[] = [];
-  if (status) {
-    for (const m of status.models) {
-      entries.push({ key: `server:${m}`, source: 'server', model: m, label: `服务端 · ${m}` });
-    }
-    for (const k of status.keys) {
-      for (const m of k.models) {
-        entries.push({ key: `own:${k.id}:${m}`, source: 'own', keyId: k.id, model: m,
-                       label: `${providerLabel(status, k.provider)} · ${m}` });
-      }
-    }
-  }
-  const isOn = (e: ModelEntry) => status?.selection.source === e.source
-    && status?.selection.model === e.model
-    && (e.source === 'server' || status?.selection.key_id === e.keyId);
-  const modelName = status?.selection.model || (status?.engine === 'model' ? '默认' : '—');
-  const capText = !status ? ''
-    : status.limit.unlimited
-      ? (status.limit.reason === 'own_key' ? '不计次' : '不限次')
-      : `${status.calls_today} / ${status.daily_cap}`;
+  const modelName = status?.selection.model || '—';
+  const currentKey = status && status.selection.source === 'own'
+    ? status.keys.find((k) => k.id === status.selection.key_id) ?? null
+    : null;
+  // 「切换模型」下拉：有当前密钥就列它的模型，否则列服务端的
+  const modelOptions = (currentKey ? currentKey.models : (status?.models ?? []))
+    .map((m) => ({ value: m, label: m }));
+  const keyLabel = !status
+    ? ''
+    : currentKey
+      ? `当前密钥：${providerLabel(status, currentKey.provider)} ${currentKey.key_hint}`
+      : status.server_ready ? '当前使用服务端密钥' : '还没有可用的密钥';
 
   return (
     <>
@@ -329,9 +326,20 @@ export function AgentPage() {
             <div class="metric-k">应答引擎</div>
             <div class="metric-v">{status.engine === 'model' ? '模型' : '规则'}</div>
           </div>
-          <div class="metric">
-            <div class="metric-k">今日调用</div>
-            <div class="metric-v">{capText}</div>
+          {/* 管理员这里显示的是「完整版每日上限」，点「修改」就地改（与概览页同一套 limits.json） */}
+          <div class={status.can_edit_cap ? 'metric metric-editable' : 'metric'}>
+            <div class="metric-k">
+              <span>今日调用</span>
+              {status.can_edit_cap && (
+                <button type="button" class="text-btn metric-edit"
+                        onClick={() => { setCapDraft(String(status.daily_cap)); setCapErr(''); setCapModal(true); }}>
+                  修改
+                </button>
+              )}
+            </div>
+            <div class="metric-v">
+              <NumUnit num={status.calls_today} unit={`/ ${status.daily_cap}`} />
+            </div>
           </div>
           <div class="metric">
             <div class="metric-k">当前模型</div>
@@ -344,143 +352,25 @@ export function AgentPage() {
         </div>
       )}
 
-      <h2>模型与密钥</h2>
-      <p class="small muted">
-        服务端没配密钥、或想用自己的额度时，可以在下面添加自己的 API Key。用它调用不计次；
-        密钥只以密文保存在服务器，页面只显示后 4 位。
-      </p>
+      {notice && <div class="alert info small">{notice}</div>}
 
       {status && (
-        <div class="split">
-          <div class="col">
-            <div class="col-head">
-              <strong>可用的模型</strong>
-              <span class="small muted">{entries.length} 个</span>
-            </div>
-            {entries.length === 0 ? (
-              <p class="small muted">
-                还没有可用模型：服务端没配密钥，你也没添加自己的。添加后这里会出现可选项。
-              </p>
-            ) : (
-              <ul class="plain tight">
-                {entries.map((e) => (
-                  <li class="item-row">
-                    <button type="button" class={`tag ${isOn(e) ? 'ok' : ''}`} disabled={busy}
-                            onClick={() => void choose(e)}>
-                      {isOn(e) ? '使用中' : '切换'}
-                    </button>
-                    <span class="grow ellipsis" title={e.label}>{e.label}</span>
-                  </li>
-                ))}
-              </ul>
-            )}
-
-            {status.can_edit_cap && (
-              <>
-                <h3>完整版每日上限</h3>
-                <p class="small muted">
-                  完整版用<strong>服务端密钥</strong>时每天能调用几次。管理员不限次；
-                  用户用自己的密钥也不计次。0 = 关闭完整版调用。
-                </p>
-                <div class="row-actions">
-                  <input class="search" type="number" min={0} max={100000} value={capDraft}
-                         onInput={(e) => setCapDraft((e.target as HTMLInputElement).value)} />
-                  <button type="button" class="btn small" disabled={busy} onClick={() => void saveCap()}>
-                    保存上限
-                  </button>
-                </div>
-              </>
-            )}
-          </div>
-
-          <div class="col">
-            <div class="col-head">
-              <strong>我的密钥</strong>
-              <button type="button" class="btn btn-ghost small" disabled={busy}
-                      onClick={() => setAdding((v) => !v)}>
-                {adding ? '收起' : '添加'}
-              </button>
-            </div>
-
-            {status.keys.length === 0 && !adding && (
-              <p class="small muted">还没有添加。点「添加」填平台、接口地址和 API Key。</p>
-            )}
-
-            {status.keys.length > 0 && (
-              <ul class="plain tight">
-                {status.keys.map((k) => (
-                  <li class="mem">
-                    <span class="grow ellipsis" title={`${k.base_url}`}>
-                      {providerLabel(status, k.provider)}
-                      <span class="small muted"> · {k.key_hint} · {k.models.length} 个模型</span>
-                      {k.last_error ? <span class="small" style="color:#a4271c"> · 上次失败：{k.last_error}</span> : null}
-                    </span>
-                    <button type="button" class="btn btn-ghost small" disabled={busy}
-                            onClick={() => void refreshModels(k)}>刷新模型</button>
-                    <button type="button" class="btn btn-ghost small" disabled={busy}
-                            onClick={() => { setManualFor(k.id); setManualText(k.models.join(', ')); }}>
-                      手填模型
-                    </button>
-                    <button type="button" class="btn btn-ghost small" disabled={busy}
-                            onClick={() => void dropKey(k)}>删</button>
-                  </li>
-                ))}
-              </ul>
-            )}
-
-            {manualFor != null && (
-              <div class="row-actions">
-                <input class="search" placeholder="模型名，逗号分隔" value={manualText}
-                       onInput={(e) => setManualText((e.target as HTMLInputElement).value)} />
-                <button type="button" class="btn small" disabled={busy}
-                        onClick={() => {
-                          const k = status.keys.find((x) => x.id === manualFor);
-                          if (k) void saveManualModels(k);
-                        }}>保存模型</button>
-                <button type="button" class="btn btn-ghost small" onClick={() => setManualFor(null)}>取消</button>
-              </div>
-            )}
-
-            {adding && (
-              <div class="agent-key-form">
-                <label class="field">
-                  <span>平台</span>
-                  <Select value={form.provider} ariaLabel="平台"
-                          options={status.providers.map((p) => ({ value: p.id, label: p.label, hint: p.hint }))}
-                          onChange={pickProvider} />
-                </label>
-                <label class="field">
-                  <span>接口地址（OpenAI 兼容，以 /v1 之类结尾）</span>
-                  <input value={form.base_url} placeholder="https://…"
-                         onInput={(e) => setForm((f) => ({ ...f, base_url: (e.target as HTMLInputElement).value }))} />
-                </label>
-                <label class="field">
-                  <span>API Key</span>
-                  <input type="password" value={form.api_key} autocomplete="off" placeholder="sk-…"
-                         onInput={(e) => setForm((f) => ({ ...f, api_key: (e.target as HTMLInputElement).value }))} />
-                </label>
-                <label class="field">
-                  <span>模型（可选，逗号分隔；留空会去平台自动拉取）</span>
-                  <input value={form.models} placeholder="gpt-4o-mini, ep-2026…"
-                         onInput={(e) => setForm((f) => ({ ...f, models: (e.target as HTMLInputElement).value }))} />
-                </label>
-                <label class="field">
-                  <span>备注（可选）</span>
-                  <input value={form.label} maxLength={60} placeholder="例如：自己的 OpenAI"
-                         onInput={(e) => setForm((f) => ({ ...f, label: (e.target as HTMLInputElement).value }))} />
-                </label>
-                <div class="row-actions">
-                  <button type="button" class="btn small" disabled={busy || !form.api_key.trim()}
-                          onClick={() => void submitKey()}>保存密钥</button>
-                  <span class="small muted">只支持 OpenAI 兼容接口（Bearer 头）</span>
-                </div>
-              </div>
-            )}
-          </div>
+        <div class="row-actions agent-tools">
+          <button type="button" class="btn small" onClick={() => setKeyModal(true)}>
+            添加 API Key{status.keys.length > 0 ? `（${status.keys.length}）` : ''}
+          </button>
+          <Select value={status.selection.model} ariaLabel="切换模型" placeholder="切换模型"
+                  disabled={busy || modelOptions.length === 0}
+                  options={modelOptions}
+                  onChange={(v) => void chooseModel(
+                    status.selection.source === 'own'
+                      ? { source: 'own', key_id: status.selection.key_id, model: v }
+                      : { source: 'server', model: v },
+                  )} />
+          <span class="small muted">{keyLabel}</span>
         </div>
       )}
 
-      {notice && <div class="alert info small">{notice}</div>}
 
       <div class="split">
         <div class="col">
@@ -613,6 +503,114 @@ export function AgentPage() {
           {err && <div class="alert warn small">{err}</div>}
         </div>
       </div>
+
+      {capModal && (
+        <Modal title="修改完整版每日上限" onClose={() => setCapModal(false)} closeIcon maskClose={false}>
+          <div class={capErr ? 'field is-bad' : 'field'}>
+            <span>完整版账号用服务端密钥时每天可调用的次数</span>
+            <div class="field-inline limit-field">
+              <input type="number" inputMode="numeric" min={0} max={100000} step="1"
+                     aria-label="完整版每日上限" aria-invalid={capErr ? true : undefined}
+                     value={capDraft} onInput={(e) => setCapDraft(e.currentTarget.value)} />
+              <span class="small muted">次</span>
+            </div>
+            {capErr ? <em class="field-err">{capErr}</em> : null}
+          </div>
+          <p class="small muted">
+            允许范围 0 到 100000 次；0 表示关闭完整版调用。管理员不受此上限限制，用自己的密钥也不计次。
+          </p>
+          <div class="row-actions">
+            <button type="button" class="btn" disabled={busy} onClick={() => void saveCap()}>保存</button>
+            <button type="button" class="btn btn-ghost" onClick={() => setCapModal(false)}>取消</button>
+          </div>
+        </Modal>
+      )}
+
+      {keyModal && status && (
+        <Modal title="API Key" onClose={() => setKeyModal(false)} closeIcon>
+          <p class="small muted">
+            已添加 <strong>{status.keys.length}</strong> 个。密钥只以密文保存，这里只显示首尾几位。
+          </p>
+
+          {status.keys.length > 0 && (
+            <ul class="plain tight">
+              {status.keys.map((k) => (
+                <li class="mem">
+                  <span class="grow ellipsis" title={k.base_url}>
+                    <code>{k.key_hint}</code>
+                    <span class="small muted">
+                      {' '}· {providerLabel(status, k.provider)} · {k.models.length} 个模型
+                    </span>
+                    {k.last_error
+                      ? <span class="small" style="color:#a4271c"> · 上次失败：{k.last_error}</span>
+                      : null}
+                  </span>
+                  <button type="button" class="btn btn-ghost small" disabled={busy}
+                          onClick={() => void useKey(k)}>
+                    {status.selection.source === 'own' && status.selection.key_id === k.id ? '使用中' : '使用'}
+                  </button>
+                  <button type="button" class="btn btn-ghost small" disabled={busy}
+                          onClick={() => void refreshModels(k)}>刷新模型</button>
+                  <button type="button" class="btn btn-ghost small" disabled={busy}
+                          onClick={() => { setManualFor(k.id); setManualText(k.models.join(', ')); }}>
+                    手填
+                  </button>
+                  <button type="button" class="btn btn-ghost small" disabled={busy}
+                          onClick={() => void dropKey(k)}>删</button>
+                </li>
+              ))}
+            </ul>
+          )}
+
+          {manualFor != null && (
+            <div class="row-actions">
+              <input class="search" placeholder="模型名，逗号分隔" value={manualText}
+                     onInput={(e) => setManualText((e.target as HTMLInputElement).value)} />
+              <button type="button" class="btn small" disabled={busy}
+                      onClick={() => {
+                        const k = status.keys.find((x) => x.id === manualFor);
+                        if (k) void saveManualModels(k);
+                      }}>保存模型</button>
+              <button type="button" class="btn btn-ghost small" onClick={() => setManualFor(null)}>取消</button>
+            </div>
+          )}
+
+          <h3>添加新的密钥</h3>
+          <div class="agent-key-form">
+            <label class="field">
+              <span>平台</span>
+              <Select value={form.provider} ariaLabel="平台"
+                      options={status.providers.map((p) => ({ value: p.id, label: p.label, hint: p.hint }))}
+                      onChange={pickProvider} />
+            </label>
+            <label class="field">
+              <span>接口地址（OpenAI 兼容）</span>
+              <input value={form.base_url} placeholder="https://…"
+                     onInput={(e) => setForm((f) => ({ ...f, base_url: (e.target as HTMLInputElement).value }))} />
+            </label>
+            <label class="field">
+              <span>API Key</span>
+              <input type="password" value={form.api_key} autocomplete="off" placeholder="sk-…"
+                     onInput={(e) => setForm((f) => ({ ...f, api_key: (e.target as HTMLInputElement).value }))} />
+            </label>
+            <label class="field">
+              <span>模型（可选，逗号分隔；留空自动拉取）</span>
+              <input value={form.models} placeholder="deepseek-flash, hy4-flash…"
+                     onInput={(e) => setForm((f) => ({ ...f, models: (e.target as HTMLInputElement).value }))} />
+            </label>
+            <label class="field">
+              <span>备注（可选）</span>
+              <input value={form.label} maxLength={60} placeholder="例如：自己的 DeepSeek"
+                     onInput={(e) => setForm((f) => ({ ...f, label: (e.target as HTMLInputElement).value }))} />
+            </label>
+            <div class="row-actions">
+              <button type="button" class="btn small" disabled={busy || !form.api_key.trim()}
+                      onClick={() => void submitKey()}>保存密钥</button>
+              <span class="small muted">只支持 OpenAI 兼容接口（Bearer 头）</span>
+            </div>
+          </div>
+        </Modal>
+      )}
     </>
   );
 }
