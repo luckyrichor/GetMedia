@@ -24,7 +24,7 @@ LIMITS_LOGIN = "luckyrichor"
 
 
 class LimitsPatch(BaseModel):
-    """只认这 5 个字段；`None` = 这次不改这一项。"""
+    """只认这几项；`None` = 这次不改这一项。"""
 
     model_config = ConfigDict(extra="forbid")
     cache_ttl_seconds: int | None = None
@@ -32,6 +32,7 @@ class LimitsPatch(BaseModel):
     archive_quota_bytes: int | None = None
     creator_max_items: int | None = None
     creator_max_start: int | None = None
+    llm_daily_cap: int | None = None
 
 
 def register(app: FastAPI, guard, engine: Engine, svc: AccountService,

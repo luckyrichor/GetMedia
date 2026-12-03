@@ -3,12 +3,18 @@
 只走 OpenAI 兼容的 ``POST {base_url}/chat/completions``（火山方舟 Ark 与大多数兼容网关都是这个形状），
 不引入厂商 SDK。三条硬约束：
 
-1. **密钥只在服务器 env 里**（``/etc/getmedia/llm.env``），不落库、不进日志、不回显给客户端；
+1. **服务端密钥只在服务器 env 里**（``/etc/getmedia/llm.env``），不落库、不进日志、不回显给客户端；
+   用户自带的密钥走 ``agent_keys``，同样只存密文；
 2. **不记录 prompt 与响应原文**：日志只有模型名与异常类型（旧项目踩过"日志里带用户内容"的坑）；
 3. **没有密钥就完全不发外网请求**：返回 ``None``，由调用方落回确定性规则，并在 meta 里写清原因。
 
-失败策略是"能降级就降级"：模型超时/限流/返回空 → 换下一个模型；全部失败 → 规则应答。
-用户看到的是"这次没走模型"，而不是 500。
+两条调用路线（``__call__`` 里按顺序判断）：
+
+- **用户自己的密钥**：用户选了「我的密钥」就直接用那把钥匙和那个模型，**不计次**；
+- **服务端密钥**：管理员不限次，完整版按 ``llm_daily_cap``（网页可改）每天限次。
+
+失败策略是"能降级就降级"：自有密钥失败 → 有服务端密钥就再试服务端；模型超时/限流/返回空 →
+换下一个模型；全部失败 → 规则应答。用户看到的是"这次没走模型"，而不是 500。
 """
 from __future__ import annotations
 
@@ -16,7 +22,7 @@ import json
 import logging
 import re
 from datetime import datetime, timezone
-from typing import Callable
+from typing import TYPE_CHECKING, Callable
 
 import httpx
 from sqlalchemy import text
@@ -24,6 +30,9 @@ from sqlalchemy.engine import Engine
 
 from .agent import AgentError
 from .config import Settings
+
+if TYPE_CHECKING:  # 只用于类型注解，避免与 agent_keys 循环导入
+    from .agent_keys import AgentKeyStore
 
 log = logging.getLogger("getmedia.agent.model")
 
@@ -72,13 +81,17 @@ class ModelBrain:
     """可调用的模型大脑：``(user_id, message, context) -> (reply | None, meta)``。"""
 
     def __init__(self, settings: Settings, engine: Engine, clock: Callable[[], float], *,
-                 client_factory: Callable[[], httpx.Client] | None = None):
+                 client_factory: Callable[[], httpx.Client] | None = None,
+                 keys: "AgentKeyStore | None" = None):
         self.s, self.engine, self.clock = settings, engine, clock
         self._factory = client_factory or (lambda: httpx.Client(timeout=settings.llm_timeout))
+        #: 用户自带的密钥（可缺省：没有它就只有服务端密钥这一条路）
+        self.keys = keys
 
     # ---------- 可用性 ----------
     @property
     def ready(self) -> bool:
+        """服务端自己的密钥是否可用。用户自带密钥不算在内（见 :meth:`status`）。"""
         return bool(self.s.llm_api_key and self.s.llm_models)
 
     def models(self) -> list[str]:
@@ -90,8 +103,27 @@ class ModelBrain:
                           {"u": user_id, "d": today(int(self.clock()))}).scalar()
         return int(n or 0)
 
-    def _take_quota(self, user_id: str) -> bool:
-        """先占额度再调用：失败也计数，避免"一直失败一直重试"把配额当免费。"""
+    def quota(self, user_id: str, tier: str) -> dict:
+        """当前账号的额度口径（给页面显示，也用来判断能不能调用）。
+
+        ``unlimited``：管理员，或用的是自己的密钥（``source`` 会说明是哪一种）。
+        """
+        used = self.calls_today(user_id)
+        if tier == "admin":
+            return {"unlimited": True, "cap": 0, "used": used, "reason": "admin"}
+        route = self.keys.route(user_id) if self.keys else None
+        if route is not None:
+            return {"unlimited": True, "cap": 0, "used": used, "reason": "own_key"}
+        return {"unlimited": False, "cap": int(self.s.llm_daily_cap), "used": used, "reason": "tier"}
+
+    def _take_quota(self, user_id: str, tier: str) -> bool:
+        """先占额度再调用：失败也计数，避免"一直失败一直重试"把配额当免费。
+
+        管理员不设上限，但仍然记账（页面上的"今日调用"就是它）。
+        """
+        if tier == "admin":
+            self._count(user_id)
+            return True
         cap = self.s.llm_daily_cap
         if cap <= 0:
             return False
@@ -106,37 +138,70 @@ class ModelBrain:
                       {"u": user_id, "d": d})
         return True
 
+    def _count(self, user_id: str) -> None:
+        d = today(int(self.clock()))
+        with self.engine.begin() as c:
+            c.execute(text("INSERT INTO agent_usage(user_id, day, calls) VALUES(:u,:d,1)"
+                           " ON CONFLICT(user_id,day) DO UPDATE SET calls=calls+1"),
+                      {"u": user_id, "d": d})
+
     # ---------- 调用 ----------
     def __call__(self, user_id: str, message: str, context: dict) -> tuple[str | None, dict]:
         guard_secrets(message)
-        if not self.ready:
-            return None, {"engine": "rules", "reason": "llm_unconfigured"}
-        if not self._take_quota(user_id):
-            return None, {"engine": "rules", "reason": "daily_cap"}
-
+        tier = str((context or {}).get("tier") or "")
         payload_messages = [
             {"role": "system", "content": _SYSTEM + self._context_block(context)},
             {"role": "user", "content": message},
         ]
-        url = self.s.llm_base_url.rstrip("/") + "/chat/completions"
-        headers = {"Authorization": f"Bearer {self.s.llm_api_key}", "Content-Type": "application/json"}
+
+        # ① 用户自己的密钥：不计次，失败了再考虑服务端
+        own_failed = ""
+        route = self.keys.route(user_id) if self.keys else None
+        if route is not None:
+            try:
+                reply = self._post(route.base_url, route.api_key,
+                                   {"model": route.model, "messages": payload_messages,
+                                    "max_tokens": self.s.llm_max_tokens, "temperature": 0.3})
+            except Exception as exc:  # noqa: BLE001 - 任何异常都换路线，不抛给用户
+                # 上游给的是 ``http_401`` 这类短码；别的异常只留类名（不记响应体）
+                own_failed = str(exc) if isinstance(exc, RuntimeError) else type(exc).__name__
+                log.warning("自有密钥调用失败 key_id=%s error=%s", route.key_id, own_failed)
+                self.keys.note_use(route.key_id, error=own_failed)
+                reply = None
+            else:
+                self.keys.note_use(route.key_id)
+            if reply:
+                return reply, {"engine": "model", "model": route.model,
+                               "source": "own", "key_id": route.key_id}
+            own_failed = own_failed or "empty_reply"
+
+        # ② 服务端密钥：管理员不限次，完整版按每日上限
+        if not self.ready:
+            return None, {"engine": "rules",
+                          "reason": "own_key_failed" if own_failed else "llm_unconfigured"}
+        if not self._take_quota(user_id, tier):
+            return None, {"engine": "rules", "reason": "daily_cap"}
+
+        url_base = self.s.llm_base_url.rstrip("/")
         last_error = ""
         for model in self.s.llm_models:
             body = {"model": model, "messages": payload_messages,
                     "max_tokens": self.s.llm_max_tokens, "temperature": 0.3}
             try:
-                reply = self._post(url, headers, body)
+                reply = self._post(url_base, self.s.llm_api_key, body)
             except Exception as exc:  # noqa: BLE001 - 任何异常都换下一个模型，不抛给用户
                 last_error = type(exc).__name__
                 log.warning("模型调用失败 model=%s error=%s", model, last_error)
                 continue
             if reply:
-                return reply, {"engine": "model", "model": model}
+                return reply, {"engine": "model", "model": model, "source": "server"}
             last_error = "empty_reply"
             log.warning("模型返回空 model=%s", model)
         return None, {"engine": "rules", "reason": last_error or "model_unavailable"}
 
-    def _post(self, url: str, headers: dict, body: dict) -> str | None:
+    def _post(self, base_url: str, api_key: str, body: dict) -> str | None:
+        url = base_url.rstrip("/") + "/chat/completions"
+        headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
         with self._factory() as client:
             r = client.post(url, headers=headers, json=body)
         if r.status_code != 200:

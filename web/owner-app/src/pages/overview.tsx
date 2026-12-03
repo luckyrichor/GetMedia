@@ -55,6 +55,8 @@ const fromConfig = (cfg: OwnerConfig): OwnerLimits => ({
   archive_quota_bytes: cfg.archive_quota_bytes,
   creator_max_items: cfg.creator.max_items,
   creator_max_start: cfg.creator.max_start,
+  // 这一项在 Agent 页改，概览页不展示；类型上补齐，值以 /v2/admin/limits 为准
+  llm_daily_cap: 0,
 });
 
 const cardParts = (kind: Kind, value: number) => {

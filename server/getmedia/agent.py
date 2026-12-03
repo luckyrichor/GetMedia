@@ -17,6 +17,7 @@ from typing import Callable
 from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
+from .agent_keys import PROVIDERS
 from .config import Settings
 
 log = logging.getLogger("getmedia.agent")
@@ -70,12 +71,14 @@ def _looks_like_media(url: str, platform: str, message: str) -> bool:
 
 class AgentService:
     def __init__(self, engine: Engine, settings: Settings, clock, *, brain: Callable | None = None,
-                 media=None, creator_jobs=None, model=None):
+                 media=None, creator_jobs=None, model=None, keys=None):
         self.engine, self.s, self.clock = engine, settings, clock
         self.brain = brain or _rules_brain
         self.media, self.creator_jobs = media, creator_jobs
         # model 与 brain 通常是同一个对象；分开存是为了 status 能问"今天用了几次"
         self.model = model
+        #: 用户自带的模型密钥（agent_keys.AgentKeyStore）；没有它就只有服务端密钥这一条路
+        self.keys = keys
 
     def now(self) -> int:
         return int(self.clock())
@@ -130,7 +133,8 @@ class AgentService:
                       {"i": cid, "u": user_id})
 
     # ---------- 对话 ----------
-    def chat(self, user_id: str, message: str, *, conversation_id: str | None = None) -> dict:
+    def chat(self, user_id: str, message: str, *, conversation_id: str | None = None,
+             tier: str = "") -> dict:
         message = (message or "").strip()
         if not message:
             raise AgentError("empty_message", "消息不能为空")
@@ -152,6 +156,8 @@ class AgentService:
                            " VALUES(:c,'user',:t,:n)"), {"c": cid, "t": message, "n": now})
 
         context = self._context(user_id)
+        # 等级决定额度口径（管理员不限次 / 完整版按每日上限 / 自有密钥不计次）
+        context["tier"] = tier
         reply, meta = "", {"engine": "rules"}
         try:
             out = self.brain(user_id, message, context)
@@ -161,7 +167,10 @@ class AgentService:
             else:                       # 兼容只返回字符串的 brain
                 reply = out
             if not reply:
-                reply, meta = _rules_brain(user_id, message, context)[0], {"engine": "rules", "reason": "empty_reply"}
+                # brain 已经说明了"为什么没走模型"（没配密钥 / 额度用完 / 自有密钥失败），
+                # 这里保留它的 reason，别一律改写成 empty_reply
+                reply = _rules_brain(user_id, message, context)[0]
+                meta = {"engine": "rules", "reason": meta.get("reason") or "empty_reply"}
         except AgentError:
             raise
         except Exception as exc:  # noqa: BLE001 - 模型/规则出错不能吞掉用户消息
@@ -205,14 +214,37 @@ class AgentService:
         return {"stats": stats, "memories": {r[0]: r[1] for r in rows}, "now": self.now()}
 
     # ---------- 状态的对外口径 ----------
-    def status(self, user_id: str) -> dict:
+    def status(self, user_id: str, tier: str = "") -> dict:
         brain = self.model
-        ready = bool(getattr(brain, "ready", False))
-        calls = brain.calls_today(user_id) if hasattr(brain, "calls_today") else 0
-        return {"engine": "model" if ready else "rules",
-                "models": list(getattr(brain, "models", lambda: [])()) if ready else [],
-                "calls_today": calls, "daily_cap": int(self.s.llm_daily_cap),
-                "vault_ready": bool(self.s.credential_key)}
+        server_ready = bool(getattr(brain, "ready", False))
+        keys = self.keys.list(user_id) if self.keys is not None else []
+        prefs = (self.keys.prefs(user_id) if self.keys is not None
+                 else {"source": "server", "key_id": None, "model": "", "updated_at": 0})
+        route = self.keys.route(user_id) if self.keys is not None else None
+        if hasattr(brain, "quota"):
+            limit = brain.quota(user_id, tier)
+        else:
+            limit = {"unlimited": tier == "admin", "cap": int(self.s.llm_daily_cap),
+                     "used": 0, "reason": "admin" if tier == "admin" else "tier"}
+        if route is not None:
+            limit = {**limit, "unlimited": True, "reason": "own_key"}
+        return {
+            # 有服务端密钥，或者用户自己选了可用密钥 → 这次能走模型
+            "engine": "model" if (server_ready or route is not None) else "rules",
+            "models": list(getattr(brain, "models", lambda: [])()) if server_ready else [],
+            "server_ready": server_ready,
+            "calls_today": brain.calls_today(user_id) if hasattr(brain, "calls_today") else 0,
+            "daily_cap": int(self.s.llm_daily_cap),
+            "vault_ready": bool(self.s.credential_key),
+            "tier": tier,
+            "limit": limit,
+            "selection": {"source": prefs.get("source", "server"),
+                          "key_id": prefs.get("key_id"), "model": prefs.get("model", "")},
+            "keys": keys,
+            "providers": list(PROVIDERS),
+            # 只有管理员能改"完整版每日上限"（写的是 limits.json，与概览页那 5 项同一套）
+            "can_edit_cap": tier == "admin",
+        }
 
     # ---------- 动作闭环 ----------
     def create_action(self, user_id: str, cid: str, url: str, platform: str, kind: str = "extract") -> dict:

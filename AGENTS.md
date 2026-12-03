@@ -230,6 +230,8 @@ python3 tools/scan_forbidden.py heavy android/app/src/main android/app/src/free 
 
 ## 更新日志
 
+- 2026-12-03：Agent 页支持**用户自带模型密钥**。服务端 `GETMEDIA_LLM_API_KEY` 没配（生产就是这种）时，完整版与管理员都能在页面填自己的 OpenAI 兼容密钥（平台 + Base URL + API Key + 模型），密钥走 `GETMEDIA_CRED_KEY` 保险箱只存密文、接口只回后 4 位；添加后可自动 `GET /models` 拉列表或手填，选中后按该密钥调用、**不计次**。额度口径：管理员不限次；完整版用服务端密钥时按每日上限（`llm_daily_cap`，新增到 `/v2/admin/limits` 与 `limits.json`，Agent 页上管理员可改，默认 200，0 = 关闭）；自有密钥不计次。新增 schema v31（`agent_api_keys` / `agent_prefs`）、`server/getmedia/agent_keys.py`、`/v2/agent/keys*` 与 `PUT /v2/agent/model`；页面删掉「对话式找作品…」引导语与「当前是规则应答」提示。测试：pytest 927 passed / 60 skipped、vitest 398、管理台首包 gzip 87.4 KB（上限 90）。
+
 - 2026-12-03：管理台格式转换页的保存成功提示增加右侧关闭按钮，并在显示 5 秒后自动收起。直接保存和手动确认保存共用提示规则，确认及文件清理协议沿用。发布和回退记录见本机 `docs/STATUS.local.md`。
 
 - 2026-12-03：管理台「格式转换」上传区标签改为「输出格式：」。`web/owner-app/src/select.tsx` 的多选菜单可按可视空间选择展开方向并在菜单内滚动，由格式转换页启用。页面滚动时菜单保持打开并重新计算可用高度。Chromium 用 390px、1280px 和浅深主题复核向上展开、向下展开后滚动页面两种场景，均能滚到最后一项并选中。管理台发布和回退记录见本机 `docs/STATUS.local.md`。

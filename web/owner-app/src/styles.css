@@ -563,6 +563,8 @@ audio.player-media { background: none; }
 }
 .field { display: grid; gap: 4px; margin: 0 0 10px; }
 .field > span { font-size: 0.82rem; color: var(--muted); }
+/* Agent 页的"添加密钥"表单：竖排字段，和上面的密钥列表隔开一点 */
+.agent-key-form { display: grid; gap: 2px; margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line); }
 /* 四种存放方式逐行解释，当前选中的那行做浅色高亮 */
 .storage-notes { list-style: none; margin: 0 0 12px; padding: 0; display: grid; gap: 2px; }
 .storage-notes li { padding: 3px 8px; border-left: 2px solid transparent; border-radius: 4px; }

@@ -9,6 +9,7 @@
 - 生产服务端 release `20261203-admin-legal-357e64c`（源提交 `357e64c`），schema 线上 **30**；管理台 `index-BH33T_v8.js` / `style-V4dGWXCZ.css`（首包 gzip 85.6 KB，按需 chunk 合计 48.0 KB），公开站 `index-BVtAcUJp.js` / `style-CV6gq5QI.css`。两个 APK 已落到 `/var/www/getmedia/download/`。用当前源码重新构建两套网页，产物名与线上逐字一致。
 - 12-02 起的新增能力：语音合成目标流水线（翻唱 / 训练 / 试转 / 混音，模型下载由 Windows Worker 执行）、管理台「格式转换」（FFmpeg 串行转换，批量上传共用目标格式，schema v28 `convert_jobs` / v29 `sources_json`）、表格分页与列宽可拖、媒体库取流错误可见。细节见 HANDOVER §6.7–§6.9。
 - 本机测试复核（2026-12-03）：vitest **393**（24 文件）、pytest **914 passed / 60 skipped**。
+- 同日 Agent 页支持用户自带模型密钥（schema v31 `agent_api_keys` / `agent_prefs`）：管理员不限次、完整版按每日上限（Agent 页可改）、自有密钥不计次；管理台产物 `index-CtFqI043.js` / `style-CY-NZUo-.css`（首包 gzip 87.4 KB）。测试：pytest **927**、vitest **398**。
 
 
 > **这份文件是流水账式的里程碑记录。** 想知道「现在是什么版本、下一步做什么」，

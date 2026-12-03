@@ -163,7 +163,7 @@ def test_model_falls_back_to_second_model_and_counts_once(open_reg):
     client = _Client([_Resp(500, {}), _Resp(200, {"choices": [{"message": {"content": "  模型回答  "}}]})])
     brain = ModelBrainFactory(open_reg, client)
     reply, meta = brain(uid, "你好", {"stats": {}})
-    assert reply == "模型回答" and meta == {"engine": "model", "model": "m2"}
+    assert reply == "模型回答" and meta == {"engine": "model", "model": "m2", "source": "server"}
     assert [c["model"] for c in client.calls] == ["m1", "m2"]
     assert client.calls[0]["url"].endswith("/chat/completions")
     assert brain.calls_today(uid) == 1            # 一次对话只记一次，不按模型数计
@@ -222,7 +222,7 @@ def test_model_reply_goes_through_chat_with_engine_meta(open_reg):
     body = open_reg.client.post("/v2/agent/chat", headers=hdr(token), json={"message": "怎么批量提取"}).json()
     assert body["engine"] == "model" and body["model"] == "m1"
     conv = open_reg.client.get(f"/v2/agent/conversations/{body['conversation_id']}", headers=hdr(token)).json()
-    assert conv["messages"][1]["meta"] == {"engine": "model", "model": "m1"}
+    assert conv["messages"][1]["meta"] == {"engine": "model", "model": "m1", "source": "server"}
     st = open_reg.client.get("/v2/agent/status", headers=hdr(token)).json()
     assert st["engine"] == "model" and st["models"] == ["m1"] and st["calls_today"] == 1
 

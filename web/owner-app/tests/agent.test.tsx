@@ -9,7 +9,28 @@ const STATUS = 'GET /v2/agent/status';
 const CONVS = 'GET /v2/agent/conversations';
 const MEMS = 'GET /v2/memories';
 
-const STATUS_RULES = { engine: 'rules', models: [], calls_today: 3, daily_cap: 200, vault_ready: true };
+const PROVIDERS = [
+  { id: 'openai', label: 'OpenAI', base_url: 'https://api.openai.com/v1', hint: '' },
+  { id: 'custom', label: '自定义（OpenAI 兼容）', base_url: '', hint: '填写以 /v1 结尾的地址' },
+];
+
+/** 服务端没配密钥、也没自带密钥时的默认状态。 */
+function statusOf(over: Record<string, unknown> = {}) {
+  return {
+    engine: 'rules', models: [], server_ready: false, calls_today: 3, daily_cap: 200,
+    vault_ready: true, tier: 'full',
+    limit: { unlimited: false, cap: 200, used: 3, reason: 'tier' },
+    selection: { source: 'server', key_id: null, model: '' },
+    keys: [], providers: PROVIDERS, can_edit_cap: false,
+    ...over,
+  };
+}
+
+const KEY = {
+  id: 7, provider: 'openai', base_url: 'https://api.openai.com/v1', label: '',
+  key_hint: '…1234', models: ['gpt-4o-mini'], created_at: 1_800_000_000, updated_at: 1_800_000_000,
+  last_used_at: null, last_error: '',
+};
 
 const CONV = { id: 'c_1', title: '最近 20 条', created_at: 1_800_000_000, updated_at: 1_800_000_100 };
 
@@ -41,32 +62,136 @@ afterEach(() => {
 });
 
 describe('提取 Agent', () => {
-  test('规则应答时明确说明"不是故障"，并显示今日用量与上限', async () => {
-    server(ownerRoutes({ [STATUS]: { json: STATUS_RULES }, [CONVS]: { json: { conversations: [] } }, [MEMS]: { json: { memories: [] } } }));
+  test('没有密钥时如实说明，并显示今日用量与上限', async () => {
+    server(ownerRoutes({ [STATUS]: { json: statusOf() }, [CONVS]: { json: { conversations: [] } }, [MEMS]: { json: { memories: [] } } }));
     mount('/agent');
-    await until(() => text().includes('不发任何外网请求'));
+    await until(() => text().includes('还没有可用模型'));
 
     expect(text()).toContain('3 / 200');
     expect(text()).toContain('未配置');
-    expect(text()).toContain('不发任何外网请求');
+    // 旧的"对话式找作品…"引导语与"当前是规则应答"提示都已删掉
+    expect(text()).not.toContain('对话式找作品');
+    expect(text()).not.toContain('当前是规则应答');
     expect(text()).toContain('还没有会话');
   });
 
-  test('模型生效时显示模型名，不再显示规则提示', async () => {
+  test('模型生效时显示当前模型，并标出"使用中"', async () => {
     server(ownerRoutes({
-      [STATUS]: { json: { engine: 'model', models: ['doubao-a', 'doubao-b'], calls_today: 0, daily_cap: 200, vault_ready: true } },
+      [STATUS]: { json: statusOf({
+        engine: 'model', models: ['doubao-a', 'doubao-b'], server_ready: true,
+        selection: { source: 'server', key_id: null, model: 'doubao-a' },
+        limit: { unlimited: false, cap: 200, used: 0, reason: 'tier' },
+      }) },
       [CONVS]: { json: { conversations: [] } },
       [MEMS]: { json: { memories: [] } },
     }));
     mount('/agent');
     await until(() => text().includes('doubao-a'));
-    expect(text()).toContain('模型');
-    expect(text()).not.toContain('不发任何外网请求');
+    expect(text()).toContain('使用中');
+    expect(text()).toContain('已配置');
+  });
+
+  test('管理员不限次：今日调用显示"不限次"，并出现每日上限编辑器', async () => {
+    server(ownerRoutes({
+      [STATUS]: { json: statusOf({
+        tier: 'admin', can_edit_cap: true,
+        limit: { unlimited: true, cap: 0, used: 7, reason: 'admin' },
+      }) },
+      [CONVS]: { json: { conversations: [] } },
+      [MEMS]: { json: { memories: [] } },
+    }));
+    mount('/agent');
+    await until(() => text().includes('完整版每日上限'));
+    expect(text()).toContain('不限次');
+    expect(text()).toContain('管理员不限次');
+  });
+
+  test('管理员改每日上限：只提交 llm_daily_cap', async () => {
+    server(ownerRoutes({
+      [STATUS]: { json: statusOf({
+        tier: 'admin', can_edit_cap: true,
+        limit: { unlimited: true, cap: 0, used: 0, reason: 'admin' },
+      }) },
+      [CONVS]: { json: { conversations: [] } },
+      [MEMS]: { json: { memories: [] } },
+      'PUT /v2/admin/limits': { json: { values: {}, ranges: {}, overrides: [] } },
+    }));
+    mount('/agent');
+    await until(() => text().includes('完整版每日上限'));
+
+    const input = document.querySelector('input[type="number"]') as HTMLInputElement;
+    await act(async () => {
+      input.value = '55';
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await click(button('保存上限'));
+    await until(() => calls.some((c) => c.method === 'PUT' && c.path === '/v2/admin/limits'));
+    expect(calls.find((c) => c.path === '/v2/admin/limits')!.body).toEqual({ llm_daily_cap: 55 });
+  });
+
+  test('添加自己的密钥：提交平台、地址、密钥与模型', async () => {
+    server(ownerRoutes({
+      [STATUS]: { json: statusOf() },
+      [CONVS]: { json: { conversations: [] } },
+      [MEMS]: { json: { memories: [] } },
+      'POST /v2/agent/keys': { status: 201, json: { key: KEY, warning: '' } },
+    }));
+    mount('/agent');
+    await until(() => text().includes('还没有添加'));
+
+    await click(button('添加'));
+    await until(() => document.querySelector('input[type="password"]') !== null);
+
+    const pw = document.querySelector('input[type="password"]') as HTMLInputElement;
+    await act(async () => {
+      pw.value = 'sk-test-abcdefgh1234';
+      pw.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await click(button('保存密钥'));
+    await until(() => calls.some((c) => c.path === '/v2/agent/keys'));
+
+    const post = calls.find((c) => c.method === 'POST' && c.path === '/v2/agent/keys')!;
+    expect(post.body).toMatchObject({
+      provider: 'openai', base_url: 'https://api.openai.com/v1', api_key: 'sk-test-abcdefgh1234',
+    });
+    await until(() => text().includes('已保存'));
+  });
+
+  test('切换模型：提交 source 与模型名', async () => {
+    server(ownerRoutes({
+      [STATUS]: { json: statusOf({
+        engine: 'model', models: ['doubao-a'], server_ready: true,
+        selection: { source: 'server', key_id: null, model: '' },
+      }) },
+      [CONVS]: { json: { conversations: [] } },
+      [MEMS]: { json: { memories: [] } },
+      'PUT /v2/agent/model': { json: { selection: { source: 'server', key_id: null, model: 'doubao-a' } } },
+    }));
+    mount('/agent');
+    await until(() => text().includes('服务端 · doubao-a'));
+    await click(button('切换'));
+    await until(() => calls.some((c) => c.path === '/v2/agent/model'));
+    expect(calls.find((c) => c.path === '/v2/agent/model')!.body).toEqual({ source: 'server', model: 'doubao-a' });
+  });
+
+  test('自有密钥的模型也能选，并且列表里带密钥后 4 位', async () => {
+    server(ownerRoutes({
+      [STATUS]: { json: statusOf({
+        engine: 'model', keys: [KEY], selection: { source: 'own', key_id: 7, model: 'gpt-4o-mini' },
+        limit: { unlimited: true, cap: 0, used: 0, reason: 'own_key' },
+      }) },
+      [CONVS]: { json: { conversations: [] } },
+      [MEMS]: { json: { memories: [] } },
+    }));
+    mount('/agent');
+    await until(() => text().includes('OpenAI · gpt-4o-mini'));
+    expect(text()).toContain('…1234');
+    expect(text()).toContain('不计次');
   });
 
   test('发消息：带上会话号，回来刷新会话列表与消息', async () => {
     server(ownerRoutes({
-      [STATUS]: { json: STATUS_RULES },
+      [STATUS]: { json: statusOf() },
       [CONVS]: { json: { conversations: [CONV] } },
       [MEMS]: { json: { memories: [] } },
       'GET /v2/agent/conversations/c_1': { json: detail() },
@@ -101,7 +226,7 @@ describe('提取 Agent', () => {
 
   test('动作只读：写明由手机执行，页面上没有领取按钮', async () => {
     server(ownerRoutes({
-      [STATUS]: { json: STATUS_RULES },
+      [STATUS]: { json: statusOf() },
       [CONVS]: { json: { conversations: [CONV] } },
       [MEMS]: { json: { memories: [] } },
       'GET /v2/agent/conversations/c_1': { json: detail() },
@@ -121,7 +246,7 @@ describe('提取 Agent', () => {
 
   test('偏好记忆：保存与删除', async () => {
     server(ownerRoutes({
-      [STATUS]: { json: STATUS_RULES },
+      [STATUS]: { json: statusOf() },
       [CONVS]: { json: { conversations: [] } },
       [MEMS]: { json: { memories: [{ key: 'prefer_audio', value: 'true', created_at: 1, updated_at: 1 }] } },
       'PUT /v2/memories/prefer_audio': { json: { key: 'prefer_audio', value: 'false', updated_at: 2 } },
@@ -130,12 +255,14 @@ describe('提取 Agent', () => {
     mount('/agent');
     await until(() => text().includes('prefer_audio'));
 
-    const keys = document.querySelectorAll('.row-actions input');
+    // 记忆区在左栏最后：按 placeholder 找，别被上面的密钥表单干扰
+    const keyInput = document.querySelector('input[placeholder="键"]') as HTMLInputElement;
+    const valInput = document.querySelector('input[placeholder="值"]') as HTMLInputElement;
     await act(async () => {
-      (keys[0] as HTMLInputElement).value = 'prefer_audio';
-      keys[0]!.dispatchEvent(new Event('input', { bubbles: true }));
-      (keys[1] as HTMLInputElement).value = 'false';
-      keys[1]!.dispatchEvent(new Event('input', { bubbles: true }));
+      keyInput.value = 'prefer_audio';
+      keyInput.dispatchEvent(new Event('input', { bubbles: true }));
+      valInput.value = 'false';
+      valInput.dispatchEvent(new Event('input', { bubbles: true }));
     });
     await click(button('保存记忆'));
     await until(() => calls.some((c) => c.method === 'PUT'));

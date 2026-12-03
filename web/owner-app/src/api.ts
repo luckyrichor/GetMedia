@@ -26,6 +26,8 @@ export interface OwnerLimits {
   archive_quota_bytes: number;
   creator_max_items: number;
   creator_max_start: number;
+  /** Agent 页：完整版用服务端密钥时的每日上限（管理员不限次） */
+  llm_daily_cap: number;
 }
 
 export type LimitField = keyof OwnerLimits;
@@ -563,12 +565,48 @@ export interface ScheduleRun {
 }
 
 // ---------------- Agent（5d） ----------------
+/** 用户自己保存的平台密钥。密钥本体永远不下发，只有后 4 位。 */
+export interface AgentKey {
+  id: number;
+  provider: string;
+  base_url: string;
+  label: string;
+  key_hint: string;
+  models: string[];
+  created_at: number;
+  updated_at: number;
+  last_used_at: number | null;
+  last_error: string;
+}
+
+export interface AgentProvider {
+  id: string;
+  label: string;
+  base_url: string;
+  hint: string;
+}
+
+export interface AgentLimit {
+  unlimited: boolean;
+  cap: number;
+  used: number;
+  /** admin | own_key | tier */
+  reason: string;
+}
+
 export interface AgentStatus {
   engine: 'model' | 'rules';
   models: string[];
+  server_ready: boolean;
   calls_today: number;
   daily_cap: number;
   vault_ready: boolean;
+  tier: string;
+  limit: AgentLimit;
+  selection: { source: 'server' | 'own'; key_id: number | null; model: string };
+  keys: AgentKey[];
+  providers: AgentProvider[];
+  can_edit_cap: boolean;
 }
 
 export interface Conversation {
@@ -596,7 +634,7 @@ export interface AgentMessage {
   id: number;
   role: 'user' | 'assistant';
   content: string;
-  meta: { engine?: string; model?: string; reason?: string; action_id?: string };
+  meta: { engine?: string; model?: string; reason?: string; action_id?: string; source?: string };
   created_at: number;
 }
 
@@ -1240,6 +1278,16 @@ export const ownerApi = {
     api.request<void>('DELETE', `/v2/agent/conversations/${encodeURIComponent(id)}`),
   chat: (message: string, conversation_id?: string | null) =>
     api.request<ChatReply>('POST', '/v2/agent/chat', conversation_id ? { message, conversation_id } : { message }),
+  // 模型与密钥：密钥只上传一次，之后只回 key_hint（后 4 位）
+  agentAddKey: (body: { provider: string; base_url: string; api_key: string; label?: string; models?: string[] }) =>
+    api.request<{ key: AgentKey; warning: string }>('POST', '/v2/agent/keys', body),
+  agentDeleteKey: (id: number) => api.request<void>('DELETE', `/v2/agent/keys/${id}`),
+  agentRefreshModels: (id: number) =>
+    api.request<{ models: string[]; key: AgentKey }>('POST', `/v2/agent/keys/${id}/models`),
+  agentSaveModels: (id: number, models: string[]) =>
+    api.request<{ key: AgentKey }>('PUT', `/v2/agent/keys/${id}/models`, { models }),
+  agentChooseModel: (body: { source: 'server' | 'own'; key_id?: number | null; model?: string }) =>
+    api.request<{ selection: AgentStatus['selection'] }>('PUT', '/v2/agent/model', body),
   memories: async (): Promise<Memory[]> =>
     (await api.request<{ memories: Memory[] }>('GET', '/v2/memories')).memories,
   putMemory: (key: string, value: string) =>

@@ -645,6 +645,32 @@ MIGRATIONS: list[tuple[int, list[str]]] = [
         "DELETE FROM deletion_requests WHERE user_id IN (SELECT id FROM users WHERE tier='admin')",
         "UPDATE users SET status='active' WHERE tier='admin' AND status<>'active'",
     ]),
+    # v31 Agent 自带模型密钥：服务端没配 GETMEDIA_LLM_API_KEY 时，用户可以把**自己的**
+    # OpenAI 兼容密钥存进来（密文，走 GETMEDIA_CRED_KEY 的保险箱），只用于他自己的对话。
+    # 密钥本体永远不回显，`key_hint` 只留后 4 位给人认；`agent_prefs` 记"当前用哪一把、
+    # 哪个模型"，一个用户一行。
+    (31, [
+        """CREATE TABLE IF NOT EXISTS agent_api_keys(
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            provider TEXT NOT NULL DEFAULT '',
+            base_url TEXT NOT NULL DEFAULT '',
+            label TEXT NOT NULL DEFAULT '',
+            key_cipher BLOB NOT NULL,
+            key_hint TEXT NOT NULL DEFAULT '',
+            models_json TEXT NOT NULL DEFAULT '[]',
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL,
+            last_used_at INTEGER,
+            last_error TEXT NOT NULL DEFAULT '')""",
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_agent_keys_user_provider ON agent_api_keys(user_id, provider)",
+        """CREATE TABLE IF NOT EXISTS agent_prefs(
+            user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+            source TEXT NOT NULL DEFAULT 'server',
+            key_id INTEGER,
+            model TEXT NOT NULL DEFAULT '',
+            updated_at INTEGER NOT NULL)""",
+    ]),
 ]
 
 

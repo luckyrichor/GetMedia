@@ -56,6 +56,9 @@ SPECS: tuple[LimitSpec, ...] = (
     LimitSpec("archive_quota_bytes", "媒体存储上限", 0, 50 * GIB, "0 到 50 GB"),
     LimitSpec("creator_max_items", "最近 N 条上限", 1, 200, "1 到 200 条"),
     LimitSpec("creator_max_start", "提取起点上限", 1, 2000, "1 到 2000 条"),
+    # Agent 页面：完整版账号用**服务端密钥**时每天能调用多少次（管理员不限次；
+    # 用户自带密钥也不计次）。0 = 关闭完整版调用。
+    LimitSpec("llm_daily_cap", "Agent 每日调用上限", 0, 100000, "0 到 100000 次"),
 )
 
 BY_FIELD = {s.field: s for s in SPECS}

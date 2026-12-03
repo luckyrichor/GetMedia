@@ -42,6 +42,7 @@ def test_limits_get_reports_values_and_ranges(open_reg):
         "archive_quota_bytes": s.archive_quota_bytes,
         "creator_max_items": s.creator_max_items,
         "creator_max_start": s.creator_max_start,
+        "llm_daily_cap": s.llm_daily_cap,
     }
     assert set(body["ranges"]) == set(body["values"])
     assert body["ranges"]["cache_ttl_seconds"]["min"] == 3600
