@@ -93,7 +93,6 @@ export interface RegisterBody {
   login_name: string;
   password: string;
   invite_code?: string;
-  age_confirmed: boolean;
   consent: ConsentBody;
   client: ClientInfo;
 }

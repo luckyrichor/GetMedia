@@ -3,7 +3,7 @@
 日期：2026-10-31　分支：`wp4-ops`（基于 `wp3-feedback`）　实现者：Claude（两段接力：先完成服务端运维代码，后补 deploy/ 与手册）
 
 ## 做了什么
-**服务端运维（先前提交 `a7ad01b`）**：注销与 7 天冷静期、保留期清理、每日快照与 7 份滚动、恢复与删除台账重放、邮件告警（同类每天一封）、管理 CLI。
+**服务端运维（先前提交 `a7ad01b`）**：注销与 7 天冻结期、保留期清理、每日快照与 7 份滚动、恢复与删除台账重放、邮件告警（同类每天一封）、管理 CLI。
 
 **本次补完**
 - `deploy/` 全部模板：nginx（http 级 `map` 白名单 + 前缀 snippet + 443 块 include 示例）、logrotate、systemd（api 服务、每日快照 service/timer）、env 与 json 示例、`getmedia-admin` 包装、`probe-server.sh`、`verify-deploy.sh`、证书续期脚本与 service/timer 模板（交接前不启用）。

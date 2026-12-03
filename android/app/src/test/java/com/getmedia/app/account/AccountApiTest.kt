@@ -52,12 +52,12 @@ class AccountApiTest {
         assertEquals(0, server.requestCount)
     }
 
-    @Test fun registerBodyCarriesConsentAgeAndClient() = runBlocking {
+    @Test fun registerBodyCarriesConsentAndClient() = runBlocking {
         server.enqueue(json("""{"session":{"token":"t","expires_at":1},"account":{"id":"a","login_name":"abc","tier":"free"},"recovery_code":"ABCD2345EFGH6789"}""", 201))
         val r = api.register("abc", "password-1", "  INV  ", legal, info)
         assertEquals("ABCD2345EFGH6789", r.recoveryCode)
         val body = org.json.JSONObject(server.takeRequest().body.readUtf8())
-        assertTrue(body.getBoolean("age_confirmed"))
+        assertEquals(setOf("login_name", "password", "invite_code", "consent", "client"), body.keys().asSequence().toSet())
         assertEquals("INV", body.getString("invite_code"))
         assertEquals(1, body.getJSONObject("consent").getJSONObject("user_agreement").getInt("version"))
         assertEquals("a".repeat(64), body.getJSONObject("consent").getJSONObject("user_agreement").getString("sha256"))
@@ -100,6 +100,14 @@ class AccountApiTest {
         server.enqueue(MockResponse().setResponseCode(204)); api.recoveryAck()
         assertEquals("/getmedia/api/account/logout", server.takeRequest().path)
         assertEquals("/getmedia/api/account/recovery/ack", server.takeRequest().path)
+    }
+
+    @Test fun administratorDeletionShowsServerMessage() {
+        token = "t"
+        server.enqueue(json("""{"code":"admin_cannot_delete","detail":"这是管理员账号，不能注销。"}""", 403))
+        val error = assertThrows(ApiException::class.java) { runBlocking { api.deleteAccount("pw-pw-pw-1") } }
+        assertEquals("admin_cannot_delete", error.code)
+        assertEquals("这是管理员账号，不能注销。", AccountErrors.userMessage(error))
     }
 
     @Test fun deleteAccountSendsPasswordAndReadsDeadline() = runBlocking {

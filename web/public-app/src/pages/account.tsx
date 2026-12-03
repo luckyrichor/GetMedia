@@ -1,4 +1,4 @@
-import { useState } from 'preact/hooks';
+import { useEffect, useState } from 'preact/hooks';
 import { api, canRedeemInvite, canUseConsole, type Device } from '@shared/api';
 import { messageFor } from '@shared/errors';
 import { formatDateTime } from '@shared/format';
@@ -8,27 +8,64 @@ import { href, navigate } from '../router';
 import { useSession } from '../session';
 import { Alert, Button, Check, Field, Page, Spinner } from '../ui';
 
+const accountSections = [
+  ['devices', '登录的设备'],
+  ['change-password', '修改密码'],
+  ['delete-account', '注销账号'],
+] as const;
+
 export function Account() {
   const s = useSession();
+  const [active, setActive] = useState<string>('devices');
   const me = s.state.status === 'authed' ? s.state.me : null;
+  useEffect(() => {
+    function updateSection() {
+      let visible = 'devices';
+      for (const [id] of accountSections) {
+        const section = document.getElementById(id);
+        if (section && section.getBoundingClientRect().top <= 120) visible = id;
+      }
+      if (window.scrollY > 0 && window.scrollY + window.innerHeight >= document.documentElement.scrollHeight - 2) {
+        visible = 'delete-account';
+      }
+      setActive(visible);
+    }
+    window.addEventListener('scroll', updateSection, { passive: true });
+    return () => window.removeEventListener('scroll', updateSection);
+  }, []);
   if (!me) return null;
   return (
     <Page title="账号与安全">
-      <section class="card account-identity">
-        <span class="avatar" aria-hidden="true">{[...me.login_name][0]?.toUpperCase()}</span>
-        <div class="account-name">
-          <strong data-testid="login-name">{me.login_name}</strong>
-          <span class="badge" data-testid="tier">{tierLabel(me.tier)}</span>
-          {me.tier !== 'free' && me.tier_expires_at ? (
-            <div class="small muted">有效期至 {formatDateTime(me.tier_expires_at)}</div>
-          ) : null}
+      <div class="account-grid">
+        <aside class="card account-sidebar">
+          <section class="account-identity">
+            <span class="avatar" aria-hidden="true">{[...me.login_name][0]?.toUpperCase()}</span>
+            <div class="account-name">
+              <strong data-testid="login-name">{me.login_name}</strong>
+              <span class="badge" data-testid="tier">{tierLabel(me.tier)}</span>
+              {me.tier === 'full' && me.tier_expires_at ? (
+                <div class="small muted">有效期至 {formatDateTime(me.tier_expires_at)}</div>
+              ) : null}
+            </div>
+            {canUseConsole(me.tier) ? <a class="btn btn-primary" href={href('/owner/')}>进入管理台</a> : null}
+          </section>
+          <nav aria-label="账号设置">
+            {accountSections.map(([id, label]) => (
+              <a key={id} href={`#${id}`} aria-current={active === id ? 'location' : undefined}
+                onClick={() => setActive(id)}>{label}</a>
+            ))}
+          </nav>
+        </aside>
+        <div class="account-content" onFocusIn={(e) => {
+          const section = (e.target as HTMLElement).closest<HTMLElement>('section[id], details[id]');
+          if (section) setActive(section.id);
+        }}>
+          {canRedeemInvite(me.tier, me.tier_expires_at) ? <RedeemInvite onDone={() => void s.refresh()} /> : null}
+          <Devices />
+          <ChangePassword />
+          <DeleteAccount />
         </div>
-        {canUseConsole(me.tier) ? <a class="btn btn-primary" href={href('/owner/')}>进入管理台</a> : null}
-      </section>
-      {canRedeemInvite(me.tier, me.tier_expires_at) ? <RedeemInvite onDone={() => void s.refresh()} /> : null}
-      <Devices />
-      <ChangePassword />
-      <DeleteAccount />
+      </div>
     </Page>
   );
 }
@@ -56,7 +93,7 @@ function Devices() {
   }
 
   return (
-    <div class="card">
+    <section class="card" id="devices">
       <h2>登录的设备</h2>
       <p class="muted">手机最多 5 台，网页最多 3 个。看到不认识的设备，请退出并修改密码。</p>
       {list.loading && !list.data ? <Spinner /> : null}
@@ -90,7 +127,7 @@ function Devices() {
       ) : null}
       {note ? <Alert kind="ok">{note}</Alert> : null}
       {err ? <Alert>{err}</Alert> : null}
-    </div>
+    </section>
   );
 }
 
@@ -130,14 +167,16 @@ function ChangePassword() {
   }
 
   return (
-    <details class="card account-details">
+    <details class="card account-details" id="change-password">
       <summary>修改密码</summary>
       <form onSubmit={submit} noValidate>
         <p class="muted">修改成功后，其他设备会退出登录，当前设备保持登录。</p>
         <input type="text" name="username" value={login} autoComplete="username" readOnly hidden aria-hidden="true" tabIndex={-1} />
         <Field label="当前密码" type="password" value={oldPw} onInput={setOld} autoComplete="current-password" name="current-password" maxLength={256} />
+        <div class="new-password-fields">
         <Field label="新密码" type="password" value={pw} onInput={setPw} autoComplete="new-password" name="new-password" maxLength={128} error={pwErr} hint="8–128 位，不能与登录名相同" />
         <Field label="再次输入新密码" type="password" value={pw2} onInput={setPw2} autoComplete="new-password" name="confirm-password" maxLength={128} error={pw2Err} />
+        </div>
         {ok ? <Alert kind="ok">密码已修改，其他设备已退出登录。</Alert> : null}
         {err ? <Alert>{err}</Alert> : null}
         <Button type="submit" busy={busy}>修改密码</Button>
@@ -164,7 +203,7 @@ function DeleteAccount() {
       s.setPendingRecovery(null);
       s.setFlash({
         kind: 'ok',
-        text: `注销申请已提交。账号已停用并退出所有设备；${formatDateTime(r.delete_at)} 之后，账号与反馈内容会被永久删除。冷静期内如需恢复，只能由运营者处理。`,
+        text: `注销申请已提交。账号已停用并退出所有设备；${formatDateTime(r.delete_at)} 之后，账号与反馈内容会被永久删除。冻结期内如需恢复，请联系管理员。`,
       });
       await s.refresh();
       navigate('/login', true);
@@ -176,12 +215,12 @@ function DeleteAccount() {
   }
 
   return (
-    <details class="card account-details danger-zone">
+    <details class="card account-details danger-zone" id="delete-account">
       <summary>注销账号</summary>
       <form onSubmit={submit} noValidate>
         <p>
-          提交后账号立即停用并退出所有设备，<strong>7 天冷静期</strong>结束后，账号、登录设备记录和你提交过的反馈（含图片）会被永久删除，无法恢复。
-          冷静期内如需撤销，只能由运营者处理。你保存在手机里的媒体文件不受影响。
+          提交后账号立即停用并退出所有设备。<strong>7 天冻结期</strong>结束后，账号、登录设备记录和你提交过的反馈（含图片）会被永久删除，无法恢复。
+          冻结期内如需撤销，请联系管理员。你保存在手机里的媒体文件不受影响。
         </p>
         <input type="text" name="username" value={s.state.status === 'authed' ? s.state.me.login_name : ''} autoComplete="username" readOnly hidden aria-hidden="true" tabIndex={-1} />
         <Field label="输入密码确认" type="password" value={pw} onInput={setPw} autoComplete="current-password" name="current-password" maxLength={256} />

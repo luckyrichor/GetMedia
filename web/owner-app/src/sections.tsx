@@ -38,7 +38,7 @@ export const SECTIONS: Section[] = [
     phase: '5g',
     done: true,
     adminOnly: true,
-    blurb: '查所有账号：改等级、重置密码、停用与恢复、撤销冷静期内的注销。',
+    blurb: '查所有账号：改等级、重置密码、停用与恢复、撤销冻结期内的注销。',
     endpoints: [
       { method: 'GET', path: '/v2/admin/accounts', note: '筛选/排序/分页 + 统计条（等级、到期、状态、数据量）' },
       { method: 'POST', path: '/v2/admin/accounts/{id}/tier', note: 'free ↔ full，可给 6 个月或永久；admin 不可改' },

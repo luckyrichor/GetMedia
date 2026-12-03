@@ -13,7 +13,9 @@
 同版本号不同哈希的文本拒绝加载（日志 + 告警），继续提供首次加载的版本。
 
 ## POST /account/register
-请求：`login_name`、`password`、`invite_code?`、`age_confirmed`（必须为 true）、`consent`：`{user_agreement:{version,sha256}, privacy_policy:{version,sha256}}`、`client`。
+2026-12-03 已取消年龄勾选与相关协议表述。
+
+请求：`login_name`、`password`、`invite_code?`、`consent`：`{user_agreement:{version,sha256}, privacy_policy:{version,sha256}}`、`client`。
 成功 `201`：`session`（`token`、`expires_at`）、`account`（`id`、`login_name`、`tier`）、`recovery_code`（仅此一次）。
 失败：`403 registration_closed`（未开放且无有效邀请码）、`409 name_taken`、`422`、`429`；协议版本或哈希与服务端当前不符 → `409 legal_outdated`（客户端刷新文本后重新展示并重新勾选）。
 
@@ -42,7 +44,7 @@ App ≤ 5 台、网页 ≤ 3 个。设备项：`id`、`channel`、`device`、`ap
 `login_name`、`recovery_code`、`new_password`。旧恢复码作废并发新码（响应返回一次）；吊销全部会话；同账号每小时 5 次。
 
 ## DELETE /account/me
-`password`。停用并吊销会话；7 天后物理删除（含反馈文字与图片）；写删除台账。冷静期内仅管理 CLI 可恢复。提交注销时同时删除该账号的云端曲库清单备份。
+`password`。停用并吊销会话；7 天后物理删除（含反馈文字与图片）；写删除台账。冻结期内仅管理 CLI 可恢复。提交注销时同时删除该账号的云端曲库清单备份。
 
 ## GET /account/metadata-backups · POST /account/metadata-backups
 曲库清单备份（元数据快照），免费账号可用，需登录。

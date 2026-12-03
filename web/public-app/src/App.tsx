@@ -13,21 +13,23 @@ function Header({ path }: { path: string }) {
   const cur = (p: string) => (path === p ? ('page' as const) : undefined);
   return (
     <header class="top">
-      <Link to="/" class="brand" aria-current={cur('/')}>GetMedia</Link>
-      <nav aria-label="主导航">
-        <Link to="/contact" aria-current={cur('/contact')}>联系作者</Link>
-        {authed ? (
-          <>
-            <Link to="/account" aria-current={cur('/account')}>账号</Link>
-            <button type="button" class="nav-link" onClick={() => void s.logout().then(() => navigate('/', true))}>退出</button>
-          </>
-        ) : (
-          <>
-            <Link to="/login" class="btn btn-secondary" aria-current={cur('/login')}>登录</Link>
-            <Link to="/register" class="btn btn-primary" aria-current={cur('/register')}>注册</Link>
-          </>
-        )}
-      </nav>
+      <div class="top-inner">
+        <Link to="/" class="brand">GetMedia</Link>
+        <nav aria-label="主导航">
+          <Link to="/contact" aria-current={cur('/contact')}>联系作者</Link>
+          {authed ? (
+            <>
+              <Link to="/account" aria-current={cur('/account')}>账号</Link>
+              <button type="button" class="nav-link" onClick={() => void s.logout().then(() => navigate('/', true))}>退出</button>
+            </>
+          ) : (
+            <>
+              <Link to="/login" class="btn btn-secondary">登录</Link>
+              <Link to="/register" class="btn btn-primary">注册</Link>
+            </>
+          )}
+        </nav>
+      </div>
     </header>
   );
 }
@@ -65,9 +67,6 @@ function Shell() {
         <Banners path={path} />
         <Routes path={path} />
       </main>
-      <footer class="foot">
-        <Link to="/legal/user-agreement">用户协议</Link> · <Link to="/legal/privacy-policy">隐私说明</Link>
-      </footer>
     </>
   );
 }

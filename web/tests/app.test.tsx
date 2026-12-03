@@ -46,7 +46,7 @@ describe('注册', () => {
     await type('登录名', 'Alice');
     await type('密码', PW);
     await type('再次输入密码', PW);
-    await check('我已年满 18 周岁');
+    await check('我已阅读并同意');
     await click((await until(() => buttonByText('注册')))!);
 
     const code = await until(() => document.querySelector('[data-testid="recovery-code"]'));
@@ -54,11 +54,11 @@ describe('注册', () => {
 
     const req = srv.last('POST /account/register')!;
     expect(req.body).toMatchObject({
-      login_name: 'alice', password: PW, age_confirmed: true,
+      login_name: 'alice', password: PW,
       consent: { user_agreement: { version: 1, sha256: sha('a') }, privacy_policy: { version: 1, sha256: sha('b') } },
       client: { channel: 'web' },
     });
-    expect((req.body as any).invite_code).toBeUndefined();
+    expect(Object.keys(req.body as object).sort()).toEqual(['client', 'consent', 'login_name', 'password']);
     expect(req.headers['X-GetMedia-CSRF']).toBeTruthy();
     expect(req.init.credentials).toBe('same-origin');
 
@@ -75,16 +75,26 @@ describe('注册', () => {
     for (const k of Object.keys(localStorage)) expect(k.startsWith('getmedia:')).toBe(true);
   });
 
+  test('注册只需同意协议，两个链接都在新标签页打开', async () => {
+    accountServer();
+    mount('/register');
+    await until(() => inputByLabel('我已阅读并同意'));
+    const links = [...document.querySelectorAll<HTMLAnchorElement>('[data-legal]')];
+    expect(links.map((link) => link.textContent)).toEqual(['《用户协议》', '《隐私说明》']);
+    expect(links.every((link) => link.target === '_blank' && link.rel === 'noopener noreferrer')).toBe(true);
+    expect(document.querySelector('footer')).toBeNull();
+  });
+
   test('协议在提交时已更新（409 legal_outdated）：取消勾选、重新拉取协议、提示重读', async () => {
     accountServer({ 'POST /account/register': { status: 409, json: { detail: '协议已更新，请阅读最新版本后重新同意', code: 'legal_outdated' } } });
     const srv = fakeServerRef();
     mount('/register');
     await until(() => buttonByText('注册') && !(buttonByText('注册') as HTMLButtonElement).disabled);
     await type('登录名', 'alice'); await type('密码', PW); await type('再次输入密码', PW);
-    await check('我已年满 18 周岁');
+    await check('我已阅读并同意');
     await click(buttonByText('注册')!);
     await until(() => hasText('协议刚刚更新了'));
-    expect((inputByLabel('我已年满 18 周岁') as HTMLInputElement).checked).toBe(false);
+    expect((inputByLabel('我已阅读并同意') as HTMLInputElement).checked).toBe(false);
     await until(() => srv.count('GET /v2/legal') >= 2);
   });
 
@@ -100,7 +110,7 @@ describe('注册', () => {
     await type('登录名', 'alice'); await type('再次输入密码', PW);
     await click(buttonByText('注册')!);
     await until(() => document.querySelector('#register-agreement-error'));
-    expect(inputByLabel('我已年满 18 周岁')?.getAttribute('aria-describedby')).toBe('register-agreement-error');
+    expect(inputByLabel('我已阅读并同意')?.getAttribute('aria-describedby')).toBe('register-agreement-error');
     expect(srv.count('POST /account/register')).toBe(0);
   });
 
@@ -114,7 +124,7 @@ describe('注册', () => {
     await until(() => hasText('目前未开放自由注册'));
     await until(() => inputByLabel('邀请码'));
     await type('登录名', 'alice'); await type('密码', PW); await type('再次输入密码', PW);
-    await check('我已年满 18 周岁');
+    await check('我已阅读并同意');
     await click(buttonByText('注册')!);
     await until(() => hasText('需要邀请码才能注册'));
     expect(srv.count('POST /account/register')).toBe(0);
@@ -173,7 +183,7 @@ describe('登录与路由守卫', () => {
     mount('/account');
     await until(() => hasText('协议已更新'));
     expect(document.querySelector('[data-testid="login-name"]')).toBeNull();
-    await check('我已年满 18 周岁');
+    await check('我已阅读并同意');
     await click(buttonByText('同意并继续')!);
     await until(() => document.querySelector('[data-testid="login-name"]'));
     expect(srv.last('POST /account/consent')!.body).toEqual({
@@ -313,7 +323,28 @@ describe('账号与安全', () => {
     expect((inputByLabel('当前密码') as HTMLInputElement).value).toBe('');
   });
 
-  test('注销：需要密码和勾选；成功后回到登录页并说明 7 天冷静期', async () => {
+  test('管理员保留注销入口，提交后显示服务端拒绝提示', async () => {
+    const s = accountServer({
+      'DELETE /account/me': { status: 403, json: { code: 'admin_cannot_delete', detail: '这是管理员账号，不能注销。' } },
+    });
+    s.st.authed = true;
+    s.st.me = { ...ME, tier: 'admin' };
+    mount('/account');
+    const deletion = await until(() => document.querySelector<HTMLDetailsElement>('#delete-account'));
+    expect(deletion.open).toBe(false);
+    expect(document.querySelectorAll('.account-sidebar nav a')).toHaveLength(3);
+    expect(document.querySelector<HTMLDetailsElement>('#change-password')?.open).toBe(false);
+    await click(deletion.querySelector('summary')!);
+    expect(deletion.textContent).toContain('冻结期内如需撤销，请联系管理员。');
+    await type('输入密码确认', PW);
+    await check('我了解注销后数据将被永久删除');
+    await click(buttonByText('注销账号')!);
+    await until(() => hasText('这是管理员账号，不能注销。'));
+    expect(location.pathname).toBe('/account');
+    expect(s.srv.count('DELETE /account/me')).toBe(1);
+  });
+
+  test('注销：需要密码和勾选；成功后回到登录页并说明 7 天冻结期', async () => {
     const s = accountServer({
       'DELETE /account/me': () => { s.st.authed = false; return { json: { delete_at: 1_800_000_000 + 7 * 86400 } }; },
     });
@@ -331,7 +362,7 @@ describe('账号与安全', () => {
     await until(() => hasText('注销申请已提交'));
     expect(srv.last('DELETE /account/me')!.body).toEqual({ password: PW });
     expect(srv.last('DELETE /account/me')!.headers['X-GetMedia-CSRF']).toBeTruthy();
-    expect(text()).toContain('只能由运营者处理');
+    expect(text()).toContain('请联系管理员');
   });
 });
 
@@ -363,6 +394,15 @@ describe('首页、协议与心跳', () => {
     expect(buttonByText('注册')).not.toBeNull();
     await click(buttonByText('重试')!);
     await until(() => download('full'));
+  });
+
+  test.each(['/login', '/register'])('顶栏按钮样式固定 %s', async (route) => {
+    accountServer();
+    mount(route);
+    await until(() => document.querySelector('header nav'));
+    expect(document.querySelector('header a[href="/login"]')?.className).toBe('btn btn-secondary');
+    expect(document.querySelector('header a[href="/register"]')?.className).toBe('btn btn-primary');
+    expect(document.querySelector('header .btn[aria-current]')).toBeNull();
   });
 
   test('协议页：渲染 Markdown（去掉与页面标题重复的一级标题，表格可见）', async () => {

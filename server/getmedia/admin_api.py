@@ -262,7 +262,7 @@ def register(app: FastAPI, require_admin, engine: Engine, svc: AccountService, c
                 svc.audit(c, "admin_enable", uid, ip_of(request), request.url.path, "ok")
         return {"ok": True, "status": req.status, "revoked_sessions": revoked}
 
-    # ---------- 撤销注销（冷静期内） ----------
+    # ---------- 撤销注销（冻结期内） ----------
     @app.post("/v2/admin/accounts/{uid}/restore-deletion")
     def restore_deletion(uid: str, request: Request, ctx=Depends(require_admin)):
         with engine.begin() as c:

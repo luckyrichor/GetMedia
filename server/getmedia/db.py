@@ -528,12 +528,9 @@ MIGRATIONS: list[tuple[int, list[str]]] = [
             UNIQUE(user_id, playlist_id, platform, video_id, page))""",
         "CREATE INDEX IF NOT EXISTS idx_playlist_items_list ON playlist_items(playlist_id, order_index)",
     ]),
-    # v20：等级取值 owner → full，并指定唯一的 admin；admin 用部分唯一索引兜底。
-    # `luckyrichor` 是空号（0 曲目/0 列表），提升为管理员不动任何数据；账号不存在时 UPDATE 影响 0 行，不报错。
+    # v20：等级取值 owner → full。管理员引导和索引由 v30 统一处理。
     (20, [
         "UPDATE users SET tier='full' WHERE tier='owner'",
-        "UPDATE users SET tier='admin', tier_expires_at=NULL WHERE login_name_norm='luckyrichor'",
-        "CREATE UNIQUE INDEX IF NOT EXISTS idx_users_one_admin ON users(tier) WHERE tier='admin'",
     ]),
     # v21 单个提取任务补「展示用」的几列：标题、上传者、占用字节、所选输出格式。
     # 之前只有 input + 状态，列表里看不出提取的是谁的作品，也没法按昵称筛。
@@ -641,7 +638,35 @@ MIGRATIONS: list[tuple[int, list[str]]] = [
         "CREATE INDEX IF NOT EXISTS idx_convert_jobs_status ON convert_jobs(status, expires_at)",
     ]),
     (29, ["ALTER TABLE convert_jobs ADD COLUMN sources_json TEXT NOT NULL DEFAULT '[]'"]),
+    # v30 管理员不变量：只在零管理员时引导既有指定账号；已有管理员（即便登录名不同）原样保留。
+    # 重复管理员属于需要人工修复的损坏状态：记录错误并跳过唯一索引，不阻止启动。
+    (30, [
+        "UPDATE users SET tier_expires_at=NULL WHERE tier='admin' AND tier_expires_at IS NOT NULL",
+        "DELETE FROM deletion_requests WHERE user_id IN (SELECT id FROM users WHERE tier='admin')",
+        "UPDATE users SET status='active' WHERE tier='admin' AND status<>'active'",
+    ]),
 ]
+
+
+ADMIN_SINGLETON_VERSION = 30
+
+
+def _ensure_admin_index(conn: Connection) -> None:
+    """引导指定账号并确保唯一索引；异常旧库保留现有管理员，允许启动。"""
+    designated = "luckyrichor"
+    admins = conn.exec_driver_sql("SELECT login_name_norm FROM users WHERE tier='admin'").scalars().all()
+    if len(admins) > 1:
+        log.error("检测到 %s 个管理员账号；跳过单管理员唯一索引，请人工去重后重启", len(admins))
+        return
+    if not admins:
+        conn.execute(text("UPDATE users SET tier='admin', tier_expires_at=NULL, status='active'"
+                          " WHERE login_name_norm=:name"), {"name": designated})
+        conn.execute(text("DELETE FROM deletion_requests WHERE user_id IN"
+                          " (SELECT id FROM users WHERE login_name_norm=:name)"), {"name": designated})
+    elif admins[0] != designated:
+        log.error("已存在其他管理员，跳过指定账号的管理员引导")
+    conn.exec_driver_sql(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_users_one_admin ON users(tier) WHERE tier='admin'")
 
 
 def _applied(conn: Connection) -> int:
@@ -656,6 +681,9 @@ def migrate(engine: Engine, db_path: Path, snapshot_dir: Path, now: float | None
         current = _applied(c)
     pending = [m for m in MIGRATIONS if m[0] > current]
     if not pending:
+        if current >= ADMIN_SINGLETON_VERSION:
+            with engine.begin() as c:
+                _ensure_admin_index(c)
         return current
     if current > 0:
         snapshot_file(db_path, snapshot_dir / f"pre-migrate-v{current}-{now}.db")
@@ -668,4 +696,7 @@ def migrate(engine: Engine, db_path: Path, snapshot_dir: Path, now: float | None
         except Exception as e:  # noqa: BLE001 - 只记录类别，不记原文
             raise MigrationError(f"迁移 v{version} 失败：{type(e).__name__}") from None
         log.info("migrated to v%s", version)
+    if pending[-1][0] >= ADMIN_SINGLETON_VERSION:
+        with engine.begin() as c:
+            _ensure_admin_index(c)
     return pending[-1][0]

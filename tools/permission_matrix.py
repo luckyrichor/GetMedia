@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
-"""权限矩阵报告：匿名 / free / owner × 全部 owner 路由。
+"""权限矩阵报告：匿名 / free / full / admin × 全部受等级保护的路由。
 
 与 `server/tests/test_permissions.py` 同源，但输出一张可贴进验收文件的表，
-并在有违反时以非 0 退出。只读：用临时目录建库，不碰任何真实数据。
+并在有违反时以非 0 退出。full 与 admin 路由分开验证，管理员必须能使用全部
+完整版能力；另外抽样免费代表路由，确认 free/full/admin 都不会被等级挡住。
+只读：用临时目录建库，不碰任何真实数据。
 
 用法（仓库根）：
     /tmp/gm-venv/bin/python tools/permission_matrix.py
@@ -28,6 +30,17 @@ from getmedia.config import testing_settings  # noqa: E402
 from getmedia.tiers import FREE_ROUTES, _tiers_of, unprotected_routes  # noqa: E402
 
 PARAM = re.compile(r"\{[^}]+\}")
+
+# 免费代表路由抽样：验证 free 白名单里的代表性接口对匿名 / free / full / admin
+# 都符合预期，full 与 admin 也必须能通过（不只验证受等级保护的路由）。
+# kind："public" = 匿名可读；"login" = 必须登录，但任何等级都可用。
+FREE_PROBES: tuple[tuple[str, str, str], ...] = (
+    ("GET", "/v2/config", "public"),
+    ("GET", "/v2/legal", "public"),
+    ("GET", "/account/me", "login"),
+    ("GET", "/account/devices", "login"),
+    ("GET", "/account/metadata-backups", "login"),
+)
 
 
 def build(tmp: Path):
@@ -59,7 +72,7 @@ def legal_body(client):
 
 
 def register(client, name):
-    body = {"login_name": name, "password": "correct horse 1", "age_confirmed": True,
+    body = {"login_name": name, "password": "correct horse 1",
             "consent": legal_body(client),
             "client": {"channel": "android", "app_version": "0.1.0", "os": "Android 14", "device": "Pixel"}}
     return client.post("/account/register", json=body).json()["session"]["token"]
@@ -72,19 +85,27 @@ def main() -> int:
         client = TestClient(app, base_url="https://testserver")
 
         free_token = register(client, "free_user")
-        owner_token = register(client, "owner_user")
-        me = client.get("/account/me", headers={"X-GetMedia-Session": owner_token}).json()
-        with app.state.engine.begin() as c:
-            c.execute(text("UPDATE users SET tier='owner' WHERE id=:u"), {"u": me["id"]})
+        full_token = register(client, "full_user")
+        # 特殊管理页还要求这个既有指定登录名；其它管理接口则只靠 admin 等级。
+        admin_token = register(client, "luckyrichor")
+        for token, tier in ((full_token, "full"), (admin_token, "admin")):
+            me = client.get("/account/me", headers={"X-GetMedia-Session": token}).json()
+            with app.state.engine.begin() as c:
+                c.execute(text("UPDATE users SET tier=:t WHERE id=:u"), {"t": tier, "u": me["id"]})
 
         routes = []
         for r in app.routes:
             if not isinstance(r, APIRoute):
                 continue
-            if "owner" not in (_tiers_of(r) or set()):
+            tiers = _tiers_of(r) or set()
+            if "full" in tiers:
+                kind = "full"
+            elif tiers == {"admin"}:
+                kind = "admin"
+            else:
                 continue
             for m in sorted(r.methods - {"HEAD", "OPTIONS"}):
-                routes.append((m, r.path))
+                routes.append((m, r.path, kind))
         routes.sort(key=lambda x: (x[1], x[0]))
 
         def call(method, path, token):
@@ -95,25 +116,75 @@ def main() -> int:
             return client.request(method, PARAM.sub("x", path), **kwargs)
 
         rows, bad = [], []
-        for method, path in routes:
-            anon = call(method, path, None)
-            free = call(method, path, free_token)
-            own = call(method, path, owner_token)
-            ok = anon.status_code == 401 and free.status_code == 403 and own.status_code not in (401, 403)
+        for method, path, kind in routes:
+            responses = {
+                "anonymous": call(method, path, None),
+                "free": call(method, path, free_token),
+                "full": call(method, path, full_token),
+                "admin": call(method, path, admin_token),
+            }
+            anon, free, full, admin = (responses[k] for k in ("anonymous", "free", "full", "admin"))
+            def passed_auth(response):
+                return response.status_code not in (401, 403)
+
+            ok = anon.status_code == 401 and free.status_code == 403 and passed_auth(admin)
+            ok = ok and (passed_auth(full) if kind == "full" else full.status_code == 403)
             if free.status_code == 403 and free.json().get("code") != "forbidden_tier":
                 ok = False
-            rows.append((method, path, anon.status_code, free.status_code, own.status_code, ok))
+            if kind == "admin" and full.status_code == 403 and full.json().get("code") != "forbidden_tier":
+                ok = False
+            codes = tuple(responses[k].status_code for k in ("anonymous", "free", "full", "admin"))
+            rows.append((method, path, kind, *codes, ok))
             if not ok:
-                bad.append(f"{method} {path}: anon={anon.status_code} free={free.status_code} owner={own.status_code}")
+                bad.append(f"{method} {path} ({kind}): anon={anon.status_code} free={free.status_code} "
+                           f"full={full.status_code} admin={admin.status_code}")
+
+        full_count = sum(kind == "full" for _, _, kind in routes)
+        admin_count = len(routes) - full_count
+
+        # 免费代表路由：四种身份走一遍，确认 free 白名单没有被等级误伤，
+        # 同时证明 full / admin 在免费接口上同样能通过。
+        def free_probe_ok(kind, codes):
+            anon, free, full, admin = codes
+            if kind == "public":
+                return (anon, free, full, admin) == (200, 200, 200, 200)
+            return anon == 401 and (free, full, admin) == (200, 200, 200)
+
+        free_rows = []
+        for method, path, kind in FREE_PROBES:
+            if (method, path) not in FREE_ROUTES:
+                bad.append(f"{method} {path}（免费代表路由未登记在 FREE_ROUTES）")
+            responses = {
+                "anonymous": call(method, path, None),
+                "free": call(method, path, free_token),
+                "full": call(method, path, full_token),
+                "admin": call(method, path, admin_token),
+            }
+            codes = tuple(responses[k].status_code for k in ("anonymous", "free", "full", "admin"))
+            ok = free_probe_ok(kind, codes)
+            free_rows.append((method, path, kind, *codes, ok))
+            if not ok:
+                bad.append(f"{method} {path} (free/{kind}): anon={codes[0]} free={codes[1]} "
+                           f"full={codes[2]} admin={codes[3]}")
 
         print("权限矩阵（服务端内部路径；对外为 /getmedia/api 前缀）")
-        print(f"owner 路由 {len(routes)} 条；免费白名单 {len(FREE_ROUTES)} 条；启动自检未防护路由 {len(unprotected_routes(app))} 条")
+        print(f"完整版路由 {full_count} 条；管理员路由 {admin_count} 条；免费代表路由 {len(free_rows)} 条；"
+              f"免费白名单 {len(FREE_ROUTES)} 条；启动自检未防护路由 {len(unprotected_routes(app))} 条")
         print()
-        print(f"{'METHOD':7} {'PATH':52} {'匿名':>6} {'FREE':>6} {'OWNER':>6}  {'判定'}")
-        print("-" * 92)
-        for method, path, a, f, o, ok in rows:
-            print(f"{method:7} {path:52} {a:>6} {f:>6} {o:>6}  {'OK' if ok else 'FAIL'}")
-        print("-" * 92)
+        header = (f"{'METHOD':7} {'PATH':48} {'KIND':6} {'匿名':>6} {'FREE':>6} "
+                  f"{'FULL':>6} {'ADMIN':>6}  判定")
+        rule = "-" * 108
+        print(header)
+        print(rule)
+        for method, path, kind, a, f, fu, ad, ok in rows:
+            print(f"{method:7} {path:48} {kind:6} {a:>6} {f:>6} {fu:>6} {ad:>6}  {'OK' if ok else 'FAIL'}")
+        print(rule)
+        print("免费代表路由（免费白名单抽样；public=匿名可读，login=需登录）")
+        print(header)
+        print(rule)
+        for method, path, kind, a, f, fu, ad, ok in free_rows:
+            print(f"{method:7} {path:48} {kind:6} {a:>6} {f:>6} {fu:>6} {ad:>6}  {'OK' if ok else 'FAIL'}")
+        print(rule)
         print(f"违反项：{len(bad)}")
         for b in bad:
             print("  " + b)

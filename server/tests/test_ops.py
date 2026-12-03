@@ -5,8 +5,9 @@ import sqlite3
 from pathlib import Path
 
 import pytest
+from sqlalchemy import text
 
-from conftest import hdr, login, make_owner, register
+from conftest import hdr, login, make_admin, make_owner, register
 from getmedia.cli import main as cli
 from getmedia.config import MailConfig
 
@@ -36,7 +37,7 @@ def test_delete_requires_password_and_revokes(u):
     r = env.client.request("DELETE", "/account/me", json={"password": PW}, headers=hdr(tok))
     assert r.status_code == 200 and r.json()["delete_at"] == int(env.clock()) + 7 * 86400
     assert env.client.get("/account/me", headers=hdr(tok)).status_code == 401
-    # 冷静期内：密码对但账号在注销中，明确告知（不知道密码的人仍只拿到 401）
+    # 冻结期内：密码对但账号在注销中，明确告知（不知道密码的人仍只拿到 401）
     r = login(env)
     assert r.status_code == 403 and r.json()["code"] == "account_pending_deletion"
 
@@ -59,20 +60,36 @@ def test_cooldown_then_physical_delete_with_ledger(u):
     assert register(env).status_code == 201  # 登录名可再次使用
 
 
+def test_stale_admin_deletion_request_is_cleaned_without_deleting(open_reg):
+    token = make_admin(open_reg)
+    uid = open_reg.client.get("/account/me", headers=hdr(token)).json()["id"]
+    with open_reg.app.state.engine.begin() as c:
+        c.execute(text("UPDATE users SET status='pending_deletion' WHERE id=:u"), {"u": uid})
+        c.execute(text("INSERT INTO deletion_requests(user_id,requested_at,execute_at) VALUES(:u,:n,:n)"),
+                  {"u": uid, "n": int(open_reg.clock()) - 86400})
+
+    assert open_reg.app.state.ops.run_deletions() == 0
+    assert [tuple(r) for r in q(open_reg, "select tier,status from users where id=?", uid)] == [("admin", "active")]
+    assert q(open_reg, "select count(*) from deletion_requests where user_id=?", uid)[0][0] == 0
+    assert q(open_reg, "select count(*) from deletion_ledger where user_id=?", uid)[0][0] == 0
+    assert uid not in open_reg.app.state.ops.ledger_ids()
+    assert open_reg.client.get("/account/me", headers=hdr(token)).status_code == 200
+
+
 def test_cooldown_delete_clears_tracks(open_reg):
-    """冷静期满后该账号的曲库行一起清空（P0-2 阶段 3 补的回归）。
+    """冻结期满后该账号的曲库行一起清空（P0-2 阶段 3 补的回归）。
 
     曲库行靠 `tracks.user_id ... ON DELETE CASCADE` 随账号删除，链路是
     `DELETE FROM users`（`ops.run_deletions`）→ 外键级联。以前只断言了 users/feedback/sessions，
     tracks 这一层没有用例盯着，换 schema 或有人把级联改成 SET NULL 都不会被发现。
 
-    同时钉住冷静期内的行为：行必须还在，否则"冷静期内恢复账号"会变成恢复出一个空库。
+    同时钉住冻结期内的行为：行必须还在，否则"冻结期内恢复账号"会变成恢复出一个空库。
     """
     env = open_reg
     tok = make_owner(env)
     uid = env.client.get("/account/me", headers=hdr(tok)).json()["id"]
     body = {"platform": "bilibili", "video_id": "BVcool0001", "page": 1, "media_type": "audio",
-            "title": "冷静期里该被删掉的一条", "uploader": "某UP", "duration_sec": 12.5,
+            "title": "冻结期里该被删掉的一条", "uploader": "某UP", "duration_sec": 12.5,
             "source_url": "https://www.bilibili.com/video/BVcool0001?p=1"}
     assert env.client.post("/v2/tracks", headers=hdr(tok), json=body).status_code == 200
     assert q(env, "select count(*) from tracks where user_id=?", uid)[0][0] == 1
@@ -80,7 +97,7 @@ def test_cooldown_delete_clears_tracks(open_reg):
     assert env.client.request("DELETE", "/account/me", json={"password": PW}, headers=hdr(tok)).status_code == 200
     env.clock.advance(6 * 86400)
     assert env.app.state.ops.run_deletions() == 0
-    assert q(env, "select count(*) from tracks where user_id=?", uid)[0][0] == 1, "冷静期内不该删曲库行"
+    assert q(env, "select count(*) from tracks where user_id=?", uid)[0][0] == 1, "冻结期内不该删曲库行"
 
     env.clock.advance(2 * 86400)
     assert env.app.state.ops.run_deletions() == 1
@@ -195,6 +212,32 @@ def test_restore_replays_ledger(u, tmp_path):
         ops.restore(snap, target)
 
 
+def test_ledger_replay_never_deletes_admin(open_reg, tmp_path):
+    env = open_reg
+    ops = env.app.state.ops
+    admin = make_admin(env)
+    admin_id = env.client.get("/account/me", headers=hdr(admin)).json()["id"]
+    free = register(env, name="bob").json()["session"]["token"]
+    free_id = env.client.get("/account/me", headers=hdr(free)).json()["id"]
+    with env.app.state.engine.begin() as c:
+        c.execute(text("UPDATE users SET status='pending_deletion' WHERE id=:u"), {"u": admin_id})
+        c.execute(text("INSERT INTO deletion_requests(user_id,requested_at,execute_at) VALUES(:u,1,1)"),
+                  {"u": admin_id})
+    snap = ops.snapshot()
+    # 模拟旧版本或人工损坏留下的台账：管理员编号也可能已经在文件里。
+    ops._ledger_append(admin_id, int(env.clock()))
+    ops._ledger_append(free_id, int(env.clock()))
+
+    target = tmp_path / "restored-admin" / "r.db"
+    assert ops.restore(snap, target) == 1
+    c = sqlite3.connect(target)
+    assert c.execute("SELECT tier,status FROM users WHERE id=?", (admin_id,)).fetchone() == ("admin", "active")
+    assert c.execute("SELECT COUNT(*) FROM deletion_requests WHERE user_id=?", (admin_id,)).fetchone()[0] == 0
+    assert c.execute("SELECT COUNT(*) FROM deletion_ledger WHERE user_id=?", (admin_id,)).fetchone()[0] == 0
+    assert c.execute("SELECT COUNT(*) FROM users WHERE id=?", (free_id,)).fetchone()[0] == 0
+    c.close()
+
+
 def test_cli_accounts_owner_invite_registration(open_reg):
     env = open_reg
     rc, out = run(env, "create-account", "boss", "--owner", "--password", PW)
@@ -217,6 +260,33 @@ def test_cli_accounts_owner_invite_registration(open_reg):
     rc, out = run(env, "stats")
     assert "注册总数：2" in out
     assert "login_ok" in run(env, "audit")[1]
+
+
+def test_cli_cannot_demote_disable_or_expire_admin(open_reg):
+    env = open_reg
+    token = make_admin(env)
+    uid = env.client.get("/account/me", headers=hdr(token)).json()["id"]
+    commands = (
+        ("disable", "root"),
+        ("set-tier", "root", "free"),
+        ("set-tier", "root", "full", "--months", "3"),
+        ("set-owner", "root"),
+        ("unset-owner", "root"),
+    )
+    for command in commands:
+        assert run(env, *command)[0] == 1, command
+    assert [tuple(r) for r in q(env, "select tier,status,tier_expires_at from users where id=?", uid)] == [("admin", "active", None)]
+    assert q(env, "select count(*) from users")[0][0] == 1
+    assert env.client.get("/account/me", headers=hdr(token)).status_code == 200
+
+
+def test_cli_has_no_admin_creation_or_promotion(open_reg):
+    assert run(open_reg, "create-account", "candidate", "--password", PW)[0] == 0
+    for command in (("create-account", "second", "--admin"), ("set-tier", "candidate", "admin")):
+        with pytest.raises(SystemExit) as exit_info:
+            run(open_reg, *command)
+        assert exit_info.value.code == 2
+    assert q(open_reg, "select tier from users") == [("free",)]
 
 
 def test_alert_mail_dedup_per_day(u):

@@ -60,26 +60,47 @@ class Ops:
     def run_deletions(self) -> int:
         now = self.now()
         with self.engine.begin() as c:
-            due = [r[0] for r in c.execute(text("SELECT user_id FROM deletion_requests WHERE executed_at IS NULL AND execute_at<=:n"), {"n": now})]
+            # 旧库可能已经有管理员注销请求；先清掉请求并恢复正常状态。
+            c.execute(text("DELETE FROM deletion_requests WHERE user_id IN "
+                           "(SELECT id FROM users WHERE tier='admin')"))
+            c.execute(text("UPDATE users SET status='active' WHERE tier='admin' AND status<>'active'"))
+            due = [r[0] for r in c.execute(text(
+                "SELECT dr.user_id FROM deletion_requests dr JOIN users u ON u.id=dr.user_id "
+                "WHERE dr.executed_at IS NULL AND dr.execute_at<=:n AND u.tier<>'admin'"), {"n": now})]
+        deleted = 0
         for uid in due:
-            self._ledger_append(uid, now)  # 先写台账（含 fsync），再删库：崩溃后可重放
             # 文件要"先记名字、删完记录再删盘"：记录一旦级联删掉，就再也对不上是哪几个文件了
             names = self.media.user_file_names(uid) if self.media else set()
             with self.engine.begin() as c:
+                row = c.execute(text("SELECT tier FROM users WHERE id=:u"), {"u": uid}).first()
+                if row is None:
+                    c.execute(text("DELETE FROM deletion_requests WHERE user_id=:u"), {"u": uid})
+                    continue
+                if row[0] == "admin":
+                    # 指定账号可能刚在另一进程完成引导，清除在途的旧注销申请。
+                    c.execute(text("DELETE FROM deletion_requests WHERE user_id=:u"), {"u": uid})
+                    c.execute(text("UPDATE users SET status='active' WHERE id=:u"), {"u": uid})
+                    continue
+                if not c.execute(text("SELECT 1 FROM deletion_requests WHERE user_id=:u"
+                                      " AND executed_at IS NULL AND execute_at<=:n"), {"u": uid, "n": now}).first():
+                    continue
+                # 在写事务内先落台账（含 fsync），再删库：崩溃后可重放，且改等级不能插队。
+                self._ledger_append(uid, now)
                 self.fb.delete_for_user(c, uid)
                 c.execute(text("DELETE FROM heartbeats WHERE user_id=:u"), {"u": uid})
                 c.execute(text("DELETE FROM audit WHERE user_id=:u"), {"u": uid})
-                # 双保险：提交注销时已删过一次；这里再删一遍，防冷静期被绕过（design §3.5）
+                # 双保险：提交注销时已删过一次；这里再删一遍，防冻结期被绕过（design §3.5）
                 c.execute(text("DELETE FROM metadata_backups WHERE user_id=:u"), {"u": uid})
-                c.execute(text("DELETE FROM users WHERE id=:u"), {"u": uid})  # sessions/recovery/consents 级联
+                c.execute(text("DELETE FROM users WHERE id=:u AND tier<>'admin'"), {"u": uid})
                 c.execute(text("INSERT OR IGNORE INTO deletion_ledger(user_id,deleted_at) VALUES(:u,:n)"), {"u": uid, "n": now})
                 c.execute(text("UPDATE deletion_requests SET executed_at=:n WHERE user_id=:u"), {"u": uid, "n": now})
             if names and self.media:
                 self.media.drop_names(names)
-        return len(due)
+            deleted += 1
+        return deleted
 
     def restore_account(self, user_id: str) -> bool:
-        """冷静期内恢复（仅管理 CLI）。"""
+        """冻结期内恢复（仅管理 CLI）。"""
         with self.engine.begin() as c:
             n = c.execute(text("DELETE FROM deletion_requests WHERE user_id=:u AND executed_at IS NULL"), {"u": user_id}).rowcount
             if n:
@@ -182,7 +203,13 @@ class Ops:
             try:
                 c.execute("PRAGMA foreign_keys=ON")
                 for uid in self.ledger_ids():
-                    n += c.execute("DELETE FROM users WHERE id=?", (uid,)).rowcount
+                    admin = c.execute("SELECT 1 FROM users WHERE id=? AND tier='admin'", (uid,)).fetchone()
+                    if admin:
+                        # 旧台账里即便误写了管理员，也只能撤销请求，绝不能删账号或其数据。
+                        c.execute("DELETE FROM deletion_requests WHERE user_id=?", (uid,))
+                        c.execute("UPDATE users SET status='active' WHERE id=?", (uid,))
+                        continue
+                    n += c.execute("DELETE FROM users WHERE id=? AND tier<>'admin'", (uid,)).rowcount
                     c.execute("DELETE FROM feedback WHERE user_id=?", (uid,))
                     c.execute("DELETE FROM heartbeats WHERE user_id=?", (uid,))
                     c.execute("DELETE FROM audit WHERE user_id=?", (uid,))

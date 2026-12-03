@@ -69,7 +69,6 @@ class RegisterReq(BaseModel):
     login_name: str = Field(max_length=128)
     password: str = Field(max_length=256)
     invite_code: Optional[str] = Field(default=None, max_length=64)
-    age_confirmed: bool
     consent: Consent
     client: ClientInfo
 

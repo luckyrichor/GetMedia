@@ -61,9 +61,19 @@ def test_name_normalization_makes_duplicates(open_reg):
     assert register(open_reg, name="ａｌｉｃｅ").status_code == 409  # 全角 NFKC → alice
 
 
-def test_age_and_weak_password(open_reg):
-    r = register(open_reg, age_confirmed=False)
-    assert r.json()["code"] == "age_not_confirmed"
+def test_registration_requires_only_account_consent_and_client(open_reg):
+    body = {
+        "login_name": "consenting_user",
+        "password": "correct horse 1",
+        "consent": consent_body(open_reg),
+        "client": {"channel": "android", "device": "test"},
+    }
+    response = open_reg.client.post("/account/register", json=body)
+    assert response.status_code == 201
+    assert response.json()["account"]["tier"] == "free"
+
+
+def test_weak_password(open_reg):
     r = register(open_reg, password="short")
     assert r.json()["code"] == "weak_password" and "short" not in r.text
     assert register(open_reg, name="samepass1", password="samepass1").json()["code"] == "weak_password"

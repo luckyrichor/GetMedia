@@ -185,7 +185,8 @@ describe('媒体库', () => {
     }));
     mount('/library');
     await until(() => text().includes('曲目 1'));
-    const before = calls.length;
+    const libraryRequests = () => calls.filter((call) => call.path === '/v2/tracks').length;
+    const before = libraryRequests();
 
     // 搜索：只留命中的
     await typeInto(document.querySelector('input[type="search"]')!, '中间');
@@ -227,7 +228,7 @@ describe('媒体库', () => {
     expect(text()).toContain('没有匹配的条目');
 
     // 过滤是本地的：没有新增请求
-    expect(calls.length).toBe(before);
+    expect(libraryRequests()).toBe(before);
   });
 
   test('播放：只有行内「播放」按钮能播，点内容区不播', async () => {

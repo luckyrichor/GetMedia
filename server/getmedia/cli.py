@@ -13,6 +13,7 @@ from sqlalchemy import text
 
 from .config import Settings, load_settings
 from .db import make_engine
+from .tiers import TIER_ADMIN, TIER_FREE, TIER_FULL
 
 
 def _ts(t: int) -> str:
@@ -83,20 +84,17 @@ def ops_cmd(s: Settings, args, out=sys.stdout) -> int:
                 print(f"  新增 {r[0]}：{r[1]}", file=out)
         return 0
     if cmd == "create-account":
-        from .tiers import TIER_ADMIN, TIER_FREE, TIER_FULL
         norm = normalize_login_name(args.login_name)
         pw = args.password or getpass.getpass("密码：")
         p = login_name_problem(norm) or password_problem(pw, norm)
         if p:
             print(p, file=sys.stderr); return 1
-        tier = TIER_ADMIN if args.admin else (TIER_FULL if (args.full or args.owner) else TIER_FREE)
+        tier = TIER_FULL if args.full or args.owner else TIER_FREE
         uid, code = new_id("acct"), new_recovery_code()
         h = svc.hasher.hash(pw)
         with eng.begin() as c:
             if c.execute(text("SELECT 1 FROM users WHERE login_name_norm=:n"), {"n": norm}).first():
                 print("登录名已存在", file=sys.stderr); return 1
-            if tier == TIER_ADMIN and c.execute(text("SELECT 1 FROM users WHERE tier='admin'"), {}).first():
-                print("已存在管理员账号，全站只能有一个", file=sys.stderr); return 1
             c.execute(text("INSERT INTO users(id,login_name,login_name_norm,password_hash,tier,registered_channel,created_at) VALUES(:i,:n,:n,:p,:t,'cli',:c)"),
                       {"i": uid, "n": norm, "p": h, "t": tier, "c": now})
             c.execute(text("INSERT INTO recovery_codes(user_id,code_hmac,rotated_at) VALUES(:u,:h,:n)"), {"u": uid, "h": recovery_hmac(s.secret_key, code), "n": now})
@@ -104,7 +102,6 @@ def ops_cmd(s: Settings, args, out=sys.stdout) -> int:
         print(f"已创建 {norm}（{uid}），等级 {tier}\n恢复码（仅显示一次）：{code}", file=out)
         return 0
     if cmd == "set-tier":
-        from .tiers import TIER_ADMIN, TIER_FREE, TIER_FULL
         from .service import add_months
         norm = normalize_login_name(args.login_name)
         with eng.begin() as c:
@@ -112,14 +109,9 @@ def ops_cmd(s: Settings, args, out=sys.stdout) -> int:
             if r is None:
                 print("账号不存在", file=sys.stderr); return 1
             uid, old = r[0], r[1]
-            if args.tier == TIER_ADMIN:
-                if old != TIER_ADMIN and c.execute(text("SELECT 1 FROM users WHERE tier='admin'"), {}).first():
-                    print("已存在管理员账号，全站只能有一个", file=sys.stderr); return 1
-                exp = None
-            elif args.tier == TIER_FULL:
-                exp = add_months(now, args.months) if args.months else None
-            else:
-                exp = None
+            if old == TIER_ADMIN:
+                print("管理员账号不能变更等级", file=sys.stderr); return 1
+            exp = add_months(now, args.months) if args.tier == TIER_FULL and args.months else None
             c.execute(text("UPDATE users SET tier=:t, tier_expires_at=:e WHERE id=:u"),
                       {"t": args.tier, "e": exp, "u": uid})
             c.execute(text("UPDATE sessions SET revoked_at=:n WHERE user_id=:u AND revoked_at IS NULL"), {"n": now, "u": uid})
@@ -133,10 +125,14 @@ def ops_cmd(s: Settings, args, out=sys.stdout) -> int:
     if cmd in ("disable", "enable", "revoke-sessions", "set-owner", "unset-owner", "restore-account"):
         norm = normalize_login_name(args.login_name)
         with eng.begin() as c:
-            r = c.execute(text("SELECT id FROM users WHERE login_name_norm=:n"), {"n": norm}).first()
+            r = c.execute(text("SELECT id,tier FROM users WHERE login_name_norm=:n"), {"n": norm}).first()
             if r is None:
                 print("账号不存在", file=sys.stderr); return 1
-            uid = r[0]
+            uid, tier = r[0], r[1]
+            if cmd == "disable" and tier == TIER_ADMIN:
+                print("管理员账号不能停用", file=sys.stderr); return 1
+            if cmd in ("set-owner", "unset-owner") and tier == TIER_ADMIN:
+                print("管理员账号不能变更等级", file=sys.stderr); return 1
             if cmd == "disable":
                 c.execute(text("UPDATE users SET status='disabled' WHERE id=:u"), {"u": uid})
             if cmd in ("disable", "revoke-sessions"):
@@ -233,10 +229,9 @@ def main(argv=None, settings: Settings | None = None, out=sys.stdout) -> int:
     sub.add_parser("stats")
     ca = sub.add_parser("create-account"); ca.add_argument("login_name")
     ca.add_argument("--full", action="store_true", help="完整版")
-    ca.add_argument("--admin", action="store_true", help="管理员（全站唯一）")
     ca.add_argument("--owner", action="store_true", help="--full 的旧写法")
     ca.add_argument("--password")
-    st = sub.add_parser("set-tier"); st.add_argument("login_name"); st.add_argument("tier", choices=["free", "full", "admin"])
+    st = sub.add_parser("set-tier"); st.add_argument("login_name"); st.add_argument("tier", choices=[TIER_FREE, TIER_FULL])
     st.add_argument("--months", type=int, default=0, help="完整版有效期（自然月，0=永久）")
     sub.add_parser("sweep-tiers")
     for name in ("disable", "enable", "revoke-sessions", "set-owner", "unset-owner", "restore-account"):

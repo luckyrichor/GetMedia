@@ -208,6 +208,40 @@ def test_admin_cannot_be_disabled(open_reg):
     assert r.status_code == 409 and r.json()["code"] == "cannot_disable_admin"
 
 
+def test_admin_self_delete_is_rejected_before_any_effects(open_reg):
+    admin = make_admin(open_reg)
+    tables = ("users", "sessions", "deletion_requests", "metadata_backups", "audit", "rate_limits")
+    with open_reg.app.state.engine.begin() as c:
+        before = {t: c.execute(text(f"SELECT COUNT(*) FROM {t}")).scalar_one() for t in tables}
+
+    r = open_reg.client.request("DELETE", "/account/me", json={"password": PW}, headers=hdr(admin))
+    assert r.status_code == 403
+    assert r.json() == {"detail": "这是管理员账号，不能注销。", "code": "admin_cannot_delete"}
+
+    with open_reg.app.state.engine.begin() as c:
+        after = {t: c.execute(text(f"SELECT COUNT(*) FROM {t}")).scalar_one() for t in tables}
+    assert after == before
+    assert open_reg.client.get("/account/me", headers=hdr(admin)).status_code == 200
+
+
+def test_admin_password_change_and_revoke_others_still_work(open_reg):
+    first = make_admin(open_reg)
+    second = login(open_reg, name="root", device="second").json()["session"]["token"]
+    r = open_reg.client.post("/account/devices/revoke-others", headers=hdr(first))
+    assert r.status_code == 200 and r.json()["revoked"] == 1
+    assert open_reg.client.get("/account/me", headers=hdr(first)).status_code == 200
+    assert open_reg.client.get("/account/me", headers=hdr(second)).status_code == 401
+
+    third = login(open_reg, name="root", device="third").json()["session"]["token"]
+    r = open_reg.client.post("/account/password", headers=hdr(first),
+                             json={"old_password": PW, "new_password": "brand new pass 1"})
+    assert r.status_code == 204
+    assert open_reg.client.get("/account/me", headers=hdr(first)).status_code == 200
+    assert open_reg.client.get("/account/me", headers=hdr(third)).status_code == 401
+    assert login(open_reg, name="root").status_code == 401
+    assert login(open_reg, name="root", password="brand new pass 1").status_code == 200
+
+
 def test_restore_deletion_within_cooldown(open_reg):
     admin = make_admin(open_reg)
     tok = register(open_reg, name="bob").json()["session"]["token"]

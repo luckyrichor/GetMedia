@@ -53,7 +53,7 @@ def consent_body(env):
 
 
 def register(env, name="alice", password="correct horse 1", channel="android", **kw):
-    body = {"login_name": name, "password": password, "age_confirmed": True, "consent": consent_body(env),
+    body = {"login_name": name, "password": password, "consent": consent_body(env),
             "client": {"channel": channel, "app_version": "0.1.0", "os": "Android 14", "device": "Pixel"}}
     body.update(kw)
     return env.client.post("/account/register", json=body)

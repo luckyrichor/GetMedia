@@ -3,7 +3,7 @@ import { api } from '@shared/api';
 import { messageFor } from '@shared/errors';
 import { Markdown } from '@shared/markdown';
 import { useAsync } from '../hooks';
-import { Link } from '../router';
+import { href, Link } from '../router';
 import { useSession } from '../session';
 import { Alert, Button, Page, Spinner } from '../ui';
 
@@ -13,12 +13,47 @@ const highlights = [
   { text: '本地文件由你保管', path: 'M12 3l7 3v5c0 5-3 8-7 10-4-2-7-5-7-10V6zM9 12l2 2 4-4' },
 ];
 
+function ProductLine() {
+  return <><span>把你有权访问的公开视频和音频，</span><span>提取、保存、整理并播放在自己的手机上。</span></>;
+}
+
+function Highlights() {
+  return <ul class="highlights">
+    {highlights.map(({ text, path }) => (
+      <li key={text}>
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8"
+             stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d={path} /></svg>
+        {text}
+      </li>
+    ))}
+  </ul>;
+}
+
+export function AuthBrand() {
+  return <aside class="auth-brand"><strong>GetMedia</strong><p class="product-line"><ProductLine /></p><Highlights /></aside>;
+}
+
+function PhonePreview() {
+  return <svg class="hero-phone" viewBox="0 0 260 320" aria-hidden="true">
+    <rect x="55" y="8" width="150" height="304" rx="25" fill="var(--surface)" stroke="var(--accent)" stroke-width="3" />
+    <rect x="112" y="21" width="36" height="6" rx="3" fill="var(--accent)" />
+    <rect x="72" y="46" width="116" height="74" rx="11" fill="var(--info-bg)" />
+    <circle cx="130" cy="83" r="18" fill="var(--accent)" /><path d="m126 75 13 8-13 8z" fill="white" />
+    {[133, 179, 225].map((y) => <g key={y}>
+      <rect x="72" y={y} width="116" height="37" rx="9" fill="var(--info-bg)" />
+      <rect x="81" y={y + 8} width="22" height="21" rx="5" fill="var(--accent)" opacity=".48" />
+      <path d={`M112 ${y + 14}h52m-52 9h34`} stroke="var(--accent)" stroke-width="3" stroke-linecap="round" opacity=".58" />
+    </g>)}
+    <path d="M108 289h44" stroke="var(--accent)" stroke-width="4" stroke-linecap="round" />
+  </svg>;
+}
+
 function DownloadCard({ name, variant, description, version, apk, loading }: {
   name: string; variant: 'full' | 'free'; description: string; version?: string;
   apk?: string | null; loading: boolean;
 }) {
   return (
-    <article class="card download-card" aria-busy={loading || undefined}>
+    <article id={`download-${variant}`} class="card download-card" aria-busy={loading || undefined}>
       <div class="download-heading">
         <h3>{name}</h3>
         {version ? <span class="small muted" data-testid="latest-version">v{version}</span> : null}
@@ -40,17 +75,9 @@ export function Home() {
   const loading = !cfg && !s.configError;
 
   return (
-    <Page title="GetMedia" layout="home" lead="把你有权访问的公开视频和音频，提取、保存、整理并播放在自己的手机上。">
+    <Page title="GetMedia" layout="home" lead={<ProductLine />} heroArt={<PhonePreview />}>
       {s.flash ? <Alert kind={s.flash.kind}>{s.flash.text}</Alert> : null}
-      <ul class="highlights">
-        {highlights.map(({ text, path }) => (
-          <li key={text}>
-            <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8"
-                 stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d={path} /></svg>
-            {text}
-          </li>
-        ))}
-      </ul>
+      <Highlights />
       <section id="download" aria-labelledby="download-title">
         <h2 id="download-title">下载手机应用（Android）</h2>
         {s.configError ? (
@@ -83,10 +110,18 @@ export function Legal({ doc }: { doc: keyof typeof DOCS }) {
   const meta = DOCS[doc];
   const legal = useAsync(() => api.legal(), []);
   const d = legal.data?.[meta.key];
-  // 文档首行是 "# GetMedia 用户协议"，与页面标题重复，去掉
-  const body = d ? d.text.replace(/^\s*#\s+[^\n]*\n+/, '') : '';
+  // 页面已从接口字段渲染标题、版本与生效日期。
+  const body = d ? d.text.trimStart()
+    .replace(/^(?:# [^\n]+\n+|版本：v\d+[^\n]*\n+){1,2}/, '') : '';
   return (
-    <Page title={meta.title} layout="article">
+    <Page title={meta.title} layout="article" before={
+      <a class="legal-back" href={href('/')} onClick={(e) => {
+        if (history.length > 1 && (history.state?.getmediaPrevious || document.referrer.startsWith(location.origin + href('/')))) {
+          e.preventDefault();
+          history.back();
+        }
+      }}>← 返回</a>
+    }>
       {legal.loading && !d ? <Spinner /> : null}
       {legal.error ? (
         <Alert>
@@ -97,11 +132,6 @@ export function Legal({ doc }: { doc: keyof typeof DOCS }) {
         <>
           <p class="muted small" data-testid="legal-meta">版本 v{d.version} · {d.effective_date} 生效</p>
           <Markdown text={body} headingOffset={0} />  {/* 已去掉文档自带的 # 标题；## 小节直接作为 h2，紧接页面 h1，不跳级 */}
-          <p class="muted small">
-            另见：<Link to={doc === 'user-agreement' ? '/legal/privacy-policy' : '/legal/user-agreement'}>
-              {doc === 'user-agreement' ? '隐私说明' : '用户协议'}
-            </Link>
-          </p>
         </>
       ) : null}
     </Page>
@@ -110,8 +140,8 @@ export function Legal({ doc }: { doc: keyof typeof DOCS }) {
 
 export function NotFound() {
   return (
-    <Page title="页面不存在" layout="article">
-      <p><Link to="/">回到首页</Link></p>
+    <Page title="页面不存在" heading="404" layout="missing" lead="页面不存在。">
+      <Link class="btn btn-primary" to="/">回到首页</Link>
     </Page>
   );
 }

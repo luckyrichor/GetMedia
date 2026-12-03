@@ -345,7 +345,7 @@ internal fun AuthPage(onDone: () -> Unit) {
             Text("登录名 3–32 位英文字母、数字、下划线或连字符；密码至少 8 位。请记好登录名，找回密码需要它。", style = MaterialTheme.typography.bodySmall, color = uiMuted())
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 8.dp)) {
                 Checkbox(agreed, { agreed = it }, enabled = !action.busy)
-                Text("我已年满 18 周岁，并已阅读、同意《用户协议》和《隐私政策》", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                Text("我已阅读、同意《用户协议》和《隐私政策》", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
             }
             TextButton(onClick = { showLegal = true }) { Text("查看协议全文") }
         }
@@ -665,7 +665,7 @@ private fun DeleteDialog(act: Action, close: () -> Unit, onDeleted: () -> Unit) 
         title = { Text("注销账号") },
         text = {
             Column {
-                Text("注销后账号立即停用并退出所有设备，7 天后账号数据（含你提交的反馈文字与图片）会被物理删除；本机媒体库不受影响。冷静期内如需恢复，请联系作者。")
+                Text("注销后账号立即停用并退出所有设备，7 天后账号数据（含你提交的反馈文字与图片）会被物理删除；本机媒体库不受影响。冻结期内如需恢复，请联系管理员。")
                 Field(password, { password = it }, "输入密码确认", secret = true)
                 ErrorLine(act.error)
             }

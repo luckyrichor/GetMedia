@@ -372,13 +372,13 @@ def test_delete_account_removes_backups_immediately(user):
 
 
 def test_run_deletions_removes_backups_too(user):
-    """双保险：冷静期到期真正删号时再删一遍，防冷静期被绕过。"""
+    """双保险：冻结期到期真正删号时再删一遍，防冻结期被绕过。"""
     env, token = user
     upload(env, token, gz(snapshot()))
     uid = env.client.get("/account/me", headers=hdr(token)).json()["id"]
     env.client.request("DELETE", "/account/me", json={"password": "correct horse 1"}, headers=hdr(token))
 
-    # 重新造一条（模拟"停用之后又被写进来"的极端情况），再把冷静期拨到已到期
+    # 重新造一条（模拟"停用之后又被写进来"的极端情况），再把冻结期拨到已到期
     with env.app.state.engine.begin() as c:
         c.execute(text("INSERT INTO metadata_backups(id,user_id,bytes,raw_bytes,sha256,counts_json,"
                        "app_version,device,payload,created_at) "

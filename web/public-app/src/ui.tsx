@@ -2,17 +2,51 @@ import type { ButtonHTMLAttributes, ComponentChildren } from 'preact';
 import { useEffect, useId, useRef, useState } from 'preact/hooks';
 
 /** 页面标题：同时设置 <title>，并把焦点放到 h1（切换页面时读屏用户能知道已跳转）。 */
-export function Page({ title, children, lead, layout }: { title: string; children: ComponentChildren; lead?: ComponentChildren; layout?: 'form' | 'article' | 'home' }) {
+export function Page({
+  title, children, lead, layout, aside, before, heading, heroArt,
+}: {
+  title: string;
+  children: ComponentChildren;
+  lead?: ComponentChildren;
+  layout?: 'form' | 'article' | 'home' | 'contact' | 'missing';
+  aside?: ComponentChildren;
+  before?: ComponentChildren;
+  heading?: ComponentChildren;
+  heroArt?: ComponentChildren;
+}) {
   const h = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
     document.title = `${title} · GetMedia`;
     h.current?.focus({ preventScroll: true });
   }, [title]);
+  const titleBlock = <>
+    {before}
+    <h1 ref={h} tabIndex={-1}>{heading ?? title}</h1>
+    {lead ? <p class="lead">{lead}</p> : null}
+  </>;
   return (
-    <section class={layout ? `page page-${layout}` : 'page'}>
-      <h1 ref={h} tabIndex={-1}>{title}</h1>
-      {lead ? <p class="lead">{lead}</p> : null}
-      {children}
+    <section class={`page${layout ? ` page-${layout}` : ''}${aside ? ' has-brand' : ''}`}>
+      {aside}
+      {layout === 'contact' ? (
+        <>
+          <div>{titleBlock}</div>
+          <div class="card contact-form">{children}</div>
+        </>
+      ) : aside ? (
+        <div class="card auth-card">{titleBlock}{children}</div>
+      ) : layout === 'home' ? (
+        <>
+          <div class="hero">
+            {titleBlock}
+            <div class="hero-actions">
+              <a class="btn btn-primary" href="#download-full">下载完整版</a>
+              <a class="btn btn-secondary" href="#download-free">下载免费版</a>
+            </div>
+            {heroArt}
+          </div>
+          {children}
+        </>
+      ) : <>{titleBlock}{children}</>}
     </section>
   );
 }

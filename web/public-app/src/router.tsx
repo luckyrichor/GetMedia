@@ -20,8 +20,8 @@ const EVENT = 'gm:navigate';
 
 export function navigate(to: string, replace = false): void {
   const url = href(to);
-  if (replace) history.replaceState(null, '', url);
-  else history.pushState(null, '', url);
+  if (replace) history.replaceState(history.state, '', url);
+  else history.pushState({ getmediaPrevious: true }, '', url);
   window.dispatchEvent(new Event(EVENT));
   window.scrollTo(0, 0);
 }

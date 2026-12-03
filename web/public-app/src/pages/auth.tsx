@@ -1,3 +1,4 @@
+import { AuthBrand } from './content';
 import { useEffect, useState } from 'preact/hooks';
 import { api, canUseConsole, type Device } from '@shared/api';
 import { clientInfo } from '@shared/clientinfo';
@@ -16,11 +17,10 @@ function useRedirectIfAuthed(to = '/account') {
   }, [s.state.status, to]);
 }
 
-/** 勾选语（方案决定 #11）：年龄确认与协议同意合为一项。 */
 export function ConsentLabel() {
   return (
     <>
-      我已年满 18 周岁，并已阅读并同意
+      我已阅读并同意
       <a href={href('/legal/user-agreement')} target="_blank" rel="noopener noreferrer" data-legal="ua">《用户协议》</a>和
       <a href={href('/legal/privacy-policy')} target="_blank" rel="noopener noreferrer" data-legal="pp">《隐私说明》</a>
     </>
@@ -66,7 +66,6 @@ export function Register() {
         login_name: norm,
         password: pw,
         invite_code: invite.trim() || undefined,
-        age_confirmed: true,
         consent: {
           user_agreement: { version: docs.user_agreement.version, sha256: docs.user_agreement.sha256 },
           privacy_policy: { version: docs.privacy_policy.version, sha256: docs.privacy_policy.sha256 },
@@ -90,7 +89,7 @@ export function Register() {
   }
 
   return (
-    <Page title="注册账号" layout="form">
+    <Page title="注册账号" layout="form" aside={<AuthBrand />}>
       {closed ? (
         <Alert kind="warn">
           目前未开放自由注册，持有邀请码仍可注册。
@@ -176,7 +175,7 @@ export function Login() {
 
   if (authed && wantOwner && !canUseConsole(authed.tier)) {
     return (
-      <Page title="登录" layout="form">
+      <Page title="登录" layout="form" aside={<AuthBrand />}>
         <Alert kind="warn">当前账号没有完整版权限，无法进入管理台。</Alert>
         <p class="muted small">
           请退出后用完整版或管理员账号登录。
@@ -189,7 +188,7 @@ export function Login() {
   }
 
   return (
-    <Page title="登录" layout="form">
+    <Page title="登录" layout="form" aside={<AuthBrand />}>
       {s.flash ? <Alert kind={s.flash.kind}>{s.flash.text}</Alert> : null}
       <form onSubmit={submit} noValidate>
         <Field label="登录名" value={name} onInput={setName} autoComplete="username" name="username" maxLength={64} required />

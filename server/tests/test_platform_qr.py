@@ -223,7 +223,7 @@ def test_poll_other_account_session_is_404(tmp_path):
     env = build(tmp_path, FakeQr("done"))
     sid = start_qr(env).json()["session_id"]
     other = env.client.post("/account/register", json={
-        "login_name": "other", "password": "correct horse 1", "age_confirmed": True,
+        "login_name": "other", "password": "correct horse 1",
         "consent": consent_body(env), "client": {"channel": "android"}}).json()["session"]["token"]
     with env.app.state.engine.begin() as c:
         c.execute(text("UPDATE users SET tier='full' WHERE login_name_norm='other'"))

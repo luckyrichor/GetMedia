@@ -1,3 +1,4 @@
+import hashlib
 import re
 import shutil
 
@@ -29,6 +30,21 @@ def test_legal_endpoint_shape(env):
         # 这里只校验形状，避免每次改文案都要动测试。
         assert v["version"] >= 1 and len(v["sha256"]) == 64 and "GetMedia" in v["text"]
         assert re.fullmatch(r"\d{4}-\d{2}-\d{2}", v["effective_date"])
+
+
+def test_release_legal_versions_match_android_seed_and_served_hash(env):
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[2]
+    docs = env.client.get("/v2/legal").json()["documents"]
+    for key, name, minimum in (
+        ("user_agreement", "user-agreement.md", 3),
+        ("privacy_policy", "privacy-policy.md", 6),
+    ):
+        source = (root / "docs" / "legal" / name).read_bytes()
+        assert source == (root / "android/app/src/main/assets/legal" / name).read_bytes()
+        assert docs[key]["version"] >= minimum
+        assert docs[key]["sha256"] == hashlib.sha256(source).hexdigest()
 
 
 def test_header_parse_failure_refuses_start(env):

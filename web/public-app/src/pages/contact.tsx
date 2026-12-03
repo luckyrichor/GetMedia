@@ -119,13 +119,20 @@ export function Contact() {
   }
 
   return (
-    <Page title="联系作者" layout="form" lead="问题、建议、账号数据更正或删除请求，都可以在这里写。">
+    <Page title="联系作者" layout="contact" lead="问题、建议、账号数据更正或删除请求，都可以在这里写。">
       <form onSubmit={submit} noValidate>
+        <div class="contact-fields">
         <div class="field">
           <label for="fb-cat">类别</label>
           <select id="fb-cat" value={category} onChange={(e) => setCategory((e.currentTarget as HTMLSelectElement).value)}>
             {CATEGORIES.map(([v, l]) => <option value={v} key={v}>{l}</option>)}
           </select>
+        </div>
+        <div class="field">
+          <label for="fb-contact">联系方式（选填）</label>
+          <input id="fb-contact" type="text" maxLength={MAX_CONTACT} value={contact} autoComplete="off" placeholder="邮箱或其他联系方式"
+            onInput={(e) => setContact((e.currentTarget as HTMLInputElement).value)} />
+        </div>
         </div>
         <div class="field">
           <label for="fb-text">内容</label>
@@ -136,11 +143,6 @@ export function Contact() {
           </div>
         </div>
         <div class="field">
-          <label for="fb-contact">联系方式（选填）</label>
-          <input id="fb-contact" type="text" maxLength={MAX_CONTACT} value={contact} autoComplete="off" placeholder="邮箱或其他联系方式"
-            onInput={(e) => setContact((e.currentTarget as HTMLInputElement).value)} />
-        </div>
-        <div class="field">
           <label for="fb-img">图片（选填）</label>
           <input id="fb-img" ref={input} type="file" hidden accept={IMAGE_TYPES.join(',')} multiple disabled={busy}
             onChange={(e) => {
@@ -148,6 +150,7 @@ export function Contact() {
               e.currentTarget.value = '';
             }} />
           <div class={dragOver ? 'feedback-drop is-dragging' : 'feedback-drop'}
+            onClick={(e) => { if (!busy && files.length < MAX_IMAGES && !(e.target as Element).closest('button')) input.current?.click(); }}
             onDragOver={(e) => { e.preventDefault(); if (!busy) setDragOver(true); }}
             onDragLeave={(e) => {
               if (!(e.relatedTarget instanceof Node) || !e.currentTarget.contains(e.relatedTarget)) setDragOver(false);
@@ -170,16 +173,19 @@ export function Contact() {
             ) : null}
             <div class="feedback-drop-actions">
               <Button type="button" variant="secondary" disabled={busy || files.length >= MAX_IMAGES}
-                onClick={() => input.current?.click()}>{files.length ? '添加图片' : '选择或拖入图片'}</Button>
+                onClick={() => input.current?.click()}>{files.length ? '添加图片' : <>
+                  <svg aria-hidden="true" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 16V4m-4 4 4-4 4 4M4 15v5h16v-5" /></svg>
+                  选择或拖入图片
+                </>}</Button>
               <span class="small muted">{files.length} / {MAX_IMAGES}</span>
             </div>
+            <p class="hint feedback-limit">最多 3 张，JPEG、PNG、WebP，单张 ≤ 5 MB</p>
           </div>
-          <p class="hint">JPEG、PNG、WebP，单张 ≤ 5 MB</p>
           {uploadError ? <p class="field-error" role="alert">{uploadError}</p> : null}
         </div>
         <Check checked={withDiag} onChange={setWithDiag}>附带诊断信息（网页版本、系统、浏览器、语言）</Check>
         {err ? <Alert>{err}</Alert> : null}
-        <Button type="submit" busy={busy}>提交</Button>
+        <Button class="btn btn-primary feedback-submit" type="submit" busy={busy}>提交</Button>
       </form>
     </Page>
   );

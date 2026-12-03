@@ -58,9 +58,10 @@ export function ownerRoutes(extra: Record<string, Reply | (() => Reply)> = {}) {
 
 export function mount(path = '/') {
   history.replaceState(null, '', path);
-  container = document.createElement('div');
-  document.body.appendChild(container);
-  render(<App />, container);
+  const root = document.createElement('div');
+  container = root;
+  document.body.appendChild(root);
+  void act(() => { render(<App />, root); });
 }
 
 export async function until(fn: () => boolean, ms = 2000) {
@@ -98,9 +99,10 @@ export async function choose(ariaLabel: string, option: string) {
 }
 
 export function cleanup() {
-  if (container) {
-    render(null, container);
-    container.remove();
+  const root = container;
+  if (root) {
+    void act(() => { render(null, root); });
+    root.remove();
     container = null;
   }
   calls.length = 0;

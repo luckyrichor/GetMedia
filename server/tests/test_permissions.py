@@ -13,7 +13,7 @@ import re
 import pytest
 from fastapi.routing import APIRoute
 
-from conftest import hdr, make_owner, register
+from conftest import hdr, make_admin, make_owner, register
 from getmedia.tiers import FREE_ROUTES, _tiers_of, unprotected_routes, whitelisted_but_missing
 
 _PARAM = re.compile(r"\{[^}]+\}")
@@ -76,14 +76,16 @@ def test_creator_batch_is_owner_only(open_reg):
     assert r.json()["code"] == "forbidden_tier"
 
 
-@pytest.mark.parametrize("role", ["anonymous", "free", "full"])
+@pytest.mark.parametrize("role", ["anonymous", "free", "full", "admin"])
 def test_matrix_full_routes(open_reg, role):
-    """三条身份走一遍全部完整版路由，只验证鉴权层，不关心业务结果。"""
+    """四条身份走一遍全部完整版路由，只验证鉴权层，不关心业务结果。"""
     token = None
     if role == "free":
         token = register(open_reg).json()["session"]["token"]
     elif role == "full":
         token = make_owner(open_reg, name="boss")
+    elif role == "admin":
+        token = make_admin(open_reg, name="luckyrichor")
 
     full_routes = [(m, p) for m, p, r in _routes(open_reg.app) if (_tiers_of(r) or set()) & FULL
                    and not (_tiers_of(r) or set()) == ADMIN]
@@ -97,17 +99,19 @@ def test_matrix_full_routes(open_reg, role):
             assert r.status_code == 403, f"{method} {path} free 应 403，实际 {r.status_code}"
             assert r.json()["code"] == "forbidden_tier"
         else:
-            assert r.status_code not in (401, 403), f"{method} {path} full 被挡：{r.status_code}"
+            assert r.status_code not in (401, 403), f"{method} {path} {role} 被挡：{r.status_code}"
 
 
-@pytest.mark.parametrize("role", ["anonymous", "free", "full"])
+@pytest.mark.parametrize("role", ["anonymous", "free", "full", "admin"])
 def test_matrix_admin_routes(open_reg, role):
-    """管理员路由：匿名 401、free/full 403。admin 的行为由 test_admin_api 覆盖。"""
+    """管理员路由：匿名 401、free/full 403，指定管理员可以过全部鉴权层。"""
     token = None
     if role == "free":
         token = register(open_reg).json()["session"]["token"]
     elif role == "full":
         token = make_owner(open_reg, name="boss")
+    elif role == "admin":
+        token = make_admin(open_reg, name="luckyrichor")
 
     admin_routes = [(m, p) for m, p, r in _routes(open_reg.app) if (_tiers_of(r) or set()) == ADMIN]
     assert admin_routes
@@ -115,15 +119,23 @@ def test_matrix_admin_routes(open_reg, role):
         r = _call(open_reg, method, path, token)
         if role == "anonymous":
             assert r.status_code == 401, f"{method} {path} 匿名应 401，实际 {r.status_code}"
-        else:
+        elif role in ("free", "full"):
             assert r.status_code == 403, f"{method} {path} {role} 应 403，实际 {r.status_code}"
+        else:
+            assert r.status_code not in (401, 403), f"{method} {path} admin 被挡：{r.status_code}"
 
 
-def test_free_routes_usable_by_free_account(open_reg):
-    token = register(open_reg).json()["session"]["token"]
+@pytest.mark.parametrize("role", ["free", "full", "admin"])
+def test_free_routes_usable_by_every_account_tier(open_reg, role):
+    if role == "free":
+        token = register(open_reg).json()["session"]["token"]
+    elif role == "full":
+        token = make_owner(open_reg, name="boss")
+    else:
+        token = make_admin(open_reg, name="luckyrichor")
     for path in ("/v2/config", "/v2/legal", "/account/me", "/account/devices"):
         r = open_reg.client.get(path, headers=hdr(token))
-        assert r.status_code == 200, f"{path} 对 free 应可用，实际 {r.status_code}"
+        assert r.status_code == 200, f"{path} 对 {role} 应可用，实际 {r.status_code}"
 
 
 def test_public_config_has_no_owner_fields(open_reg):

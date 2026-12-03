@@ -11,6 +11,9 @@ set -eu
 
 [ "$(id -u)" -eq 0 ] || { echo "请用 root 运行：sudo getmedia-admin ..." >&2; exit 1; }
 APP="${GETMEDIA_APP_DIR:-/opt/getmedia}"
+if [ -z "${GETMEDIA_APP_DIR:-}" ] && [ -L "$APP/current" ]; then
+    APP="$(readlink -f -- "$APP/current")"
+fi
 [ -x "$APP/venv/bin/python" ] || { echo "找不到 $APP/venv/bin/python" >&2; exit 1; }
 
 # 交互终端用 --pty（create-account 会提示输入密码）；重定向/管道用 --pipe（feedback export > a.csv）

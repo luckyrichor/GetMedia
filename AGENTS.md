@@ -80,6 +80,13 @@ python3 tools/scan_forbidden.py heavy android/app/src/main android/app/src/free 
 - 能力库将可提交模型与下载目录分开。分离目录 `web/owner-app/src/pages/tts-separation-catalog.json` 是工作机 audio-separator 0.48.0 的包内 `models.json` 按 `list_supported_model_files` 的规则与 [UVR download_checks](https://github.com/TRvlvr/application_data/blob/main/filelists/download_checks.json) 合并、按模型文件名去重的 169 项快照，包含 Demucs v4 的 YAML 标识。预训练目录 `tts-pretrained-catalog.json` 来自工作机 Applio 的 `rvc/models/pretraineds/custom/pretrains.json`（22 个名称/采样率组合）。更新目录时核对运行环境中的清单和入口，不把目录项加入提交选项。原始素材与产物共用已鉴权的取回、下载和 SHA-256 校验/确认接口。
 - Windows 进展、实测数据、实际回退命令及卸载方式见 `E:\TTS\PROGRESS.md` 的「页面重做」小节。需要维护生产时先核对真实 release 与打包 SHA，而后查看 [TTS Worker](docs/tts-worker.md)。飞书归档位于「我的文档库 → GetMedia」的《GetMedia 项目概览与接手指南》，链接见本机 `docs/STATUS.local.md`。
 
+## 管理员保护、协议与公开站第二轮（2026-12-03）
+
+- 管理员等级和账号状态受保护，管理员自行注销由服务端明确拒绝。公开站保留注销入口，并显示服务端提示。账号等级覆盖和数据库保护由服务端专项测试验证。
+- 注册移除了年龄确认。用户协议 v3、隐私说明 v6 自 2026-12-03 生效，网页端与 Android 协议副本一致。注销文案统一为「冻结期」。
+- Android 两个风味源码升级至 0.1.69 / 70。固定发布密钥在本次构建环境不可用，正式 APK、哈希与发布待补。发布 APK 前需确认线上注册接口已接受新请求。
+- 公开站采用 1200px 响应布局。登录与注册复用产品介绍，账号采用侧栏，联系作者保留拖拽上传。实际生产版本及回退点见本机发布记录。
+
 ## 公开站改版（2026-12-03）
 
 - `web/public-app` 的首页、登录、注册、账号和联系作者已更新。首页分别读取 `latest.apk` 和 `latest.free.apk`。账号页保留设备管理、密码修改与注销，联系作者保留原有反馈协议及图片限额。

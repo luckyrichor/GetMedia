@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 
+import pytest
 from sqlalchemy import text
 
 from conftest import hdr, make_owner, register
@@ -162,8 +163,7 @@ def test_sweep_invites_deletes_unused_expired_and_used(open_reg):
 
 
 # ---------- 迁移 v20 ----------
-def test_migration_v20_rewrites_owner_and_sets_admin(tmp_path, monkeypatch):
-    import pytest
+def test_legacy_migration_rewrites_owner_and_bootstraps_admin(tmp_path, monkeypatch):
     from sqlalchemy.exc import IntegrityError
 
     import getmedia.db as dbm
@@ -188,3 +188,78 @@ def test_migration_v20_rewrites_owner_and_sets_admin(tmp_path, monkeypatch):
         with eng.begin() as c:
             c.exec_driver_sql("INSERT INTO users(id,login_name,login_name_norm,password_hash,tier,created_at) "
                               "VALUES('c','second','second','x','admin',1)")
+
+
+def _before_admin_singleton(tmp_path, monkeypatch):
+    """建到单管理员迁移之前的测试库；此时还没有唯一索引。"""
+    import getmedia.db as dbm
+
+    path = tmp_path / "admin.db"
+    eng = dbm.make_engine(path)
+    with monkeypatch.context() as m:
+        m.setattr(dbm, "MIGRATIONS",
+                  [item for item in dbm.MIGRATIONS if item[0] < dbm.ADMIN_SINGLETON_VERSION])
+        dbm.migrate(eng, path, tmp_path / "snaps", 1_800_000_000)
+    return dbm, eng, path
+
+
+def _insert_user(eng, uid, name, tier="full", expires=None, status="active"):
+    with eng.begin() as c:
+        c.exec_driver_sql(
+            "INSERT INTO users(id,login_name,login_name_norm,password_hash,tier,tier_expires_at,status,created_at) "
+            "VALUES(?,?,?,?,?,?,?,1)", (uid, name, name, "x", tier, expires, status))
+
+
+def test_admin_migration_preserves_different_admin_and_normalizes_it(tmp_path, monkeypatch, caplog):
+    dbm, eng, path = _before_admin_singleton(tmp_path, monkeypatch)
+    _insert_user(eng, "a", "luckyrichor", expires=123)
+    _insert_user(eng, "b", "root", tier="admin", expires=456, status="disabled")
+    with eng.begin() as c:
+        c.exec_driver_sql("INSERT INTO deletion_requests(user_id,requested_at,execute_at) VALUES('b',1,1)")
+
+    assert dbm.migrate(eng, path, tmp_path / "snaps", 1_800_000_100) == dbm.MIGRATIONS[-1][0]
+    with eng.begin() as c:
+        rows = c.execute(text("SELECT login_name,tier,tier_expires_at,status FROM users ORDER BY login_name")).all()
+        assert [tuple(r) for r in rows] == [("luckyrichor", "full", 123, "active"),
+                                            ("root", "admin", None, "active")]
+        assert c.execute(text("SELECT COUNT(*) FROM deletion_requests WHERE user_id='b'")).scalar_one() == 0
+    assert "已存在其他管理员" in caplog.text
+
+
+def test_admin_migration_bootstraps_only_existing_designated_account(tmp_path, monkeypatch):
+    dbm, eng, path = _before_admin_singleton(tmp_path, monkeypatch)
+    _insert_user(eng, "a", "root")
+
+    assert dbm.migrate(eng, path, tmp_path / "snaps", 1_800_000_100) == dbm.MIGRATIONS[-1][0]
+    with eng.begin() as c:
+        rows = c.execute(text("SELECT login_name,tier FROM users")).all()
+        assert [tuple(r) for r in rows] == [("root", "full")]
+        assert c.execute(text("SELECT COUNT(*) FROM users WHERE tier='admin'")).scalar_one() == 0
+
+
+def test_duplicate_admins_skip_index_boot_and_retry_after_repair(tmp_path, monkeypatch, caplog):
+    import logging
+    from sqlalchemy.exc import IntegrityError
+
+    dbm, eng, path = _before_admin_singleton(tmp_path, monkeypatch)
+    _insert_user(eng, "a", "luckyrichor", tier="admin", expires=123)
+    _insert_user(eng, "b", "root", tier="admin", expires=456)
+    caplog.set_level(logging.ERROR, logger="getmedia.db")
+
+    assert dbm.migrate(eng, path, tmp_path / "snaps", 1_800_000_100) == dbm.MIGRATIONS[-1][0]
+    with eng.begin() as c:
+        assert c.execute(text("SELECT COUNT(*) FROM users WHERE tier='admin'")).scalar_one() == 2
+        assert c.execute(text("SELECT tier_expires_at FROM users WHERE tier='admin'")).scalars().all() == [None, None]
+        assert c.execute(text("SELECT 1 FROM sqlite_master WHERE type='index' AND name='idx_users_one_admin'")).first() is None
+    assert "跳过单管理员唯一索引" in caplog.text
+
+    # 人工去重后即使没有待执行迁移，下次启动也会重试建立索引。
+    with eng.begin() as c:
+        c.execute(text("UPDATE users SET tier='full' WHERE id='b'"))
+    assert dbm.migrate(eng, path, tmp_path / "snaps", 1_800_000_200) == dbm.MIGRATIONS[-1][0]
+    with eng.begin() as c:
+        assert c.execute(text("SELECT 1 FROM sqlite_master WHERE type='index' AND name='idx_users_one_admin'")).first() is not None
+    with pytest.raises(IntegrityError):
+        with eng.begin() as c:
+            c.exec_driver_sql("INSERT INTO users(id,login_name,login_name_norm,password_hash,tier,created_at) "
+                              "VALUES('c','third','third','x','admin',1)")

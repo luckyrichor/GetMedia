@@ -180,7 +180,7 @@ sudo getmedia-admin invite --purpose self-test --days 7       # 生成一次性�
 sudo getmedia-admin stats
 ```
 
-用免费版 App / 网页，在真实服务器上凭邀请码走一遍：注册 → 登录 → 改密码 → 联系作者 → 注销（含 7 天冷静期内用 `restore-account` 恢复）。
+用免费版 App / 网页，在真实服务器上凭邀请码走一遍：注册 → 登录 → 改密码 → 联系作者 → 注销（含 7 天冻结期内用 `restore-account` 恢复）。
 反馈邮件、证书到期告警（`GETMEDIA_CERT_PATH`）是否生效，也在这一步确认。
 
 ## 6. 验收后开放注册

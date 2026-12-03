@@ -1,5 +1,6 @@
 package com.getmedia.app.data.repo
 
+import android.app.Application
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -28,6 +29,8 @@ import java.security.MessageDigest
  * - 剪辑副本丢了 → "本地剪辑文件已丢失，请重新剪辑"（既有规则，不能被上面两条挤掉）。
  */
 @RunWith(AndroidJUnit4::class)
+// Keep the app's asynchronous account migration from rewriting the fixture IDs.
+@org.robolectric.annotation.Config(application = Application::class)
 class TrackDownloadWordingTest {
 
     /** 每条用例一条新库（单例是进程级的，上一条用例的库文件已经不存在了）。 */

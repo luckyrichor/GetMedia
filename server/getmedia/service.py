@@ -46,6 +46,8 @@ def stat_day(now: int) -> str:
 
 
 def effective_tier(tier: str, expires_at: int | None, now: int) -> str:
+    if tier == TIER_ADMIN:
+        return TIER_ADMIN
     return TIER_FREE if expires_at is not None and expires_at <= now else tier
 
 
@@ -179,8 +181,6 @@ class AccountService:
             invite_id = r[0]
         upgrade_exp = add_months(now, FULL_MONTHS) if invite_id is not None else None
 
-        if not req.age_confirmed:
-            raise ApiError(422, "age_not_confirmed", "需确认已年满 18 周岁")
         norm = normalize_login_name(req.login_name)
         p = login_name_problem(norm)
         if p:
@@ -260,7 +260,7 @@ class AccountService:
         effective = effective_tier(u[3], u[4], now)
         return {"session": sess,
                 "account": {"id": u[0], "login_name": norm, "tier": effective,
-                            "tier_expires_at": u[4] if effective != TIER_FREE else None},
+                            "tier_expires_at": u[4] if effective == TIER_FULL else None},
                 "consent_required": required, "legal_versions": versions,
                 "recovery_confirmed": u[5] is not None}
 
@@ -270,7 +270,8 @@ class AccountService:
         with self.engine.begin() as c:
             u = c.execute(text("SELECT tier_expires_at,recovery_confirmed_at,status FROM users WHERE id=:i"), {"i": ctx.user_id}).first()
             required, versions = self._consent_state(c, ctx.user_id, cur_legal)
-        return {"id": ctx.user_id, "login_name": ctx.login_name, "tier": ctx.tier, "tier_expires_at": u[0],
+        return {"id": ctx.user_id, "login_name": ctx.login_name, "tier": ctx.tier,
+                "tier_expires_at": u[0] if ctx.tier == TIER_FULL else None,
                 "consent_required": required, "legal_versions": versions,
                 "recovery_confirmed": u[1] is not None, "status": u[2]}
 
@@ -351,19 +352,30 @@ class AccountService:
 
     # ---------- 注销 ----------
     def delete_account(self, ctx: AuthCtx, password: str, ip: str, path: str) -> int:
-        """停用 + 吊销全部会话 + 进入冷静期；返回执行时间。仅需密码，限流同改密。"""
-        self._hit(f"delete:acct:{ctx.user_id}", (5, 3600))
+        """停用 + 吊销全部会话 + 进入冻结期；返回执行时间。管理员在任何副作用之前拒绝。"""
+        if ctx.tier == TIER_ADMIN:
+            raise ApiError(403, "admin_cannot_delete", "这是管理员账号，不能注销。")
         with self.engine.begin() as c:
-            row = c.execute(text("SELECT password_hash FROM users WHERE id=:u AND status='active'"), {"u": ctx.user_id}).first()
+            row = c.execute(text("SELECT password_hash,tier FROM users WHERE id=:u AND status='active'"),
+                            {"u": ctx.user_id}).first()
+        if row is not None and row[1] == TIER_ADMIN:
+            raise ApiError(403, "admin_cannot_delete", "这是管理员账号，不能注销。")
+        self._hit(f"delete:acct:{ctx.user_id}", (5, 3600))
         if row is None or not self.hasher.verify(row[0], password):
             self._audit_own("delete_fail", ctx.user_id, ip, path, "bad_password")
             raise ApiError(401, "invalid_credentials", "密码不正确")
         now = self.now()
         at = now + self.s.deletion_cooldown_days * 86400
         with self.engine.begin() as c:
-            c.execute(text("UPDATE users SET status='pending_deletion' WHERE id=:u"), {"u": ctx.user_id})
+            changed = c.execute(text("UPDATE users SET status='pending_deletion'"
+                                     " WHERE id=:u AND status='active' AND tier<>'admin'"), {"u": ctx.user_id}).rowcount
+            if not changed:
+                tier = c.execute(text("SELECT tier FROM users WHERE id=:u"), {"u": ctx.user_id}).scalar()
+                if tier == TIER_ADMIN:
+                    raise ApiError(403, "admin_cannot_delete", "这是管理员账号，不能注销。")
+                raise ApiError(401, "invalid_credentials", "账号状态已变更，请重新登录")
             c.execute(text("UPDATE sessions SET revoked_at=:n WHERE user_id=:u AND revoked_at IS NULL"), {"n": now, "u": ctx.user_id})
-            # 云端备份立即删，不等冷静期（design §3.5）。代价：冷静期内恢复账号时备份已经没了。
+            # 云端备份立即删，不等冻结期（design §3.5）。代价：冻结期内恢复账号时备份已经没了。
             c.execute(text("DELETE FROM metadata_backups WHERE user_id=:u"), {"u": ctx.user_id})
             c.execute(text("INSERT OR REPLACE INTO deletion_requests(user_id,requested_at,execute_at) VALUES(:u,:n,:a)"),
                       {"u": ctx.user_id, "n": now, "a": at})
@@ -421,6 +433,8 @@ class AccountService:
             raise ApiError(404, "invite_invalid", "邀请码无效或已使用")
         with self.engine.begin() as c:
             u = c.execute(text("SELECT tier,tier_expires_at FROM users WHERE id=:u"), {"u": ctx.user_id}).first()
+            if u[0] == TIER_ADMIN:
+                raise ApiError(409, "already_admin", "管理员账号无需兑换邀请码")
             base = u[1] if (u[0] == TIER_FULL and u[1] and u[1] > now) else now
             exp = add_months(base, FULL_MONTHS)
             n = c.execute(text("UPDATE invites SET used_by=:u, used_at=:t WHERE id=:i AND used_by IS NULL"),

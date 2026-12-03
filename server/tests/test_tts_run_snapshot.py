@@ -23,7 +23,7 @@ BOOT = "b1"
 
 def _register(env, name="alice"):
     docs = env.client.get("/v2/legal").json()["documents"]
-    body = {"login_name": name, "password": "correct horse 1", "age_confirmed": True,
+    body = {"login_name": name, "password": "correct horse 1",
             "consent": {k: {"version": docs[k]["version"], "sha256": docs[k]["sha256"]}
                         for k in ("user_agreement", "privacy_policy")},
             "client": {"channel": "android"}}

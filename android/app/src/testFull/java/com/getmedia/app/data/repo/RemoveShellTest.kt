@@ -1,5 +1,6 @@
 package com.getmedia.app.data.repo
 
+import android.app.Application
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -26,7 +27,8 @@ import java.io.File
  * - 有文件的行一律拒绝（那里要走普通删除，才有"文件也删掉吗"的确认）。
  */
 @RunWith(AndroidJUnit4::class)
-@org.robolectric.annotation.Config(sdk = [33])
+// Keep the app's asynchronous account migration from rewriting the fixture IDs.
+@org.robolectric.annotation.Config(sdk = [33], application = Application::class)
 class RemoveShellTest {
 
     private val context: Context = ApplicationProvider.getApplicationContext()

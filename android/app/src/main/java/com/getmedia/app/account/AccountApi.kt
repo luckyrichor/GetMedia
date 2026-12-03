@@ -37,7 +37,6 @@ class AccountApi(
     ): AuthResult = AccountJson.auth(post("/account/register", JSONObject()
         .put("login_name", loginName).put("password", password)
         .apply { if (!inviteCode.isNullOrBlank()) put("invite_code", inviteCode.trim()) }
-        .put("age_confirmed", true)
         .put("consent", consentJson(consent)).put("client", clientJson(info)), auth = false))
 
     suspend fun login(loginName: String, password: String, info: ClientInfo, evictDeviceId: String? = null): AuthResult =
@@ -61,7 +60,7 @@ class AccountApi(
     suspend fun changePassword(old: String, new: String) {
         send("POST", "/account/password", JSONObject().put("old_password", old).put("new_password", new).toString().toRequestBody(json), auth = true)
     }
-    /** 注销账号：返回物理删除时间（秒，冷静期结束）。 */
+    /** 注销账号：返回物理删除时间（秒，冻结期结束）。 */
     suspend fun deleteAccount(password: String): Long =
         JSONObject(send("DELETE", "/account/me", JSONObject().put("password", password).toString().toRequestBody(json), auth = true)).optLong("delete_at")
 

@@ -137,7 +137,7 @@ def test_vault_unavailable_returns_503(tmp_path):
     app.state.runtime.write(registration_open=True)
     client = TestClient(app, base_url="https://testserver")
 
-    body = {"login_name": "boss", "password": "correct horse 1", "age_confirmed": True,
+    body = {"login_name": "boss", "password": "correct horse 1",
             "consent": {k: {"version": v["version"], "sha256": v["sha256"]}
                         for k, v in client.get("/v2/legal").json()["documents"].items()},
             "client": {"channel": "android"}}

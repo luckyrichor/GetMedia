@@ -31,7 +31,7 @@ def register(page, site, name, password=PW):
     page.get_by_label("登录名").fill(name)
     page.get_by_label("密码", exact=True).fill(password)
     page.get_by_label("再次输入密码").fill(password)
-    page.get_by_label("我已年满 18 周岁").check()
+    page.get_by_label("我已阅读并同意").check()
     page.get_by_role("button", name="注册").click()
     page.get_by_test_id("recovery-code").wait_for()
     return page.get_by_test_id("recovery-code").inner_text().strip()
@@ -53,9 +53,10 @@ def login(page, site, name, pw):
 def test_home_download_no_third_party_no_storage(browser, site):
     ctx, page = new_page(browser)
     page.goto(site.base)
-    page.get_by_test_id("apk-link").wait_for()
-    assert page.get_by_test_id("apk-link").get_attribute("href") == "https://example.invalid/getmedia.apk"
-    assert "ab" * 32 in page.content()
+    page.get_by_test_id("apk-link-full").wait_for()
+    assert page.get_by_test_id("apk-link-full").get_attribute("href") == "https://example.invalid/getmedia.apk"
+    assert "ab" * 32 not in page.content()
+    assert page.locator("footer").count() == 0
     assert page.locator('meta[name="robots"]').get_attribute("content") == "noindex,nofollow"
     origin = site.base.split("/getmedia")[0]
     assert all(u.startswith(origin) for u in page.reqs), [u for u in page.reqs if not u.startswith(origin)]
@@ -73,7 +74,7 @@ def test_register_cookie_attrs_and_account_flow(browser, site):
     ck = [c for c in ctx.cookies() if c["name"] == "__Secure-gm_session"]
     assert len(ck) == 1
     c = ck[0]
-    assert c["httpOnly"] and c["secure"] and c["sameSite"] == "Strict" and c["path"] == "/getmedia/api/"
+    assert c["httpOnly"] and c["secure"] and c["sameSite"] == "Strict" and c["path"] == "/getmedia/"
     assert "gm_session" not in page.evaluate("document.cookie")
     store = page.evaluate("JSON.stringify([Object.entries(localStorage), Object.entries(sessionStorage)])")
     assert all(k.startswith("getmedia:") for k, _ in json.loads(store)[0]) and json.loads(store)[1] == []
@@ -81,12 +82,13 @@ def test_register_cookie_attrs_and_account_flow(browser, site):
     ack_recovery(page)
     assert page.get_by_test_id("login-name").inner_text() == "alice"
 
+    page.locator("#change-password summary").click()
     page.get_by_label("当前密码").fill(PW)
     page.get_by_label("新密码", exact=True).fill("another pass 22")
     page.get_by_label("再次输入新密码").fill("another pass 22")
     page.get_by_role("button", name="修改密码").click()
     page.get_by_text("密码已修改").wait_for()
-    page.get_by_role("button", name="退出当前设备").click()
+    page.get_by_role("button", name="退出", exact=True).click()
     page.get_by_role("link", name="登录").first.wait_for()
     login(page, site, "alice", PW)
     page.get_by_text("登录名或密码不正确").wait_for()
@@ -114,7 +116,7 @@ def test_recover_flow(browser, site):
     ctx, page = new_page(browser)
     code = register(page, site, "dave")
     ack_recovery(page)
-    page.get_by_role("button", name="退出当前设备").click()
+    page.get_by_role("button", name="退出", exact=True).click()
     page.get_by_role("link", name="登录").first.wait_for()
     page.goto(site.base + "recover")
     page.get_by_label("登录名").fill("dave")
@@ -164,11 +166,11 @@ def test_delete_account(browser, site):
     ctx, page = new_page(browser)
     register(page, site, "frank")
     ack_recovery(page)
-    page.get_by_text("注销账号").first.click()
+    page.locator("#delete-account summary").click()
     page.get_by_label("输入密码确认").fill(PW)
     page.get_by_label("我了解注销后数据将被永久删除").check()
     page.get_by_role("button", name="注销账号").click()
     page.get_by_text("注销申请已提交").wait_for()
     login(page, site, "frank", PW)
-    page.get_by_text("登录名或密码不正确").wait_for()
+    page.get_by_text("账号正在注销中", exact=False).wait_for()
     ctx.close()
