@@ -2239,18 +2239,6 @@ td.zero .bytes-u { color: inherit; }
   .tts-job-row { grid-template-columns: minmax(0, 1fr) auto; }
   .tts-job-meta { grid-column: 1; grid-row: 2; }
   .tts-job-actions { grid-column: 2; grid-row: 1 / span 2; }
-  .tts-page .tts-model-table .tts-model-head { display: none; }
-  .tts-page .tts-model-table .tts-model-row,
-  .tts-page .tts-model-table[data-cols="5"] .tts-model-row,
-  .tts-page .tts-model-table[data-cols="6"] .tts-model-row {
-    grid-template-columns: minmax(0, 1fr); gap: 2px; padding: 8px 10px; height: 150px;
-  }
-  .tts-page .tts-model-table[data-cols="5"] .tts-model-row { height: 128px; }
-  .tts-page .tts-model-table .tts-model-clamp { -webkit-line-clamp: 1; }
-  .tts-page .tts-model-table .tts-model-row > div::before {
-    content: attr(data-label) "："; display: inline-block; min-width: 4.5em;
-    color: var(--muted); font-weight: 650; font-size: .8rem;
-  }
   .tts-page .tts-model-pager .pager {
     display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center;
   }
@@ -2258,7 +2246,10 @@ td.zero .bytes-u { color: inherit; }
     display: none;
   }
   .tts-page .tts-model-pager .pager-meta { grid-column: 2; justify-content: center; margin: 0; }
-  .tts-model-mono { font-size: .82rem !important; }
+  .tts-model-name-scroll { display: block; max-width: 100%; white-space: nowrap; overflow-x: auto; scrollbar-width: thin; }
+.tts-model-name-scroll::-webkit-scrollbar { height: 6px; }
+.tts-model-name-scroll::-webkit-scrollbar-thumb { background: var(--line); border-radius: 3px; }
+.tts-model-mono { font-size: .82rem !important; }
   .tts-toolbar .seg { flex-wrap: wrap; height: auto; max-width: 100%; }
   .tts-toolbar .seg-btn { flex: 1 1 auto; padding: 4px 8px; }
 }
@@ -2394,20 +2385,24 @@ td.zero .bytes-u { color: inherit; }
 .tts-model-section-head { display: flex; align-items: baseline; gap: 8px; }
 .tts-model-section-head h4 { margin: 0; font-size: 1.02rem; }
 .tts-model-section-head span { color: var(--muted); font-size: .84rem; }
-.tts-model-table { display: grid; border: 1px solid var(--line); border-radius: var(--tts-radius-sm); overflow: hidden; min-width: 0; }
+.tts-model-table { display: grid; grid-template-columns: minmax(0, 1fr); border: 1px solid var(--line); border-radius: var(--tts-radius-sm); overflow-x: auto; min-width: 0; }
 /* 三张表都额外带一列「序号」，data-cols 由表头长度算出来：分离/底模 6、声音 5。 */
-.tts-model-row { display: grid; grid-template-columns: 2.6rem minmax(0, 1.1fr) minmax(0, 1.4fr) minmax(0, 1fr) minmax(0, .8fr) minmax(0, 1.2fr); gap: 8px; align-items: center; padding: 8px 12px; min-width: 0; height: 76px; overflow: hidden; border-top: 1px solid var(--line); }
+.tts-model-row { display: grid; width: 100%; min-inline-size: 620px; grid-template-columns: 2.6rem minmax(0, 1.1fr) minmax(0, 1.4fr) minmax(0, 1fr) minmax(0, .8fr) minmax(0, 1.2fr); gap: 8px; align-items: center; padding: 8px 12px; height: 76px; overflow: hidden; border-top: 1px solid var(--line); }
 .tts-model-table[data-cols="5"] .tts-model-row { grid-template-columns: 2.6rem minmax(0, 1.5fr) minmax(0, .9fr) minmax(0, .9fr) minmax(0, .9fr); }
-.tts-model-table[data-cols="6"] .tts-model-row { grid-template-columns: 2.6rem minmax(0, 1.1fr) minmax(0, 1.4fr) minmax(0, 1fr) minmax(0, .8fr) minmax(0, 1.2fr); }
+.tts-model-table[data-cols="6"] .tts-model-row { grid-template-columns: 2.6rem minmax(0, 1.1fr) minmax(0, 1.65fr) minmax(0, 1fr) minmax(0, .8fr) minmax(0, 1.2fr); }
 .tts-model-row:first-child { border-top: 0; }
 .tts-model-row > div { min-width: 0; overflow: hidden; font-size: .9rem; line-height: 1.4; }
 .tts-model-clamp { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
-.tts-model-num { text-align: right; color: var(--muted); font-size: .82rem !important; font-variant-numeric: tabular-nums; }
+.tts-model-num, .tts-model-head > :first-child { text-align: center; }
+.tts-model-num { color: var(--muted); font-size: .82rem !important; font-variant-numeric: tabular-nums; }
 .tts-model-row > div[data-full] { cursor: help; }
 .tts-model-row > div[data-full]:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .tts-model-head { background: var(--bg); color: var(--muted); font-weight: 650; font-size: .82rem; height: 34px; }
 .tts-model-head > div { font-size: .82rem; }
 .tts-model-row.is-muted { color: var(--muted); background: color-mix(in srgb, var(--bg) 65%, var(--surface)); }
+.tts-model-name-scroll { display: block; max-width: 100%; white-space: nowrap; overflow-x: auto; scrollbar-width: thin; }
+.tts-model-name-scroll::-webkit-scrollbar { height: 6px; }
+.tts-model-name-scroll::-webkit-scrollbar-thumb { background: var(--line); border-radius: 3px; }
 .tts-model-mono { font-family: var(--mono); font-size: .86rem !important; }
 .tts-model-table .tts-tag { margin-inline-start: 6px; }
 .tts-tag { padding: 1px 6px; border-radius: 5px; background: var(--hover); color: var(--muted); font-size: .7rem; font-weight: 650; white-space: nowrap; }
@@ -2415,14 +2410,6 @@ td.zero .bytes-u { color: inherit; }
 .tts-model-missing { display: block; margin-top: 2px; color: var(--tts-wait); font-size: .74rem; font-weight: 500; }
 
 /* 模型下载：字节数只来自工作机实测；没有总大小时用原生 indeterminate 进度条。 */
-.tts-downloads-panel { gap: 8px; }
-.tts-download-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
-.tts-download-list li {
-  display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
-  padding: 6px 9px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); min-width: 0;
-}
-.tts-download-name { display: inline-flex; align-items: baseline; gap: 6px; min-width: 0; overflow-wrap: anywhere; font-size: .86rem; font-weight: 600; }
-.tts-download-name small { color: var(--muted); font-size: .74rem; font-weight: 500; }
 .tts-dl-cell { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }
 .tts-dl { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; font-size: .82rem; }
 .tts-dl-bar { width: 64px; height: 6px; flex: none; }

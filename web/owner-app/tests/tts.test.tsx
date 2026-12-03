@@ -660,7 +660,7 @@ test('模型库三组共用分页：默认 10、下一页与每页 5，刷新后
 
   await click(button('下一页'));
   await until(() => firstRow().includes('Sep 11'));
-  expect(rows()).toHaveLength(10);
+  expect(rows()).toHaveLength(2);
 
   await click(button('刷新'));
   await until(() => firstRow().includes('Sep 11'));
@@ -699,7 +699,7 @@ test('三张模型表都有序号，翻页后从页码偏移继续', async () =>
   await click(button('下一页'));
   await until(() => text().includes('Sep 11'));
   expect(serials(0).slice(0, 2)).toEqual(['11', '12']);
-  expect(serials(0)).toHaveLength(10);
+  expect(serials(0)).toHaveLength(2);
 });
 
 test('模型下载：真实字节与百分比、校验中无假进度、只提交 kind/key', async () => {
@@ -723,6 +723,7 @@ test('模型下载：真实字节与百分比、校验中无假进度、只提�
     ],
     catalog: [
       { key, kind: 'separation', label: 'MDX23C', supported: true },
+      { key: 'separation:UVR-DeNoise.pth', kind: 'separation', label: 'UVR DeNoise', supported: true },
       { key: pairKey, kind: 'pretrained', label: 'Beatz Forge', sample_rate: 32000, supported: true },
     ],
   };
@@ -743,9 +744,12 @@ test('模型下载：真实字节与百分比、校验中无假进度、只提�
   mount('/tts');
   await until(() => text().includes('RTX 4090'));
   await click(button('能力与模型库'));
-  await until(() => text().includes('5.0 MB / 20 MB · 25%'));
+  await until(() => text().includes('5.0 MB / 20 MB 25%'));
 
   expect(text()).toContain('校验中…');
+  expect(text()).not.toContain('目录版本');
+  expect(text()).not.toContain('Demucs v4');
+  expect(text()).toContain('未知');
   // 未知总大小用 indeterminate，不把已下载字节伪装成百分比。
   const bars = Array.from(document.querySelectorAll('progress.tts-dl-bar')) as HTMLProgressElement[];
   expect(bars.some((bar) => !bar.hasAttribute('value'))).toBe(true);
@@ -758,7 +762,7 @@ test('模型下载：真实字节与百分比、校验中无假进度、只提�
   await click(buttonEl!);
   await until(() => Boolean(last('POST', '/v2/tts/downloads')));
   expect(last('POST', '/v2/tts/downloads')?.body).toEqual({ kind: 'separation', key });
-  await until(() => text().includes('下载中 1.0 MB / 4.0 MB · 25%'));
+  await until(() => text().includes('下载中 1.0 MB / 4.0 MB 25%'));
 });
 
 test('旧工作机不请求下载接口，也不显示下载按钮', async () => {
@@ -766,9 +770,9 @@ test('旧工作机不请求下载接口，也不显示下载按钮', async () =>
   mount('/tts');
   await until(() => text().includes('RTX 4090'));
   await click(button('能力与模型库'));
-  await until(() => text().includes('MDX23C-InstVoc HQ 2'));
+  await until(() => text().includes('分离模型'));
 
-  expect(text()).toContain('当前工作机没有上报模型下载能力');
+  expect(text()).not.toContain('MDX23C-InstVoc HQ 2');
   expect(document.querySelectorAll('.tts-dl-start')).toHaveLength(0);
   expect(calls.some((call) => call.path === '/v2/tts/downloads')).toBe(false);
 });
@@ -829,11 +833,8 @@ describe('整体 UI 回归', () => {
     expect(text()).toContain('MDX-Net');
     expect(text()).toContain('中等速度');
     expect(text()).toContain('测试音色');
-    expect(text()).toContain('暂不支持');
     expect(document.querySelector('.tts-model-mono')?.textContent).toContain('UVR-MDX-NET');
-    const unsupported = Array.from(document.querySelectorAll('.tts-model-row.is-muted'))
-      .find((row) => row.textContent?.includes('RefineGAN'));
-    expect(unsupported?.textContent).toContain('RefineGAN');
+    expect(text()).not.toContain('RefineGAN f0 24k');
   });
 
   test('折叠态显示短 ID/素材数/最近结果/相对时间；六个筛选互斥且分项合计等于全部', async () => {

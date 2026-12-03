@@ -1358,7 +1358,7 @@ function JobItems({ jobId, name, itemCount, jobStatus, onTitleMenu }: {
   }
 
   const renderItem = (i: CreatorItem) => (
-    <li class={i.is_pinned ? 'item-row batch-pinned-row' : 'item-row'} key={i.id}>
+    <li data-column-resize-row class={i.is_pinned ? 'item-row batch-pinned-row' : 'item-row'} key={i.id}>
       {!i.is_pinned && <span class="item-no">{i.seq ?? '—'}</span>}
       <span class="item-title">
         <span class="batch-title-scroll" tabIndex={0} title={i.title}
@@ -1431,7 +1431,7 @@ function JobItems({ jobId, name, itemCount, jobStatus, onTitleMenu }: {
   );
 
   const itemHeader = (pinned: boolean) => (
-    <div class={`item-head small muted${pinned ? ' batch-pinned-row' : ''}`}>
+    <div data-column-resize-head data-column-resize-row class={`item-head small muted${pinned ? ' batch-pinned-row' : ''}`}>
       {!pinned && <span class="item-no">序号</span>}
       <span>标题</span>
       <span>时长</span>
@@ -1482,7 +1482,7 @@ function JobItems({ jobId, name, itemCount, jobStatus, onTitleMenu }: {
         <>
         {note && <p class="small muted" role="status">{note}</p>}
         {pins.length > 0 && (
-          <section class="batch-pinned-group" aria-label="置顶作品">
+          <section data-column-resize-grid class="batch-pinned-group" aria-label="置顶作品">
             <h4>置顶作品</h4>
             {itemHeader(true)}
             <ul class="plain tight">{pins.map(renderItem)}</ul>
@@ -1490,8 +1490,10 @@ function JobItems({ jobId, name, itemCount, jobStatus, onTitleMenu }: {
         )}
         {items.length > 0 && (
           <>
-            {itemHeader(false)}
-            <ul class="plain tight">{items.map(renderItem)}</ul>
+            <div data-column-resize-grid>
+              {itemHeader(false)}
+              <ul class="plain tight">{items.map(renderItem)}</ul>
+            </div>
             <Pager label="条目分页" page={page} pages={pages} onPage={setPage}
                    pageSize={size} sizeOptions={PAGE_SIZES}
                    onPageSize={(next) => { setSize(next); setPage(1); }} />
