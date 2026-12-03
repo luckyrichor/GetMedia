@@ -500,34 +500,52 @@ describe('媒体库', () => {
     await until(() => clicked.length === 1);
     expect(clicked[0]).toMatch(/\/api\/v2\/media\/1\?download=1$/);
     // 跳过的要说清楚跳了几条、为什么
-    await until(() => text().includes('已下载 1 项，跳过 1 项（无来源链接）'));
+    await until(() => text().includes('已开始下载 1 项，跳过 1 项（无来源链接）'));
   });
 
-  test('仅元数据但有来源链接：播放与下载都能点，播放条说明会现解析', async () => {
-    server(ownerRoutes({
-      [LIST]: {
-        json: {
-          items: [track(1, { has_file: false, storage: 'metadata', bytes: 0, source_url: 'https://www.bilibili.com/video/BV1xx' })],
-          count: 1,
-        },
+  function trackAction(label: string) {
+    return Array.from(document.querySelectorAll<HTMLButtonElement>('.track-actions button'))
+      .find((item) => item.textContent?.trim() === label)!;
+  }
+
+  test('仅元数据：播放先提示取流，服务端拒绝时显示原因且不再加载媒体', async () => {
+    let complete: (() => void) | undefined;
+    server({ ...ownerRoutes(),
+      [LIST]: liveList([track(1, { has_file: false, storage: 'metadata', bytes: 0, source_url: 'https://www.douyin.com/video/1' })]),
+      'GET /v2/media/1': async () => {
+        await new Promise<void>((resolve) => { complete = resolve; });
+        return { status: 502, json: { code: 'douyin_detail_empty', detail: '抖音没有返回作品详情' } };
       },
+    });
+    mount('/library');
+    await until(() => text().includes('曲目 1'));
+    await click(trackAction('播放'));
+    expect(text()).toContain('服务器正在现解析');
+    expect(document.querySelector('.player-inline audio')).toBeNull();
+    complete!();
+    await until(() => text().includes('取不到媒体流：抖音没有返回作品详情'));
+    expect(callKeys().filter((key) => key === 'GET /v2/media/1')).toHaveLength(1);
+    expect(trackAction('播放')).toBeTruthy();
+  });
+
+  test('仅元数据：下载取流失败显示原因，重试成功才交给浏览器保存', async () => {
+    const clicked = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined);
+    let requests = 0;
+    server(ownerRoutes({
+      [LIST]: liveList([track(1, { has_file: false, storage: 'metadata', bytes: 0, source_url: 'https://www.douyin.com/video/1' })]),
+      'GET /v2/media/1': () => ++requests === 1
+        ? { status: 502, json: { detail: '抖音没有返回作品详情' } }
+        : { status: 206, raw: new Uint8Array([1]) },
     }));
     mount('/library');
     await until(() => text().includes('曲目 1'));
-
-    const btns = Array.from(document.querySelectorAll('.track-actions button, .track-actions a'));
-    const play = btns.find((b) => b.textContent?.trim() === '播放') as HTMLButtonElement;
-    expect(play.disabled).toBe(false);
-    expect(play.getAttribute('title')).toContain('只存了元数据');
-
-    // 下载不再是禁用按钮，而是真链接（服务端没文件时会现解析后按附件下发）
-    const dl = btns.find((b) => b.textContent?.trim() === '下载') as HTMLAnchorElement;
-    expect(dl.tagName).toBe('A');
-    expect(dl.getAttribute('href')).toContain('/v2/media/1');
-
-    // 播放：播放条展开，且先给一句"正在现解析"
-    await click(play);
-    expect(text()).toContain('服务器正在现解析');
+    await click(trackAction('下载'));
+    await until(() => text().includes('下载失败：抖音没有返回作品详情'));
+    expect(clicked).not.toHaveBeenCalled();
+    await click(trackAction('下载'));
+    await until(() => clicked.mock.calls.length === 1);
+    expect((clicked.mock.instances[0] as HTMLAnchorElement).getAttribute('href')).toMatch(/\/v2\/media\/1\?download=1$/);
+    expect(text()).not.toContain('下载失败');
   });
 
   test('无文件且无来源链接：播放与下载都禁用并说明原因，删除仍然可用（危险色）', async () => {

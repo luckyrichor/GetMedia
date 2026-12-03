@@ -65,6 +65,30 @@ def test_resolve_maps_fields_and_caches(monkeypatch):
     assert len(calls) == 1
 
 
+def test_queue_timeout_does_not_start_another_browser(monkeypatch):
+    def unexpected(*args, **kwargs):
+        pytest.fail("browser must not start if the queue timeout expired")
+
+    monkeypatch.setattr(douyin_media, "_detail_from_page", unexpected)
+    with douyin_media._lock, pytest.raises(douyin_media.DouyinMediaError) as exc:
+        douyin_media.resolve(AID, None, timeout=0.01)
+    assert exc.value.code == "douyin_resolve_busy"
+
+
+def test_cache_does_not_reuse_another_cookie_file(monkeypatch, tmp_path):
+    calls = []
+    monkeypatch.setattr(douyin_media, "_detail_from_page",
+                        lambda *a, **k: calls.append(a) or DETAIL)
+    first = tmp_path / "first.txt"
+    second = tmp_path / "second.txt"
+    first.touch()
+    second.touch()
+    douyin_media.resolve(AID, first)
+    douyin_media.resolve(AID, second)
+    douyin_media.resolve(AID, first)
+    assert len(calls) == 2
+
+
 def test_resolve_without_play_url_raises(monkeypatch):
     monkeypatch.setattr(douyin_media, "_detail_from_page",
                         lambda *a, **k: {"aweme_id": AID, "video": {}})

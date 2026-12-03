@@ -31,7 +31,7 @@ UA = (
 #: 直链有效期通常以小时计；10 分钟足够避开"每次播放都开浏览器"，又不会拿到过期地址。
 CACHE_TTL = 600.0
 
-_cache: dict[str, tuple[float, dict[str, Any]]] = {}
+_cache: dict[tuple[str, Path | None, int | None], tuple[float, dict[str, Any]]] = {}
 _lock = threading.Lock()
 
 _BROWSER_HINT = "服务器未安装 Playwright/Chromium；抖音条目暂时只能在手机端提取"
@@ -100,10 +100,12 @@ def _collect_urls(video: dict) -> tuple[str, ...]:
 def _detail_from_page(aweme_id: str, cookies: dict[str, str], *, timeout: float,
                       headless: bool) -> dict[str, Any]:
     try:
+        from playwright.sync_api import TimeoutError as PlaywrightTimeout
         from playwright.sync_api import sync_playwright
     except ImportError as exc:  # pragma: no cover - 依赖缺失时才走这里
         raise DouyinMediaError(_BROWSER_HINT, code="douyin_browser_missing") from exc
 
+    deadline = time.monotonic() + timeout
     captured: dict[str, Any] = {}
     page_error: list[str] = []
 
@@ -124,10 +126,14 @@ def _detail_from_page(aweme_id: str, cookies: dict[str, str], *, timeout: float,
     with sync_playwright() as playwright:
         launch: dict[str, Any] = {
             "headless": headless,
+            "timeout": max(1, int((deadline - time.monotonic()) * 1000)),
             "args": ["--disable-blink-features=AutomationControlled",
                      "--disable-dev-shm-usage", "--no-sandbox"],
         }
-        browser = playwright.chromium.launch(**launch)
+        try:
+            browser = playwright.chromium.launch(**launch)
+        except PlaywrightTimeout as exc:
+            raise DouyinMediaError("取流浏览器启动超时，请稍后重试。", code="douyin_resolve_busy") from exc
         try:
             context = browser.new_context(
                 user_agent=UA, locale="zh-CN", viewport={"width": 1536, "height": 864},
@@ -143,12 +149,15 @@ def _detail_from_page(aweme_id: str, cookies: dict[str, str], *, timeout: float,
             page.on("response", on_response)
             try:
                 page.goto(f"https://www.douyin.com/video/{aweme_id}",
-                          wait_until="domcontentloaded", timeout=int(timeout * 1000))
+                          wait_until="domcontentloaded",
+                          timeout=max(1, int((deadline - time.monotonic()) * 1000)))
             except Exception as exc:  # noqa: BLE001 - 页面慢/超时不等于失败，详情可能已截获
                 page_error.append(f"{type(exc).__name__}: {str(exc)[:80]}")
-            deadline = time.monotonic() + timeout
-            while not captured and time.monotonic() < deadline:
-                page.wait_for_timeout(500)
+            while not captured:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                page.wait_for_timeout(min(500, remaining * 1000))
             if not captured:
                 try:
                     title = (page.title() or "").strip()
@@ -175,37 +184,55 @@ def resolve(aweme_id: str, cookie_file: Path | None, *, timeout: float = 30.0,
 
     抛 [DouyinMediaError]，调用方负责翻译成 HTTP 错误。
     """
-    key = str(aweme_id)
+    deadline = time.monotonic() + timeout
+    try:
+        cookie_version = cookie_file.stat().st_mtime_ns if cookie_file is not None else None
+    except OSError:
+        cookie_version = None
+    key = (str(aweme_id), cookie_file, cookie_version)
     if use_cache:
         hit = _cache.get(key)
         if hit and hit[0] > time.monotonic():
             return hit[1]
 
     cookies = _parse_cookies(cookie_file)
-    with _lock:
-        # 排队期间可能已经有人解析好了，再查一次
+    if not _lock.acquire(timeout=max(0, deadline - time.monotonic())):
+        raise DouyinMediaError("抖音取流正在排队，请稍后重试。", code="douyin_resolve_busy")
+    try:
         if use_cache:
             hit = _cache.get(key)
             if hit and hit[0] > time.monotonic():
                 return hit[1]
-        aweme = _detail_from_page(key, cookies, timeout=timeout, headless=headless)
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise DouyinMediaError("抖音取流等待超时，请稍后重试。", code="douyin_resolve_busy")
+        result = _resolve_detail(str(aweme_id), cookies, timeout=remaining, headless=headless)
+        if use_cache:
+            now = time.monotonic()
+            for expired in [entry for entry, (expiry, _) in _cache.items() if expiry <= now]:
+                del _cache[expired]
+            _cache[key] = (now + CACHE_TTL, result)
+        return result
+    finally:
+        _lock.release()
 
+
+def _resolve_detail(aweme_id: str, cookies: dict[str, str], *, timeout: float,
+                    headless: bool) -> dict[str, Any]:
+    aweme = _detail_from_page(aweme_id, cookies, timeout=timeout, headless=headless)
     video = aweme.get("video") or {}
     urls = _collect_urls(video if isinstance(video, dict) else {})
     if not urls:
         raise DouyinMediaError("抖音没有返回可播放的地址（可能是不公开的作品）",
                                code="douyin_no_play_url")
     duration_ms = video.get("duration") if isinstance(video, dict) else None
-    result = {
+    return {
         "urls": urls,
         "title": (aweme.get("desc") or "").strip(),
         "duration_sec": (duration_ms / 1000.0) if isinstance(duration_ms, (int, float)) else None,
         "cover_url": _first(video.get("cover")) if isinstance(video, dict) else None,
         "uploader": ((aweme.get("author") or {}).get("nickname") or None),
     }
-    if use_cache:
-        _cache[key] = (time.monotonic() + CACHE_TTL, result)
-    return result
 
 
 def clear_cache() -> None:

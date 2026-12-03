@@ -143,6 +143,16 @@ function streamHint(t: Track): string | undefined {
   return '这条既没有服务器文件也没有来源链接，无法播放或下载';
 }
 
+function startDownload(t: Track) {
+  const link = document.createElement('a');
+  link.href = downloadUrl(t.id);
+  link.download = '';
+  link.hidden = true;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+}
+
 export function LibraryPage() {
   /** 上次拉到的列表：有就直接拿来当初始值，切回这一页立刻有内容，不用再等一个来回。 */
   const cached = peek<Track[]>(KEYS.tracks);
@@ -166,6 +176,8 @@ export function LibraryPage() {
   const [playing, setPlaying] = useState<number | null>(null);
   /** 展开着的那个播放器是否处于暂停：跟着媒体元素自己的 play/pause 事件走。 */
   const [paused, setPaused] = useState(false);
+  const [playAttempt, setPlayAttempt] = useState(0);
+  const [downloadStatus, setDownloadStatus] = useState<{ id: number; error?: string } | null>(null);
   const [picked, setPicked] = useState<number[]>([]);
   /** 正在剪辑的那批文件；null = 没开弹窗。 */
   const [trimTargets, setTrimTargets] = useState<TrimTarget[] | null>(null);
@@ -341,7 +353,10 @@ export function LibraryPage() {
     if (playing === t.id) {
       // 按钮文字和这里用同一个状态源（`paused` 跟着媒体元素的 play/pause 事件走），
       // 写着"暂停"就一定是暂停，不会出现按钮和实际播放状态各说各话。
-      if (paused) playElement(mediaRef.current, () => setPaused(true));
+      if (paused && (!mediaRef.current || mediaRef.current.error)) {
+        setPlayAttempt((attempt) => attempt + 1);
+        setPaused(false);
+      } else if (paused) playElement(mediaRef.current, () => setPaused(true));
       else mediaRef.current?.pause();
       return;
     }
@@ -391,37 +406,48 @@ export function LibraryPage() {
     setPicked((prev) => (on ? [...new Set([...prev, ...ids])] : prev.filter((x) => !ids.includes(x))));
   }
 
-  /** 批量下载：逐个点一个隐藏的 `<a download>`，间隔一点，免得浏览器把连发当弹窗拦掉。
-   *
-   *  「仅元数据」的条目也**能**下载：`GET /v2/media/{id}` 在服务器没有文件时会当场解析并中转
-   *  （见 `server/getmedia/media_api.py` 的 `/v2/media/{id}`）。真正取不到的是连 `source_url`
-   *  都没有的条目，这类要明确告诉用户跳过了几条，而不是静默少下几个文件。 */
+  async function downloadFromSource(track: Track) {
+    setDownloadStatus({ id: track.id });
+    try {
+      await ownerApi.probeMedia(track.id);
+      startDownload(track);
+      setDownloadStatus(null);
+    } catch (error) {
+      const detail = messageFor(error);
+      setDownloadStatus({ id: track.id, error: detail });
+      throw new Error(detail);
+    }
+  }
+
   async function downloadPicked() {
-    const list = pickedTracks.filter((t) => t.has_file || t.source_url);
+    const list = pickedTracks.filter(canStream);
     const skipped = pickedTracks.length - list.length;
     if (list.length === 0) {
       toast.show(`没有可下载的条目：${skipped} 项既没有文件也没有来源链接`, 'warn');
       return;
     }
     setBusy(true);
+    const started: number[] = [];
+    let lastError = '';
     try {
-      for (const [i, t] of list.entries()) {
-        if (i > 0) await new Promise((r) => setTimeout(r, 250));
-        const a = document.createElement('a');
-        a.href = downloadUrl(t.id);
-        a.download = '';
-        a.style.display = 'none';
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
+      for (const [i, track] of list.entries()) {
+        if (i > 0) await new Promise((resolve) => setTimeout(resolve, 250));
+        try {
+          if (track.has_file) startDownload(track);
+          else await downloadFromSource(track);
+          started.push(track.id);
+        } catch (error) {
+          if (error instanceof Error) lastError = error.message;
+        }
       }
-      setErr('');
-      // 批量动作收尾：清掉勾选，别让用户对着"已选 N 项"再点一次
-      setPicked([]);
-      toast.show(
-        skipped > 0 ? `已下载 ${list.length} 项，跳过 ${skipped} 项（无来源链接）` : `已开始下载 ${list.length} 项`,
-        skipped > 0 ? 'warn' : 'ok',
-      );
+      setPicked((current) => current.filter((id) => list.some((track) => track.id === id) && !started.includes(id)));
+      const failed = list.length - started.length;
+      const summary = [
+        `已开始下载 ${started.length} 项`,
+        skipped ? `跳过 ${skipped} 项（无来源链接）` : '',
+        failed ? `取流失败 ${failed} 项：${lastError}` : '',
+      ].filter(Boolean).join('，');
+      toast.show(summary, skipped || failed ? 'warn' : 'ok');
     } finally {
       setBusy(false);
     }
@@ -747,13 +773,14 @@ export function LibraryPage() {
                       >
                         {playing === t.id && !paused ? '暂停' : '播放'}
                       </button>
-                      {canStream(t) ? (
-                        <a class="btn btn-ghost small" href={downloadUrl(t.id)} download
-                           title={streamHint(t)}>下载</a>
+                      {t.has_file ? (
+                        <a class="btn btn-ghost small" href={downloadUrl(t.id)} download>下载</a>
                       ) : (
-                        <button type="button" class="btn btn-ghost small" disabled
-                                title={streamHint(t)}>
-                          下载
+                        <button type="button" class="btn btn-ghost small"
+                                disabled={!canStream(t) || busy || (downloadStatus != null && !downloadStatus.error)}
+                                title={streamHint(t)}
+                                onClick={() => void downloadFromSource(t).catch(() => undefined)}>
+                          {downloadStatus?.id === t.id && !downloadStatus.error ? '正在取流…' : '下载'}
                         </button>
                       )}
                       <button type="button" class="btn btn-ghost small"
@@ -774,8 +801,11 @@ export function LibraryPage() {
                   </div>
 
                   {/* 播放条在这一行内部：点哪一首就哪一首展开，条上「收起」把它收回去。 */}
+                  {downloadStatus?.id === t.id && downloadStatus.error && (
+                    <p class="player-note bad" role="alert">下载失败：{downloadStatus.error}</p>
+                  )}
                   {playing === t.id && (
-                    <Player track={t} mediaRef={mediaRef}
+                    <Player key={`${t.id}:${playAttempt}`} track={t} mediaRef={mediaRef}
                             onState={(on) => setPaused(!on)}
                             onClose={closePlayer} />
                   )}
@@ -977,6 +1007,7 @@ function Player({ track, mediaRef, onState, onClose }: {
   /** 失败原因取自服务端的 `message`（如「抖音直链需要授权 Cookie…」）：
    *  `<audio>` 的 error 事件读不到响应体，只能先探一次。 */
   const [failMsg, setFailMsg] = useState('');
+  const [ready, setReady] = useState(track.has_file);
 
   const attach = (el: HTMLVideoElement | HTMLAudioElement | null) => {
     own.current = el;
@@ -984,40 +1015,31 @@ function Player({ track, mediaRef, onState, onClose }: {
   };
 
   useEffect(() => {
+    if (!ready) return;
     const el = own.current;
     playElement(el, () => onState(false));
     return () => {
       // 只有共享引用还指着"我"的时候才清：否则会把刚挂上的新播放器抹掉
       if (mediaRef.current === el) mediaRef.current = null;
     };
-  }, [track.id]);
+  }, [ready]);
 
-  /** 先探一个字节：能播就让媒体元素去取，不能播就把服务端那句话原样告诉用户。
-   *  只有「仅元数据」才探——有文件的条目本来就是 200/206，多一个请求没意义。 */
   useEffect(() => {
     if (track.has_file) return;
-    let cancelled = false;
-    (async () => {
-      try {
-        const r = await fetch(mediaUrl(track.id), {
-          headers: { Range: 'bytes=0-0' },
-          credentials: 'same-origin',
-        });
-        if (cancelled) return;
-        if (r.ok) return;
-        let msg = '';
-        try {
-          const body = await r.json() as { message?: string };
-          msg = body?.message || '';
-        } catch { /* 不是 JSON 就用状态码兜底 */ }
-        setFailMsg(msg || `服务器返回 ${r.status}`);
+    const controller = new AbortController();
+    void ownerApi.probeMedia(track.id, controller.signal).then(() => {
+      if (!controller.signal.aborted) {
+        setReady(true);
+        setPhase('ok');
+      }
+    }).catch((error) => {
+      if (!controller.signal.aborted) {
+        setFailMsg(messageFor(error));
         setPhase('failed');
         onState(false);
-      } catch {
-        // 网络层失败交给媒体元素自己报错，这里不抢
       }
-    })();
-    return () => { cancelled = true; };
+    });
+    return () => controller.abort();
   }, [track.id, track.has_file]);
 
   const common = {
@@ -1039,9 +1061,9 @@ function Player({ track, mediaRef, onState, onClose }: {
         </span>
         <button type="button" class="btn btn-ghost small" onClick={onClose}>收起</button>
       </div>
-      {track.media_type === 'video'
+      {ready && (track.media_type === 'video'
         ? <video key={track.id} ref={attach} {...common} />
-        : <audio key={track.id} ref={attach} {...common} />}
+        : <audio key={track.id} ref={attach} {...common} />)}
       {phase === 'loading' && (
         <p class="player-note">
           这条只存了元数据，服务器正在现解析，可能需要几秒…

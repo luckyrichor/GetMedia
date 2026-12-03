@@ -1064,6 +1064,10 @@ export const ownerApi = {
     api.request<{ id: string; status: FeedbackStatus }>('POST', `/v2/feedback/${encodeURIComponent(id)}/status`, { status }),
 
   // 媒体库（5c）：列表与单条都按当前登录账号取，不跨账号。
+  probeMedia: async (id: number, signal?: AbortSignal) => {
+    const response = await rawRequest(`/v2/media/${id}`, { headers: { Range: 'bytes=0-0' }, signal });
+    await response.body?.cancel().catch(() => undefined);
+  },
   // 服务端按 updated_seq 递增翻页，这里顺着游标走完，页面再按时间倒序展示。
   tracks: async (): Promise<Track[]> => {
     const all: Track[] = [];
