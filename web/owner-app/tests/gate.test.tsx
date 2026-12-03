@@ -118,7 +118,7 @@ describe('owner 认证壳', () => {
       'GET /v2/recreations': { json: { recreations: [] } },
       'GET /v2/convert/capabilities': { json: {
         inputs: { audio: ['mp3'], video: ['mp4'] }, outputs: { audio: ['mp3'], video: ['mp4'] },
-        limits: { max_input_bytes: 1048576000, max_output_bytes: 2147483648, max_total_output_bytes: 3221225472, max_duration_seconds: 10800, max_formats: 6, max_active_jobs: 3, concurrency: 1, timeout_seconds: 1800 },
+        limits: { max_input_bytes: 500000000, max_sources: 1000, max_output_bytes: 2147483648, max_total_output_bytes: 3221225472, max_duration_seconds: 10800, max_formats: 6, max_active_jobs: 3, concurrency: 1, timeout_seconds: 1800 },
         ttl_seconds: 86400,
       } },
       'GET /v2/convert': { json: { items: [] } },
@@ -135,7 +135,7 @@ describe('owner 认证壳', () => {
       '/agent': '还没有会话',
       '/platforms': '哔哩哔哩',
       '/ai': '还没有重建项目',
-      '/convert': '还没有转换任务',
+      '/convert': '把音视频文件拖到这里',
     };
     for (const s of sections) {
       cleanup();

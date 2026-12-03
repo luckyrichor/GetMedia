@@ -160,23 +160,28 @@ export function Select({ value, options, onChange, ariaLabel, disabled, placehol
 }
 
 /** 多选下拉：候选是一列勾选项，勾完不关闭；框里始终显示「已选哪几个」。 */
-export function MultiSelect({ values, options, onChange, ariaLabel, disabled, placeholder = '请选择' }: {
+export function MultiSelect({ values, options, onChange, ariaLabel, disabled, placeholder = '请选择', maxSelections = Infinity, delimiter = '、' }: {
   values: string[];
   options: SelectOption[];
   onChange: (values: string[]) => void;
   ariaLabel?: string;
   disabled?: boolean;
   placeholder?: string;
+  maxSelections?: number;
+  delimiter?: string;
 }) {
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     if (!open) return;
     const onDown = (e: MouseEvent) => {
       if (root.current && !root.current.contains(e.target as Node)) setOpen(false);
     };
-    const onScroll = () => setOpen(false);
+    const onScroll = (event: Event) => {
+      if (!(event.target instanceof Node) || !root.current?.contains(event.target)) setOpen(false);
+    };
     document.addEventListener('mousedown', onDown);
     window.addEventListener('scroll', onScroll, true);
     return () => {
@@ -192,15 +197,24 @@ export function MultiSelect({ values, options, onChange, ariaLabel, disabled, pl
     if (values.includes(value)) {
       if (values.length === 1) return;
       onChange(values.filter((v) => v !== value));
-    } else {
+    } else if (values.length < maxSelections) {
       onChange([...values, value]);
     }
   }
 
   return (
-    <div class="select" ref={root}>
+    <div class="select" ref={root} onKeyDown={(event) => {
+      if (open && event.key === 'Escape') {
+        event.preventDefault();
+        setOpen(false);
+        trigger.current?.focus();
+      }
+    }} onFocusOut={(event) => {
+      if (event.relatedTarget && !root.current?.contains(event.relatedTarget as Node)) setOpen(false);
+    }}>
       <button
         type="button"
+        ref={trigger}
         class={open ? 'select-trigger on' : 'select-trigger'}
         disabled={disabled}
         aria-haspopup="listbox"
@@ -209,22 +223,31 @@ export function MultiSelect({ values, options, onChange, ariaLabel, disabled, pl
         onClick={() => setOpen((v) => !v)}
       >
         <span class="select-value">
-          {picked.length ? picked.map((o) => o.label).join('、') : placeholder}
+          {picked.length ? picked.map((o) => o.label).join(delimiter) : placeholder}
         </span>
         <span class="select-caret" aria-hidden="true">▾</span>
       </button>
-      {open && (
+      {open && !disabled && (
         <ul class="select-menu multi" role="listbox" aria-label={ariaLabel} aria-multiselectable="true">
           {options.map((o) => {
             const on = values.includes(o.value);
+            const unavailable = !on && values.length >= maxSelections;
             return (
               <li
                 key={o.value}
                 role="option"
                 aria-selected={on}
+                aria-disabled={unavailable || undefined}
+                tabIndex={0}
                 class={on ? 'select-opt on' : 'select-opt'}
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => toggle(o.value)}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter' || event.key === ' ') {
+                    event.preventDefault();
+                    toggle(o.value);
+                  }
+                }}
               >
                 {/* 方框只是「看得见选了几项」的标记，点这一行任何地方都算点它 */}
                 <span class={on ? 'select-box on' : 'select-box'} aria-hidden="true" />

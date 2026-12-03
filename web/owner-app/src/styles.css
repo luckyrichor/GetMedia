@@ -2913,45 +2913,100 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
    格式转换（5i）
    上传 → 勾目标 → 看进度 → 保存；窄屏下所有行都允许换行，不产生横向溢出。
    ========================================================================== */
-.convert-upload, .convert-support, .convert-jobs { margin-top: 20px; }
-.convert-file { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin: 8px 0; }
-.convert-file input[type="file"] { max-width: 100%; }
-.convert-targets { display: grid; gap: 8px; margin-top: 10px; }
-.convert-chips { display: flex; flex-wrap: wrap; gap: 8px; }
-.convert-chip {
-  display: inline-flex; align-items: center; gap: 6px;
-  padding: 5px 10px; border: 1px solid var(--line); border-radius: 999px;
-  background: var(--surface); cursor: pointer; font-size: 0.86rem;
+.convert-retention { display: flex; align-items: flex-start; gap: 10px; }
+.convert-retention svg { flex: none; margin-top: 2px; }
+.convert-message { overflow-wrap: anywhere; }
+.convert-upload, .convert-job {
+  min-width: 0; border: 1px solid var(--line); border-radius: calc(var(--radius) + 6px);
+  background: var(--surface); box-shadow: var(--shadow-1);
 }
-.convert-chip.on { border-color: var(--accent); background: var(--info-bg); color: var(--accent); font-weight: 600; }
-.convert-chip input { accent-color: var(--accent); }
-.convert-submit { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; margin-top: 14px; }
-.convert-exts code { display: inline-block; margin: 0 5px 5px 0; }
-.convert-pending { display: flex; gap: 12px; justify-content: space-between; align-items: center; flex-wrap: wrap; }
-.convert-job {
-  border: 1px solid var(--line); border-radius: 12px; background: var(--surface);
-  padding: 12px 14px; margin: 10px 0; box-shadow: var(--shadow-1);
+.convert-upload { padding: clamp(12px, 2vw, 24px); }
+.convert-drop {
+  display: grid; justify-items: center; gap: 10px; padding: 28px 12px; text-align: center;
+  border: 2px dashed var(--line); border-radius: var(--radius); background: var(--bg);
 }
-.convert-job.cleaned { opacity: 0.72; }
-.convert-job-head { display: flex; gap: 10px; justify-content: space-between; align-items: flex-start; flex-wrap: wrap; }
-.convert-job-title { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; min-width: 0; }
-.convert-job-title strong { overflow-wrap: anywhere; }
-.convert-progress { margin: 8px 0; }
-.convert-formats { margin: 6px 0; overflow-wrap: anywhere; }
-.convert-selected { max-height: 9rem; overflow: auto; overflow-wrap: anywhere; }
-.convert-download { display: grid; justify-items: start; gap: 10px; margin-top: 12px; }
-.convert-picker { width: 100%; min-width: 0; border: 1px solid var(--line); border-radius: 8px; margin: 0; padding: 10px; }
-.convert-picker p { margin-top: 0; }
-.convert-choices { display: grid; max-height: 20rem; overflow: auto; margin-block: 8px; }
-.convert-choice { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 8px; align-items: center;
-                  padding: 7px 4px; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
-.convert-choice input { accent-color: var(--accent); }
+.convert-drop.compact {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 10px 12px; text-align: start;
+}
+.convert-drop.compact strong { flex: 1 1 120px; }
+.convert-drop.dragging { border-color: var(--accent); background: var(--info-bg); }
+.convert-upload-icon, .convert-tile {
+  display: grid; place-items: center; width: 40px; height: 40px; flex: none;
+  background: var(--info-bg); color: var(--accent);
+}
+.convert-upload-icon { border-radius: 50%; }
+.convert-tile { border-radius: var(--radius); font-size: 0.8rem; font-weight: 650; }
+.convert-tile.video { background: var(--warn-bg); color: var(--text); }
+.convert-rejected, .convert-over { color: var(--convert-error); overflow-wrap: anywhere; }
+.convert-upload { --convert-error: #a4271c; }
+.convert-urgent { color: #92500c; font-weight: 700; }
+@media (prefers-color-scheme: dark) {
+  .convert-upload { --convert-error: #f0a49c; }
+  .convert-urgent { color: #f6bb73; }
+}
+.convert-selection { margin-top: 14px; }
+.convert-row, .convert-quota, .convert-submit, .convert-target-control, .convert-actions {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px;
+}
+.convert-row, .convert-submit { justify-content: space-between; }
+.convert-quota { margin: 8px 0; }
+.convert-quota progress { flex: 1 1 120px; min-width: 0; height: 0.8rem; accent-color: var(--accent); }
+.convert-quota.over { color: var(--convert-error); }
+.convert-quota.over progress { accent-color: var(--convert-error); }
+.convert-files { list-style: none; margin: 0; padding: 0; }
+.convert-selection .convert-files, .convert-job-body .convert-files { max-height: 22rem; overflow-y: auto; }
+.convert-file-row {
+  display: grid; align-items: center; gap: 8px;
+  padding: 8px 2px; border-bottom: 1px solid var(--line);
+}
+.convert-file-row.upload { grid-template-columns: auto minmax(0, 1fr) auto auto; }
+.convert-file-row.source { grid-template-columns: auto minmax(0, 1fr) auto; }
+.convert-file-row.download { grid-template-columns: auto auto minmax(0, 1fr) auto auto; cursor: pointer; }
+.convert-upload-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.convert-download-name, .convert-file-row.source > :nth-child(2) { overflow-wrap: anywhere; }
+.convert-file-size { text-align: end; white-space: nowrap; }
+.convert-remove { min-width: 32px; }
+.convert-submit { align-items: flex-start; border-top: 1px solid var(--line); margin-top: 16px; padding-top: 16px; }
+.convert-targets { flex: 1 1 240px; display: grid; gap: 6px; min-width: 0; }
+.convert-target-control .select { flex: 0 1 320px; min-width: 0; max-width: 100%; }
+.convert-target-control .select-trigger { width: 100%; }
+.convert-target-control .select-value { white-space: normal; overflow-wrap: anywhere; text-align: start; }
+.convert-target-control .select-opt[aria-disabled="true"] { opacity: 0.55; cursor: default; }
+.convert-target-control .select-opt:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.convert-jobs { display: grid; gap: 12px; margin-top: 22px; }
+.convert-jobs h2, .convert-job h3 { margin: 0; }
+.convert-job { border-width: 2px; padding: clamp(10px, 1.6vw, 18px); }
+.convert-job.expanded { border-color: var(--accent); }
+.convert-job-head {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: start; gap: 8px 12px;
+}
+.convert-job-head > .tag { align-self: center; white-space: nowrap; }
+.convert-job h3 { font-size: 1rem; overflow-wrap: anywhere; }
+.convert-expand { white-space: nowrap; }
+.convert-job-body {
+  min-width: 0; display: grid; gap: 12px; margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line);
+}
+.convert-job-body > .alert { margin: 0; }
+.convert-group { min-width: 0; }
+.convert-group-title { display: flex; align-items: center; gap: 8px; padding: 4px 2px; cursor: pointer; }
+.convert-group input { margin: 0; accent-color: var(--accent); }
+.convert-file-label { justify-self: start; white-space: nowrap; }
+.convert-file-label.is-output { background: var(--info-bg); color: var(--accent); border-color: transparent; }
+.convert-save, .convert-pending { padding: 12px; border-radius: var(--radius); background: var(--bg); }
+.convert-pending { border: 1px dashed var(--warn-line); }
+
+@media (max-width: 767px) {
+  .layout:has(.convert-upload) { align-content: start; }
+}
 @media (max-width: 480px) {
-  .convert-choice { grid-template-columns: auto minmax(0, 1fr); }
-  .convert-choice > :last-child { grid-column: 2; }
+  .convert-job-head { grid-template-columns: 1fr auto; }
+  .convert-job-title { grid-column: 1 / -1; }
+  .convert-job-head > .tag { justify-self: start; }
+  .convert-file-row.download { grid-template-columns: auto auto minmax(0, 1fr) auto; }
+  .convert-file-row.download .convert-file-label { grid-column: 3; grid-row: 2; }
+  .convert-file-row.download .convert-file-size { grid-column: 4; grid-row: 1; }
+  .convert-target-control .select { flex: 1 1 100%; }
 }
-.convert-job-foot { display: flex; gap: 10px; justify-content: space-between; align-items: center; flex-wrap: wrap; margin-top: 8px; }
-.convert-actions { display: flex; gap: 6px; flex-wrap: wrap; }
 .tag.st-bad { color: #a4271c; border-color: currentColor; }
 .tag.st-ignored { color: var(--muted); }
 @media (prefers-color-scheme: dark) { .tag.st-bad { color: #f0a49c; } }

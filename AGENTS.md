@@ -78,7 +78,7 @@ python3 tools/scan_forbidden.py heavy android/app/src/main android/app/src/free 
 - 2026-12-02 在 `main` 优化语音合成 UI。状态栏和能力库、项目卡与筛选、行内试听、三步向导只改 `web/owner-app/` 展示与交互。历史作业的重试尚无 API，显示禁用占位；新流水线复用现有步骤重试。管理台独立构建 `cd web && npm run build:owner && npm run size:owner`。静态发布先放带哈希资源，再原子切换 `index.html`，回退恢复入口，发布实录见本机 `docs/STATUS.local.md` 和飞书。
 - 语音合成反馈调整：顶部状态按网格排列并放大，模型库提高字号，展开项目使用 2px 边框；页内三步草稿增加关闭入口，切换目标提示可关闭并在五秒后消失。发布记录见本机 `docs/STATUS.local.md`。
 - 能力库将可提交模型与下载目录分开。分离目录 `web/owner-app/src/pages/tts-separation-catalog.json` 是工作机 audio-separator 0.48.0 的包内 `models.json` 按 `list_supported_model_files` 的规则与 [UVR download_checks](https://github.com/TRvlvr/application_data/blob/main/filelists/download_checks.json) 合并、按模型文件名去重的 169 项快照，包含 Demucs v4 的 YAML 标识。预训练目录 `tts-pretrained-catalog.json` 来自工作机 Applio 的 `rvc/models/pretraineds/custom/pretrains.json`（22 个名称/采样率组合）。更新目录时核对运行环境中的清单和入口，不把目录项加入提交选项。原始素材与产物共用已鉴权的取回、下载和 SHA-256 校验/确认接口。
-- Windows 进展、实测数据、实际回退命令及卸载方式见 `E:\TTS\PROGRESS.md` 的「页面重做」小节。需要维护生产时先核对真实 release 与打包 SHA，而后查看 [TTS Worker](docs/tts-worker.md)。飞书归档位于「我的文档库 → GetMedia」的[《GetMedia 项目概览与接手指南》](https://kcn0pbn0hwo0.feishu.cn/wiki/AT8Nwi12giEFJAkBq9bcP33unDb)。
+- Windows 进展、实测数据、实际回退命令及卸载方式见 `E:\TTS\PROGRESS.md` 的「页面重做」小节。需要维护生产时先核对真实 release 与打包 SHA，而后查看 [TTS Worker](docs/tts-worker.md)。飞书归档位于「我的文档库 → GetMedia」的《GetMedia 项目概览与接手指南》，链接见本机 `docs/STATUS.local.md`。
 
 ## 当前进度（2026-11-30）
 
@@ -216,6 +216,8 @@ python3 tools/scan_forbidden.py heavy android/app/src/main android/app/src/free 
   流水账写 `docs/STATUS.local.md`（本机，不入库）。CLAUDE.md 只有一行 `@AGENTS.md`，不重复维护正文。
 
 ## 更新日志
+
+- 2026-12-03：管理台「格式转换」前端重做。上传区支持拖入、多次追加、清空及逐个移除文件，按服务端能力限制批次，并用自绘下拉多选共同可用的目标。任务按时间倒序显示，各卡独立展开，完成的任务默认勾选结果，下载后的确认入口位于对应任务内；现有服务端接口和保存确认协议沿用。管理台静态发布流程与回退记录见本机 `docs/STATUS.local.md`。已通过 `web` 下的 `typecheck`、`test`（383 项）、`build:owner`、`size:owner`（首包 gzip 84.6 KB）及泄露扫描。Chromium 在 390px、1280px、浅色和深色下通过布局与模拟接口保存验收。
 
 - 2026-12-02：格式转换（schema v29）支持一次上传多个文件，整批源文件共用目标格式，合计最多 500 MB，混合音视频按共同支持的音频格式转换。单个任务统一从「下载」选择源文件和转换产物，单选保存原文件，多选打包 ZIP。保存确认验证下载凭据后立即清理任务整批文件。旧任务沿用单源文件路径，缓存到期回收规则延续。
 
