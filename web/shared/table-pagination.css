@@ -1,0 +1,22 @@
+.table-pagination {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: .65rem;
+  padding: .5rem 0;
+  font-size: .85rem;
+}
+.table-pagination button {
+  font: inherit;
+  padding: .3rem .55rem;
+  border: 1px solid var(--line, #b6becb);
+  border-radius: .35rem;
+  background: var(--surface, Canvas);
+  color: inherit;
+  cursor: pointer;
+}
+.table-pagination button:disabled {
+  opacity: .55;
+  cursor: default;
+}

@@ -1,3 +1,4 @@
+import { PagedTableBody } from '@shared/table-pagination';
 /** 邀请码（仅管理员）：批量生成升级券，明文只显示一次。
  *
  * 服务端只存 HMAC，列表接口拿不到明文（只有 id / 时间 / 使用人），所以明文**只能**在
@@ -288,7 +289,7 @@ export function InvitesPage() {
               <thead>
                 <tr>{COLS.map((c) => <th class={c.cls}>{c.label}</th>)}</tr>
               </thead>
-              <tbody>
+              <PagedTableBody columns={COLS.length} label="邀请码批次分页">
                 {batches.map((b) => {
                   const left = b.expiresAt - now;
                   const pct = Math.max(0, Math.min(100, (left / b.life) * 100));
@@ -308,7 +309,7 @@ export function InvitesPage() {
                     </tr>
                   );
                 })}
-              </tbody>
+              </PagedTableBody>
             </table>
           </div>
         ) : null}

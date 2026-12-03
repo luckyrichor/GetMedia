@@ -1,3 +1,4 @@
+import { DEFAULT_TABLE_PAGE_SIZE, PagedTableBody } from '@shared/table-pagination';
 /** 5c：反馈邮件箱。
  *
  * 这条通道**跨账号**读所有用户的反馈（唯一一条），所以：
@@ -30,7 +31,7 @@ const FILTERS: { key: Filter; label: string }[] = [
 const STATUS_LABEL: Record<FeedbackStatus, string> = { new: '待处理', handled: '已处理', ignored: '已忽略' };
 const CATEGORY_LABEL: Record<string, string> = { bug: '故障', suggestion: '建议', account: '账号', other: '其他' };
 const MAIL_LABEL: Record<string, string> = { pending: '邮件待发', sent: '邮件已发', failed: '邮件失败', skipped: '未发邮件' };
-const PAGE = 20;
+const PAGE = DEFAULT_TABLE_PAGE_SIZE;
 
 /** 日期筛选的三个值：空串表示不限。 */
 type DateRange = { from: string; to: string };
@@ -389,14 +390,14 @@ function FeedbackDetailView({ id, busy, mailState, onStatus }: {
         <p class="small muted">没有诊断信息。</p>
       ) : (
         <table class="tbl">
-          <tbody>
+          <PagedTableBody columns={2} label="反馈诊断分页">
             {Object.entries(detail.diag).map(([k, v]) => (
               <tr>
                 <th scope="row"><code>{k}</code></th>
                 <td>{v}</td>
               </tr>
             ))}
-          </tbody>
+          </PagedTableBody>
         </table>
       )}
 

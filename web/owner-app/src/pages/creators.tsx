@@ -1,3 +1,4 @@
+import { PagedTableBody, PagedTableList } from '@shared/table-pagination';
 /** 5d：批量提取（原「博主批量」）。
  *
  * 预览走 `/v2/creators/preview`（不落库，只告诉你"会选多少条、大约多大"），
@@ -959,7 +960,7 @@ export function CreatorsPage() {
                   ))}
                 </tr>
               </thead>
-              <tbody>
+              <PagedTableBody columns={COLS.length} label="批量任务分页">
                 {shownJobs.map((j, idx) => {
                   const cid = creatorId(j);
                   // 「存放」与「格式」拆成两列之后，格式列只放格式本身，媒体类型退到第二行
@@ -1013,7 +1014,7 @@ export function CreatorsPage() {
                     </Fragment>
                   );
                 })}
-              </tbody>
+              </PagedTableBody>
             </table>
           </div>
         ) : null}
@@ -1106,9 +1107,9 @@ function PreviewItems({ preview, onClose }: { preview: CreatorPreview; onClose: 
       {pins.length > 0 && (
         <table class="batch-preview-table batch-preview-pins" aria-label="预览置顶作品">
           <thead><tr><th scope="col">置顶作品</th></tr></thead>
-          <tbody>{pins.map((item) => (
+          <PagedTableBody columns={1} label="预览置顶作品分页">{pins.map((item) => (
             <tr key={item.video_id}><td><span class="batch-title-scroll" tabIndex={0}>{item.title}</span></td></tr>
-          ))}</tbody>
+          ))}</PagedTableBody>
         </table>
       )}
       {ordinary.length > 0 && (
@@ -1485,7 +1486,7 @@ function JobItems({ jobId, name, itemCount, jobStatus, onTitleMenu }: {
           <section data-column-resize-grid class="batch-pinned-group" aria-label="置顶作品">
             <h4>置顶作品</h4>
             {itemHeader(true)}
-            <ul class="plain tight">{pins.map(renderItem)}</ul>
+            <PagedTableList label="置顶作品分页">{pins.map(renderItem)}</PagedTableList>
           </section>
         )}
         {items.length > 0 && (

@@ -1,3 +1,4 @@
+import { PagedTableBody } from '@shared/table-pagination';
 /** 5e：库维护。
  *
  * 三件事：看占用（存储/缓存 对配额）、清理（过期缓存 / 没有记录指向的孤儿文件）、看提取失败上报。
@@ -136,7 +137,7 @@ export function MaintenancePage() {
             <thead>
               <tr><th>存放方式</th><th>条目</th><th>占用</th></tr>
             </thead>
-            <tbody>
+            <PagedTableBody columns={3} label="媒体库存储分页">
               {/* 只列真正占盘的两类：元数据条目没有文件，占 0 B，列出来只是噪音 */}
               {Object.entries(st.by_storage).filter(([k]) => k !== 'metadata').map(([k, v]) => (
                 <tr>
@@ -163,7 +164,7 @@ export function MaintenancePage() {
                 && ai.files === 0 && (
                 <tr><td colSpan={3} class="muted">媒体库里还没有条目。</td></tr>
               )}
-            </tbody>
+            </PagedTableBody>
           </table>
 
           <h2>清理</h2>

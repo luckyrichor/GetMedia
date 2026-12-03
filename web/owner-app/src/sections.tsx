@@ -1,3 +1,4 @@
+import { PagedTableBody } from '@shared/table-pagination';
 /* owner 管理台的栏目表与占位页。
  *
  * 5f 之后九栏都有真实页面（`done: true`）。`Placeholder` 留作兜底：以后新增栏目却忘了在
@@ -272,7 +273,7 @@ export function Placeholder({ section }: { section: Section }) {
             <th>说明</th>
           </tr>
         </thead>
-        <tbody>
+        <PagedTableBody columns={3} label="接口列表分页">
           {section.endpoints.map((e) => (
             <tr>
               <td><code>{e.method}</code></td>
@@ -280,7 +281,7 @@ export function Placeholder({ section }: { section: Section }) {
               <td class="muted small">{e.note}</td>
             </tr>
           ))}
-        </tbody>
+        </PagedTableBody>
       </table>
       <p class="small muted">
         这些都走 <code>/getmedia/owner/api</code> 通道（边缘先判 owner，应用再校验 tier），

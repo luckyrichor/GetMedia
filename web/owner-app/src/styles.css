@@ -1789,7 +1789,7 @@ td.zero .bytes-u { color: inherit; }
 /* 两个按钮之间的缝收到 4px：6px 时 49+49+6=104 正好等于可用宽度，四舍五入就可能换行 */
 .ex-table .row-ops { gap: 4px; }
 /* 已入库但只存了元数据：不是"出错了"，是"没有文件"，所以写清楚而不是一个「—」 */
-.ex-table .ops-none { color: var(--muted); font-size: 0.82rem; opacity: 0.8; cursor: help; }
+.ex-table .ops-none { color: var(--muted); font-size: 0.82rem; opacity: 0.8; }
 /* 上传者缺失时弱化（列还在，只是不抢眼） */
 .ex-table .who-name.weak { color: var(--muted); opacity: 0.72; font-weight: 500; }
 /* 作品列的右键菜单：外观沿用 `.menu-pop`（fixed + z-index 300），只是贴着鼠标落点出现。
@@ -2395,7 +2395,6 @@ td.zero .bytes-u { color: inherit; }
 .tts-model-clamp { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
 .tts-model-num, .tts-model-head > :first-child { text-align: center; }
 .tts-model-num { color: var(--muted); font-size: .82rem !important; font-variant-numeric: tabular-nums; }
-.tts-model-row > div[data-full] { cursor: help; }
 .tts-model-row > div[data-full]:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .tts-model-head { background: var(--bg); color: var(--muted); font-weight: 650; font-size: .82rem; height: 34px; }
 .tts-model-head > div { font-size: .82rem; }

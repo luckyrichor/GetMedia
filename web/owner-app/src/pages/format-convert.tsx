@@ -1,3 +1,4 @@
+import { PagedTableBody } from '@shared/table-pagination';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { messageFor } from '@shared/errors';
 import {
@@ -364,7 +365,7 @@ export function FormatConvertPage() {
           <thead>
             <tr><th>源类型</th><th>可上传的扩展名</th><th>可选目标</th></tr>
           </thead>
-          <tbody>
+          <PagedTableBody columns={3} label="支持格式分页">
             <tr>
               <td>音频</td>
               <td class="convert-exts">{caps?.inputs.audio.map((e) => <code>.{e}</code>)}</td>
@@ -378,7 +379,7 @@ export function FormatConvertPage() {
                 <span class="small muted">（后四个会抽出音轨）</span>
               </td>
             </tr>
-          </tbody>
+          </PagedTableBody>
         </table>
         <p class="small muted">
           服务器用 ffprobe 判断真实音视频，不看扩展名；播放列表、引用其他文件的容器与加密/DRM 文件会被拒绝。

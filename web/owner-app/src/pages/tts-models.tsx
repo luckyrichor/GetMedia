@@ -89,7 +89,7 @@ function ModelTable({ label, head, rows, startIndex = 0 }: {
   );
 }
 
-/** 分离 / 声音 / 预训练三组共用批量提取那套 Pager：每页 5 / 10 / 20，默认 10。
+/** 分离 / 声音 / 预训练三组共用批量提取那套 Pager：每页 5 / 10 / 20，默认 5。
  *
  *  页码只跟当前行的数量与页大小走；3 秒轮询拿到同样的模型清单时页码不动，
  *  模型数量变少时把页码夹回有效范围，不会停在一个空页。行高固定，同一页大小下
@@ -102,7 +102,7 @@ function PagedModelTable({ label, head, rows, empty }: {
   empty: string;
 }) {
   const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(10);
+  const [pageSize, setPageSize] = useState<number>(PAGE_SIZES[0]);
   const pages = Math.max(1, Math.ceil(rows.length / pageSize));
   const safePage = Math.min(page, pages);
 

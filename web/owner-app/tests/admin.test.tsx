@@ -58,7 +58,7 @@ const SUMMARY = { free: 4, full: 2, admin: 1, expiring_30d: 0, disabled: 0, pend
 
 function accountsPage(rows: unknown[]) {
   return {
-    json: { total: rows.length, page: 1, size: 50, summary: SUMMARY, items: rows },
+    json: { total: rows.length, page: 1, size: 5, summary: SUMMARY, items: rows },
   };
 }
 

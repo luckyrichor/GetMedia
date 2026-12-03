@@ -634,7 +634,7 @@ test('分离目录：已安装优先，按实有文件名 / 标签去重，未�
   expect(rows.filter((row) => !row.installed).map((row) => row.label)).toEqual(['New model']);
 });
 
-test('模型库三组共用分页：默认 10、下一页与每页 5，刷新后页码不乱跳', async () => {
+test('模型库三组共用分页：默认 5、下一页与每页 10，刷新后页码不乱跳', async () => {
   const separation = Array.from({ length: 12 }, (_, i) => ({
     id: `s${i}`, label: `Sep ${i + 1}`, stems: ['vocals'], architecture: 'VR',
     files: [{ name: `sep-${i}.onnx`, bytes: 1, role: 'weight' }],
@@ -651,22 +651,22 @@ test('模型库三组共用分页：默认 10、下一页与每页 5，刷新后
   mount('/tts');
   await until(() => text().includes('RTX 4090'));
   await click(button('能力与模型库'));
-  await until(() => text().includes('Sep 10'));
+  await until(() => text().includes('Sep 5'));
 
   const table = document.querySelectorAll('.tts-model-table')[0] as HTMLElement;
   const rows = () => table.querySelectorAll('.tts-model-row:not(.tts-model-head)');
   const firstRow = () => rows()[0]?.textContent ?? '';
-  expect(rows()).toHaveLength(10);
+  expect(rows()).toHaveLength(5);
 
   await click(button('下一页'));
-  await until(() => firstRow().includes('Sep 11'));
-  expect(rows()).toHaveLength(2);
+  await until(() => firstRow().includes('Sep 6'));
+  expect(rows()).toHaveLength(5);
 
   await click(button('刷新'));
-  await until(() => firstRow().includes('Sep 11'));
+  await until(() => firstRow().includes('Sep 6'));
 
-  await choose('每页显示条数', '5 条');
-  await until(() => firstRow().includes('Sep 1') && rows().length === 5);
+  await choose('每页显示条数', '10 条');
+  await until(() => firstRow().includes('Sep 1') && rows().length === 10);
 });
 
 test('三张模型表都有序号，翻页后从页码偏移继续', async () => {
@@ -685,21 +685,21 @@ test('三张模型表都有序号，翻页后从页码偏移继续', async () =>
   mount('/tts');
   await until(() => text().includes('RTX 4090'));
   await click(button('能力与模型库'));
-  await until(() => text().includes('Sep 10'));
+  await until(() => text().includes('Sep 5'));
 
   const tables = document.querySelectorAll<HTMLElement>('.tts-model-table');
   const serials = (index: number) => Array.from(
     tables[index]?.querySelectorAll('.tts-model-row:not(.tts-model-head)') ?? [],
   ).map((row) => row.querySelector('[data-label="序号"]')?.textContent?.trim() ?? '');
 
-  expect(serials(0)).toEqual(['1', '2', '3', '4', '5', '6', '7', '8', '9', '10']);
+  expect(serials(0)).toEqual(['1', '2', '3', '4', '5']);
   expect(serials(1)[0]).toBe('1');
   expect(serials(2)[0]).toBe('1');
 
   await click(button('下一页'));
-  await until(() => text().includes('Sep 11'));
-  expect(serials(0).slice(0, 2)).toEqual(['11', '12']);
-  expect(serials(0)).toHaveLength(2);
+  await until(() => text().includes('Sep 6'));
+  expect(serials(0).slice(0, 2)).toEqual(['6', '7']);
+  expect(serials(0)).toHaveLength(5);
 });
 
 test('模型下载：真实字节与百分比、校验中无假进度、只提交 kind/key', async () => {

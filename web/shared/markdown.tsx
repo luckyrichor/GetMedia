@@ -1,3 +1,4 @@
+import { PagedTableBody } from './table-pagination';
 /**
  * 极小的 Markdown 渲染器，只用于渲染服务器下发的协议文本。
  *
@@ -112,7 +113,7 @@ function renderBlock(b: Block, i: number, offset: number): ComponentChildren {
         <div class="table-wrap" key={i}>
           <table>
             <thead><tr>{b.head.map((c, j) => <th key={j}>{inline(c)}</th>)}</tr></thead>
-            <tbody>{b.rows.map((r, j) => <tr key={j}>{r.map((c, k) => <td key={k}>{inline(c)}</td>)}</tr>)}</tbody>
+            <PagedTableBody columns={b.head.length}>{b.rows.map((r, j) => <tr key={j}>{r.map((c, k) => <td key={k}>{inline(c)}</td>)}</tr>)}</PagedTableBody>
           </table>
         </div>
       );

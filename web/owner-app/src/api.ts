@@ -1,3 +1,4 @@
+import { DEFAULT_TABLE_PAGE_SIZE } from '@shared/table-pagination';
 /** owner 通道的接口封装。
  *
  * 同源，但基址与公开页不同：`/getmedia/owner/api`（nginx 用 auth_request 先判断是否 owner）。
@@ -1012,6 +1013,7 @@ export const ownerApi = {
     p.set('sort', q.sort ?? 'created_at');
     p.set('order', q.order ?? 'desc');
     p.set('page', String(q.page ?? 1));
+    p.set('size', String(DEFAULT_TABLE_PAGE_SIZE));
     return api.request<AdminAccountPage>('GET', `/v2/admin/accounts?${p.toString()}`);
   },
   adminSetTier: (id: string, tier: 'free' | 'full', duration: '6m' | 'permanent' = '6m') =>

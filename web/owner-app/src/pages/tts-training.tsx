@@ -1,3 +1,4 @@
+import { PagedTableBody } from '@shared/table-pagination';
 /** 训练目标 A 的网页模块：数据质检、检查点对照、底模筛选与训练结果。
  *
  * 这一组只做「展示 + 收集用户选择」，不请求接口、不改导航、不写文件：
@@ -98,7 +99,7 @@ export function DatasetReview({
                 <th>排除</th>
               </tr>
             </thead>
-            <tbody>
+            <PagedTableBody columns={6} label="训练片段分页">
               {clips.map((clip) => {
                 const off = excluded.has(clip.id);
                 return (
@@ -142,7 +143,7 @@ export function DatasetReview({
                   </tr>
                 );
               })}
-            </tbody>
+            </PagedTableBody>
           </table>
         </div>
       )}
@@ -388,7 +389,7 @@ export function CheckpointReview({
                 <th>字节</th>
               </tr>
             </thead>
-            <tbody>
+            <PagedTableBody columns={9} label="检查点分页">
               {checkpoints.map((checkpoint) => {
                 const total = checkpointBytes(checkpoint);
                 const missing = checkpointMissing(checkpoint);
@@ -434,7 +435,7 @@ export function CheckpointReview({
                   </tr>
                 );
               })}
-            </tbody>
+            </PagedTableBody>
           </table>
         </div>
       )}
@@ -813,7 +814,7 @@ export function TrainingResultsCard({
                   <th>存放</th>
                 </tr>
               </thead>
-              <tbody>
+              <PagedTableBody columns={4} label="训练产物分页">
                 {artifacts.map((artifact) => {
                   const over = typeof artifact.bytes === 'number'
                     && artifact.bytes > limit
@@ -837,7 +838,7 @@ export function TrainingResultsCard({
                     </tr>
                   );
                 })}
-              </tbody>
+              </PagedTableBody>
             </table>
           </div>
         </>

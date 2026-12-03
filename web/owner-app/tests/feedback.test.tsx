@@ -28,10 +28,10 @@ function item(n: number, over: Record<string, unknown> = {}) {
 }
 
 function page(items: unknown[], over: Record<string, unknown> = {}) {
-  return { json: { items, total: items.length, limit: 20, offset: 0, has_more: false, counts: COUNTS, ...over } };
+  return { json: { items, total: items.length, limit: 5, offset: 0, has_more: false, counts: COUNTS, ...over } };
 }
 
-const LIST = 'GET /v2/feedback?status=all&limit=20&offset=0';
+const LIST = 'GET /v2/feedback?status=all&limit=5&offset=0';
 
 beforeEach(() => {
   vi.spyOn(window, 'scrollTo').mockImplementation(() => undefined);
@@ -138,19 +138,19 @@ describe('反馈邮件箱', () => {
   test('分页：加载更多带 offset，并显示剩余条数', async () => {
     server(adminRoutes({
       [LIST]: page([item(1)], { total: 30, has_more: true }),
-      'GET /v2/feedback?status=all&limit=20&offset=1': page([item(2)], { total: 30, offset: 1, has_more: false }),
+      'GET /v2/feedback?status=all&limit=5&offset=1': page([item(2)], { total: 30, offset: 1, has_more: false }),
     }));
     mount('/feedback');
     await until(() => text().includes('第 1 条反馈'));
     expect(text()).toContain('还有 29 条');
     await click(button('加载更多（还有 29 条）'));
     await until(() => text().includes('第 2 条反馈'));
-    expect(callKeys()).toContain('GET /v2/feedback?status=all&limit=20&offset=1');
+    expect(callKeys()).toContain('GET /v2/feedback?status=all&limit=5&offset=1');
     expect(text()).toContain('已显示全部 30 条');
   });
 
   test('筛选：类别与邮件状态等条件拼进请求参数', async () => {
-    const filtered = 'GET /v2/feedback?status=all&limit=20&offset=0&category=suggestion&mail_state=pending';
+    const filtered = 'GET /v2/feedback?status=all&limit=5&offset=0&category=suggestion&mail_state=pending';
     server(adminRoutes({
       [LIST]: page([item(1)]),
       [filtered]: page([item(2, { category: 'suggestion', mail_state: 'pending' })]),
@@ -161,7 +161,7 @@ describe('反馈邮件箱', () => {
     // 选「建议」类别 + 「邮件待发」状态，触发带参数的重新请求
     await click(document.querySelector('[aria-label="筛选：类别"]')!);
     await click(Array.from(document.querySelectorAll('.select-opt')).find((o) => o.textContent?.includes('建议'))!);
-    await until(() => callKeys().includes('GET /v2/feedback?status=all&limit=20&offset=0&category=suggestion'));
+    await until(() => callKeys().includes('GET /v2/feedback?status=all&limit=5&offset=0&category=suggestion'));
 
     await click(document.querySelector('[aria-label="筛选：邮件状态"]')!);
     await click(Array.from(document.querySelectorAll('.select-opt')).find((o) => o.textContent?.includes('邮件待发'))!);
