@@ -18,23 +18,32 @@ export interface SelectOption {
   tip?: string;
 }
 
-export function Select({ value, options, onChange, ariaLabel, disabled, placeholder = '请选择' }: {
+export function Select({ value, options, onChange, ariaLabel, disabled, placeholder = '请选择', searchable = false }: {
   value: string;
   options: SelectOption[];
   onChange: (value: string) => void;
   ariaLabel?: string;
   disabled?: boolean;
   placeholder?: string;
+  /** 候选超过 10 项时在菜单顶部加一个搜索框（模型列表动辄几十个）。默认关，别的页面行为不变。 */
+  searchable?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(0);
   const [tipAt, setTipAt] = useState<number | null>(null);
+  const [query, setQuery] = useState('');
   const root = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const menu = useRef<HTMLUListElement>(null);
 
   const current = options.find((o) => o.value === value);
-  const hasTips = options.some((o) => o.tip);
+  // 搜索框只在候选确实很多时才出现：三五项的东西加个搜索框纯属添乱
+  const withSearch = searchable && options.length > 10;
+  const q = query.trim().toLowerCase();
+  const shown = withSearch && q
+    ? options.filter((o) => o.label.toLowerCase().includes(q) || o.value.toLowerCase().includes(q))
+    : options;
+  const hasTips = shown.some((o) => o.tip);
 
   // 点别处关掉；页面滚动也关掉，免得列表跟控件脱节
   useEffect(() => {
@@ -51,10 +60,11 @@ export function Select({ value, options, onChange, ariaLabel, disabled, placehol
     };
   }, [open]);
 
-  // 每次展开都把高亮落在当前值上
+  // 每次展开都把高亮落在当前值上；收起时把搜索词清掉，下次打开是完整列表
   useEffect(() => {
     if (!open) {
       setTipAt(null);
+      setQuery('');
       return;
     }
     const idx = options.findIndex((o) => o.value === value);
@@ -66,20 +76,38 @@ export function Select({ value, options, onChange, ariaLabel, disabled, placehol
     if (!open) return;
     const el = menu.current?.querySelectorAll<HTMLElement>('[role="option"]')[active];
     if (el && typeof el.scrollIntoView === 'function') el.scrollIntoView({ block: 'nearest' });
-  }, [open, active]);
+  }, [open, active, shown.length]);
 
   /** 鼠标悬停 / 键盘移动时只对「有说明的那一项」弹提示；刚展开时不弹，免得一开就顶一个框。 */
   function moveTo(index: number) {
     setActive(index);
-    setTipAt(options[index]?.tip ? index : null);
+    setTipAt(shown[index]?.tip ? index : null);
   }
 
   function choose(index: number) {
-    const opt = options[index];
+    const opt = shown[index];
     if (!opt) return;
     onChange(opt.value);
     setOpen(false);
     trigger.current?.focus();
+  }
+
+  /** 搜索框里也要能用 ↑↓ / Enter / Esc：焦点在输入框上时按键不会冒到触发按钮。 */
+  function onSearchKey(e: KeyboardEvent) {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      setOpen(false);
+      trigger.current?.focus();
+    } else if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      moveTo(Math.min(shown.length - 1, active + 1));
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      moveTo(Math.max(0, active - 1));
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      choose(active);
+    }
   }
 
   function onKeyDown(e: KeyboardEvent) {
@@ -97,7 +125,7 @@ export function Select({ value, options, onChange, ariaLabel, disabled, placehol
       trigger.current?.focus();
     } else if (e.key === 'ArrowDown') {
       e.preventDefault();
-      moveTo(Math.min(options.length - 1, active + 1));
+      moveTo(Math.min(shown.length - 1, active + 1));
     } else if (e.key === 'ArrowUp') {
       e.preventDefault();
       moveTo(Math.max(0, active - 1));
@@ -106,7 +134,7 @@ export function Select({ value, options, onChange, ariaLabel, disabled, placehol
       moveTo(0);
     } else if (e.key === 'End') {
       e.preventDefault();
-      moveTo(Math.max(0, options.length - 1));
+      moveTo(Math.max(0, shown.length - 1));
     } else if (e.key === 'Enter' || e.key === ' ') {
       e.preventDefault();
       choose(active);
@@ -133,7 +161,26 @@ export function Select({ value, options, onChange, ariaLabel, disabled, placehol
       </button>
       {open && (
         <ul class={hasTips ? 'select-menu tips' : 'select-menu'} role="listbox" aria-label={ariaLabel} ref={menu}>
-          {options.map((o, i) => (
+          {withSearch && (
+            <li class="select-search-row" role="presentation">
+              <input
+                class="select-search"
+                type="text"
+                value={query}
+                placeholder="搜索…"
+                aria-label={`搜索${ariaLabel ?? ''}`}
+                autoFocus
+                onInput={(e) => { setQuery((e.target as HTMLInputElement).value); setActive(0); }}
+                onKeyDown={onSearchKey}
+                // 输入框在 <li> 里：别让点它被当成"点了某一项"
+                onClick={(e) => e.stopPropagation()}
+              />
+            </li>
+          )}
+          {shown.length === 0 && (
+            <li class="select-none" role="presentation">没有匹配的项</li>
+          )}
+          {shown.map((o, i) => (
             <li
               key={o.value}
               role="option"

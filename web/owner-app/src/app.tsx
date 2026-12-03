@@ -17,7 +17,7 @@ import { LibraryPage } from './pages/library';
 import { ExtractPage } from './pages/extract';
 import { CreatorsPage } from './pages/creators';
 import { SchedulesPage } from './pages/schedules';
-import { AgentPage } from './pages/agent';
+import { AgentHost } from './pages/agent-host';
 import { PlatformsPage } from './pages/platforms';
 import { MaintenancePage } from './pages/maintenance';
 import { AiPage } from './pages/ai';
@@ -37,7 +37,7 @@ const PAGES: Record<string, () => JSX.Element | null> = {
   '/extract': ExtractPage,
   '/creators': CreatorsPage,
   '/schedules': SchedulesPage,
-  '/agent': AgentPage,
+  '/agent': AgentHost,
   '/platforms': PlatformsPage,
   '/maintenance': MaintenancePage,
   '/ai': AiPage,

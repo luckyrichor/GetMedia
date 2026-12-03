@@ -318,10 +318,12 @@ sqlite3 "file:路径.db?mode=ro&immutable=1" "…"
 | 密钥安全 | 只存 `CredentialVault` 密文（`GETMEDIA_CRED_KEY`），接口只回 `key_hint`（首尾各 4 位，如 `sk-t…1234`）；日志只记平台与异常类型；只接受 `https` + `Bearer` 的 OpenAI 兼容地址 |
 | 额度 | 管理员不限次（仍记账）；完整版用服务端密钥按 `llm_daily_cap`（默认 200，0 = 关闭）；**自有密钥不计次**。`llm_daily_cap` 进了 `limits.SPECS`，写 `limits.json` 并就地生效，Agent 页上管理员可改（非管理员看不到输入框） |
 | 模型切换 | 页面上一个「切换模型」下拉，列出当前密钥支持的模型，选中即 `PUT /v2/agent/model`；添加密钥时没填模型会自动 `GET {base}/models`，拉不到就提示手填。DeepSeek 那把实测只支持两个模型：`deepseek-flash`（DeepSeek-V4.1-Flash）、`deepseek-v4-pro`（DeepSeek-V4-Pro），两个都在 `GETMEDIA_LLM_MODELS` 里，下拉也都能选到 |
-| 页面 | 删掉 `对话式找作品…` 引导语与「当前是规则应答」提示；顶部只留「添加 API Key（N）」按钮与「切换模型」下拉（原来那句「当前使用服务端密钥 / 当前密钥：…」已删）。弹窗只做两件事：顶部一个「已保存的密钥」下拉看已有密钥（平台 + 首尾掩码 + 地址 + 模型 + 使用/刷新/手填/删除），下面「添加新的密钥」表单。**弹窗只能点右上角的叉关**（`maskClose={false}`）：里面有正在填的密钥，手一滑点到遮罩就得重填。平台下拉选完自动收起——原来它包在 `<label>` 里，点选项时 label 会把点击转发给触发按钮，把刚关掉的菜单又toggle开。管理员在「今日调用」卡上点「修改」改完整版上限（与概览页同一套弹窗） |
-| 提示 | 页面内所有提示（保存成功、调用失败）都是同一条 `TipBar`：右侧一个叉，**5 秒后自己消失**；弹窗里的回执走独立状态，显示在弹窗内而不是遮罩背后 |
+| 页面 | **2026-12-03 重排**：删掉 4 张统计卡（引擎标签、「今日 x / y」、「修改」并入标题行），下面一条引擎条：`密钥：当前来源` / `模型：当前模型` / 右端「＋ 添加 API Key」。主区两栏（会话 300px + 聊天），高度按视口算、各自内部滚动，页面不再整页长滚；<1100px 会话栏收进「会话 ▾」抽屉，<640px 引擎条折两行。密钥拆成两个弹窗：**添加 API Key**（只添加，不列已有的）与**我的密钥**（第一项固定是服务器默认密钥，下面用户密钥卡片：使用中绿标 / 使用 / 刷新模型 / 手填模型 / 删除）。模型下拉展示官方名称（`deepseek-flash` → `DeepSeek-V4.1-Flash`），提交仍是 API 模型名；没有模型时占位「暂无模型」，点开只有「去刷新模型」。偏好记忆整块撤掉（`ownerApi` 的 memories 函数与接口都保留） |
+| 弹窗 | 本页不再用 `window.confirm`：删除会话 / 删除密钥走 `ConfirmDialog`（**新增 `maskClose` / `closeIcon` 两个可选参数**透传给 `Modal`，默认值与原来一致，别的页面行为不变），全部只有 ✕、取消、Esc 能关 |
+| 提示 | 成功回执走 `useToast`（底部浮一条，4 秒消失）；失败信息用 `messageFor` 就地显示在弹窗顶部或输入区上方，不弹原生 alert |
+| 懒加载 | `pages/agent-host.tsx`：Agent 页从首包拆成按需 chunk（5.8 KB），首包 gzip 回到 **86.0 KB**（上限 90） |
 | 生产密钥 | 2026-12-03 实测 `~/.config/llm/` 三份：DeepSeek **可用**（`deepseek-flash` / `deepseek-v4-pro`）、腾讯 tokenhub **可用**（`hy4-flash`）、火山方舟 **不可用**（`AccountOverdueError` 欠费）。`/etc/getmedia/llm.env` 已配 DeepSeek，`llm_daily_cap` 默认 200 |
-| 测试 | pytest **927 passed / 60 skipped**（新增 `test_agent_keys.py` 13 例）、vitest **402**、管理台首包 gzip **87.8 KB**（上限 90，余量 2.2 KB） |
+| 测试 | pytest **927 passed / 60 skipped**（新增 `test_agent_keys.py` 13 例）、vitest **401**（agent 页 13 例）、管理台首包 gzip **86.0 KB**（上限 90）+ agent 按需 chunk 5.8 KB |
 
 ## 7. 踩过的坑（省时间用）
 

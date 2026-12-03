@@ -563,8 +563,8 @@ audio.player-media { background: none; }
 }
 .field { display: grid; gap: 4px; margin: 0 0 10px; }
 .field > span { font-size: 0.82rem; color: var(--muted); }
-/* Agent 页的"添加密钥"表单：竖排字段，和上面的密钥列表隔开一点 */
-.agent-key-form { display: grid; gap: 2px; margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line); }
+/* Agent 页「添加 API Key」弹窗的表单：竖排字段，字段之间靠 .field 自己的下边距隔开 */
+.agent-key-form { display: grid; gap: 2px; }
 /* 四种存放方式逐行解释，当前选中的那行做浅色高亮 */
 .storage-notes { list-style: none; margin: 0 0 12px; padding: 0; display: grid; gap: 2px; }
 .storage-notes li { padding: 3px 8px; border-left: 2px solid transparent; border-radius: 4px; }
@@ -3018,34 +3018,268 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
 @media (prefers-color-scheme: dark) { .tag.st-bad { color: #f0a49c; } }
 
 /* ============================================================================
-   Agent 页：可关闭的提示条 + 「添加密钥」表单
+   Agent 页：添加密钥表单里的输入框
    ========================================================================== */
-/* 提示条：左边文字，右边一个叉。文案可能很长（密钥校验失败的原文），
-   所以文字列 `flex: 1` 且允许换行，叉始终贴右上角，不跟着文字一起被挤走。 */
-.alert-tip { display: flex; align-items: flex-start; gap: 10px; }
-.alert-text { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
-.alert-x {
-  flex: none; display: inline-flex; align-items: center; justify-content: center;
-  width: 22px; height: 22px; margin: -2px -4px 0 0; padding: 0;
-  border: 0; border-radius: 6px; background: transparent;
-  color: var(--muted); cursor: pointer; line-height: 1;
-}
-.alert-x:hover { background: var(--hover); color: var(--text); }
-
-/* 弹窗里那把已保存密钥的详情：浅底 + 细边，和下面的「添加新的密钥」分开 */
-.agent-key-detail {
-  background: var(--bg); border: 1px solid var(--line); border-radius: var(--radius);
-  padding: 10px 12px; margin: 0 0 12px;
-}
-.agent-key-detail .kv-grid { margin: 0 0 2px; }
-.agent-key-detail .kv-grid > .wide { grid-column: 1 / -1; }
-
 /* 这几个框没有 `type="text"`（默认就是 text），上面那条按属性选择器的规则选不到，
    会退回浏览器默认的 13px——看起来比旁边的说明字还小。这里统一成正文 15px，
    和页面里其它输入框一致；标签也一起提一档。 */
-.agent-key-form .field > span, .agent-key-field > span { font-size: 0.875rem; }
+.agent-key-form .field > span { font-size: 0.875rem; }
 .agent-key-form input {
   font: inherit; font-size: 0.9375rem; color: var(--text); background: var(--bg);
   border: 1px solid var(--line); border-radius: 8px; padding: 7px 10px; width: 100%;
 }
 .agent-key-form input::placeholder { color: var(--muted); }
+
+/* ============================================================================
+   Agent 页（全部 .agent- 前缀，不碰别的页面）
+   桌面：标题行 + 引擎条 + 两栏；两栏各自滚动，页面本身不整页滚。
+   ========================================================================== */
+.agent-page {
+  display: flex; flex-direction: column; gap: 12px;
+  /* 视口高度 − 顶栏 − 内容区上下内边距（24 + 48）：留给「引擎条 + 两栏」正好填满 */
+  height: calc(100vh - var(--top-h) - 72px);
+  /* 再矮就允许页面滚：两栏至少要有 520，硬压下去聊天区就没法用了 */
+  min-height: 640px;
+}
+
+/* ---- 标题行 ---- */
+.agent-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.agent-head-main { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.agent-head h1 { margin: 0; }
+.agent-engine-tag { flex: none; }
+.agent-head-right { display: flex; align-items: center; gap: 4px; }
+.agent-cap {
+  font-size: 0.8rem; color: var(--muted); background: var(--surface);
+  border: 1px solid var(--line); border-radius: 999px; padding: 3px 10px;
+  font-variant-numeric: tabular-nums;
+}
+.agent-cap-edit { font-size: 0.8rem; padding: 2px 6px; }
+
+/* ---- 引擎条：密钥 / 模型 / 添加 ---- */
+.agent-bar {
+  display: flex; align-items: center; gap: 10px;
+  min-height: 60px; padding: 10px 12px;
+  background: var(--surface); border: 1px solid var(--line); border-radius: 12px;
+}
+.agent-bar-key {
+  display: inline-flex; align-items: center; gap: 8px;
+  /* 两个控件都可收缩：中等宽度（768 左右）塞不下时宁可让文字省略，
+     也不能把右边的「添加 API Key」挤到模型框上面去 */
+  flex: 0 1 auto; min-width: 0; max-width: 42%;
+  border: 1px solid var(--line); background: var(--bg); color: var(--text);
+  border-radius: 8px; padding: 7px 10px; font: inherit; cursor: pointer;
+}
+.agent-bar-key:hover { border-color: var(--accent); }
+.agent-bar-k { flex: none; font-size: 0.78rem; color: var(--muted); }
+.agent-bar-v { font-size: 0.9rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.agent-bar-model { display: inline-flex; align-items: center; gap: 8px; flex: 0 1 auto; min-width: 0; }
+.agent-bar-model .select { flex: 0 1 auto; min-width: 0; max-width: 20rem; }
+.agent-bar-model .select-trigger { min-width: 0; }
+/* 没有模型时下拉还点得动（点开只有「去刷新模型」），所以只压淡不置灰到看不见 */
+.agent-bar-model.is-empty .select-trigger { color: var(--muted); border-style: dashed; }
+.agent-bar-add { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; flex: none; }
+
+/* ---- 两栏 ---- */
+.agent-main {
+  flex: 1 1 auto; min-height: 520px; display: grid;
+  grid-template-columns: 300px minmax(0, 1fr);
+  /* 行高锁成容器高度：不锁的话 `auto` 行会按内容撑开，长会话就把整页顶出一条竖滚动条 */
+  grid-template-rows: minmax(0, 1fr);
+  gap: 16px;
+}
+
+/* 会话栏 */
+.agent-conv {
+  display: flex; flex-direction: column; min-height: 0;
+  background: var(--surface); border: 1px solid var(--line); border-radius: 12px;
+}
+.agent-conv-head {
+  flex: none; display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 8px 12px; border-bottom: 1px solid var(--line);
+}
+.agent-conv-list { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 6px; display: flex; flex-direction: column; gap: 2px; }
+.agent-conv-empty { display: grid; gap: 10px; justify-items: start; padding: 10px 6px; }
+.agent-conv-empty p { margin: 0; }
+.agent-conv-item { display: flex; align-items: center; border-radius: 8px; min-width: 0; }
+.agent-conv-item:hover { background: var(--hover); }
+/* 当前项：左侧 3px 主色条 + 浅色底（inset 阴影画条，不占布局宽度） */
+.agent-conv-item.on { background: var(--info-bg); box-shadow: inset 3px 0 0 var(--accent); }
+.agent-conv-main {
+  flex: 1 1 auto; min-width: 0; display: flex; align-items: baseline; gap: 8px; justify-content: space-between;
+  background: none; border: 0; color: inherit; font: inherit; text-align: left;
+  padding: 8px 4px 8px 10px; border-radius: 8px; cursor: pointer;
+}
+.agent-conv-title { font-size: 0.92rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.agent-conv-time { flex: none; font-size: 0.75rem; color: var(--muted); }
+/* 垃圾桶：平时藏着，移上这一项 / 是当前项 / 键盘聚焦时才出现 */
+.agent-conv-del {
+  flex: none; display: inline-flex; align-items: center; justify-content: center;
+  width: 26px; height: 26px; margin-right: 4px; padding: 0;
+  border: 0; border-radius: 6px; background: transparent; color: var(--muted);
+  cursor: pointer; opacity: 0; transition: opacity 0.12s ease;
+}
+.agent-conv-item:hover .agent-conv-del,
+.agent-conv-item.on .agent-conv-del,
+.agent-conv-del:focus-visible { opacity: 1; }
+.agent-conv-del:hover { color: #a4271c; background: var(--surface); }
+@media (prefers-color-scheme: dark) { .agent-conv-del:hover { color: #f0a49c; } }
+/* 触屏没有 hover：别让删除按钮永远隐身 */
+@media (hover: none) { .agent-conv-del { opacity: 1; } }
+
+/* 窄屏抽屉（≥1100px 时整块不出现） */
+.agent-conv-wrap { position: relative; flex: none; }
+.agent-conv-toggle { display: inline-flex; align-items: center; gap: 4px; }
+.agent-conv-pop {
+  position: absolute; right: 0; top: calc(100% + 6px); z-index: 40;
+  width: min(320px, calc(100vw - 40px)); max-height: 60vh;
+  display: flex; flex-direction: column;
+  background: var(--surface); border: 1px solid var(--line); border-radius: 10px;
+  box-shadow: var(--shadow-2);
+}
+.agent-conv-pop .agent-conv-list { padding: 6px; }
+
+/* 聊天区 */
+.agent-chat {
+  display: flex; flex-direction: column; min-height: 0; min-width: 0;
+  background: var(--surface); border: 1px solid var(--line); border-radius: 12px;
+}
+.agent-chat-head {
+  flex: none; display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 8px 14px; border-bottom: 1px solid var(--line);
+}
+.agent-chat-title { display: flex; align-items: baseline; gap: 10px; min-width: 0; flex-wrap: wrap; }
+.agent-chat-title strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.agent-chat-meta { font-size: 0.78rem; color: var(--muted); }
+.agent-msgs {
+  flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain;
+  padding: 14px; display: flex; flex-direction: column; gap: 10px;
+}
+
+/* 消息：自己靠右主色底，Agent 靠左白底卡片 */
+.agent-msg {
+  max-width: 86%; align-self: flex-start;
+  border: 1px solid var(--line); border-radius: 12px; padding: 9px 12px;
+  background: var(--surface); box-shadow: var(--shadow-1);
+}
+.agent-msg.user {
+  align-self: flex-end; max-width: 80%;
+  background: var(--accent); border-color: transparent; color: var(--accent-ink);
+}
+.agent-msg-body { white-space: pre-wrap; overflow-wrap: anywhere; }
+.agent-msg-meta { margin-top: 4px; font-size: 0.75rem; color: var(--muted); }
+.agent-msg.user .agent-msg-meta { color: var(--accent-ink); opacity: 0.75; }
+
+/* 「查看这一轮的动作」：默认收起，展开后内容和以前一致 */
+.agent-acts { margin-top: 8px; padding-top: 6px; border-top: 1px dashed var(--line); }
+.agent-acts > summary { cursor: pointer; font-size: 0.85rem; color: var(--accent); list-style: none; }
+.agent-acts > summary::-webkit-details-marker { display: none; }
+.agent-acts > summary::before { content: "▸ "; }
+.agent-acts[open] > summary::before { content: "▾ "; }
+.agent-acts-list { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 6px; }
+.agent-acts-list > li { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.agent-acts-url { flex: 1 1 auto; min-width: 0; font-size: 0.85rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.agent-acts > p { margin: 6px 0 0; }
+
+/* 空会话：一句提示 + 三条示例（点一下只填进输入框） */
+.agent-empty { margin: auto; padding: 20px 8px; display: grid; gap: 14px; justify-items: center; text-align: center; }
+.agent-empty-title { margin: 0; color: var(--muted); }
+.agent-examples { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; }
+.agent-example {
+  border: 1px solid var(--line); background: var(--bg); color: var(--text);
+  border-radius: 999px; padding: 6px 12px; font: inherit; font-size: 0.88rem; cursor: pointer;
+}
+.agent-example:hover { border-color: var(--accent); color: var(--accent); }
+
+/* 输入区：圆角容器 + 右下角绝对定位的发送键 */
+.agent-composer-wrap { flex: none; padding: 10px 14px 12px; border-top: 1px solid var(--line); }
+.agent-composer { position: relative; }
+.agent-composer textarea {
+  display: block; width: 100%; min-height: 118px; max-height: 240px;
+  /* 右侧给按钮让位：文字再长也不会钻到按钮底下 */
+  padding: 10px 88px 12px 12px; line-height: 1.6; resize: none;
+}
+.agent-send { position: absolute; right: 12px; bottom: 12px; }
+.agent-hint { margin: 6px 2px 0; font-size: 0.78rem; color: var(--muted); }
+.agent-composer-err { margin: 0 0 8px; }
+
+/* ---- 我的密钥 ---- */
+.agent-modal-err { margin: 0 0 10px; }
+.agent-key-list { display: grid; gap: 10px; }
+.agent-key-card {
+  display: grid; gap: 4px;
+  border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; background: var(--surface);
+}
+.agent-key-card.on { border-color: var(--accent); }
+.agent-key-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.agent-key-name { font-size: 0.95rem; }
+.agent-key-hint { font-size: 0.8rem; }
+.agent-key-note { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.agent-key-badge {
+  margin-left: auto; flex: none; font-size: 0.72rem; line-height: 1; padding: 4px 8px;
+  border-radius: 999px; background: #e6f4ea; color: #1d6b34; font-weight: 600;
+}
+@media (prefers-color-scheme: dark) { .agent-key-badge { background: rgba(127, 211, 154, 0.16); color: #7fd39a; } }
+.agent-key-meta { font-size: 0.84rem; color: var(--muted); overflow-wrap: anywhere; }
+.agent-key-acts { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 4px; }
+.agent-key-drop { color: #a4271c; border-color: currentColor; }
+@media (prefers-color-scheme: dark) { .agent-key-drop { color: #f0a49c; } }
+.agent-key-manual { margin-top: 6px; }
+.agent-key-empty {
+  margin-top: 12px; padding: 12px; display: grid; gap: 8px; justify-items: start;
+  border: 1px dashed var(--line); border-radius: 10px;
+}
+.agent-key-empty p { margin: 0; }
+.agent-modal-foot { justify-content: flex-end; margin-top: 12px; }
+
+/* ---- 添加 API Key 表单 ---- */
+.agent-field-note { font-style: normal; font-size: 0.78rem; color: var(--muted); }
+.agent-key-input { position: relative; display: flex; }
+.agent-key-input input { padding-right: 38px; }
+.agent-key-eye {
+  position: absolute; right: 4px; top: 50%; transform: translateY(-50%);
+  width: 30px; height: 30px; padding: 0; display: inline-flex; align-items: center; justify-content: center;
+  border: 0; border-radius: 6px; background: transparent; color: var(--muted); cursor: pointer;
+}
+.agent-key-eye:hover { background: var(--hover); color: var(--text); }
+.agent-form-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
+
+/* ---- 窄屏 ---- */
+@media (max-width: 1099px) {
+  .agent-main { grid-template-columns: minmax(0, 1fr); }
+  .agent-conv { display: none; }
+}
+@media (min-width: 1100px) {
+  .agent-conv-wrap { display: none; }
+}
+@media (max-width: 767px) {
+  /* 手机上没有左侧栏了：导航变成内容区上面一条横向条（8 + 36 + 8 + 1 = 53px），
+     内容区内边距也从 24 / 48 变成 16 / 32。两条都要从视口高度里扣掉。 */
+  .agent-page { height: calc(100vh - var(--top-h) - 53px - 48px); min-height: 0; }
+  /* 单栏时不需要桌面那 520 的底线，留 420 就够聊天用，也不会把页面顶出滚动条 */
+  .agent-main { min-height: 420px; }
+}
+@supports (height: 100dvh) {
+  /* 手机浏览器地址栏伸缩时 100vh 会算错，能认 dvh 就用 dvh */
+  @media (max-width: 767px) {
+    .agent-page { height: calc(100dvh - var(--top-h) - 53px - 48px); }
+  }
+}
+@media (max-width: 639px) {
+  .agent-bar { flex-wrap: wrap; }
+  .agent-bar-key { flex: 1 1 calc(50% - 5px); max-width: none; }
+  .agent-bar-model { flex: 1 1 calc(50% - 5px); }
+  .agent-bar-model .select { min-width: 0; max-width: none; width: 100%; }
+  .agent-bar-add { flex: 1 1 100%; margin-left: 0; justify-content: center; }
+  .agent-msg { max-width: 94%; }
+  .agent-msg.user { max-width: 90%; }
+  .agent-composer textarea { padding-right: 84px; }
+}
+
+/* 自绘下拉的搜索框（只有 Select searchable 且候选 >10 时出现，目前只有 Agent 页用） */
+.select-search-row { padding: 4px 4px 6px; }
+.select-search {
+  font: inherit; font-size: 0.9rem; width: 100%; padding: 6px 8px;
+  border: 1px solid var(--line); border-radius: 7px; background: var(--bg); color: var(--text);
+}
+.select-search:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.select-none { padding: 8px 9px; font-size: 0.9rem; color: var(--muted); }

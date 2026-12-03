@@ -547,20 +547,27 @@ export function Field({ label, value, mono }: { label: string; value: ComponentC
  *
  *  - `danger` 时确认键走红色（`.btn-danger`），和页面里的「播放 / 下载」拉开距离；
  *  - **默认焦点放在「取消」**：这两个按钮是并排的，误按一次回车的代价是删数据，不值得；
- *  - 两个按钮都受 `busy` 控制，提交中连点不会重复发请求。
+ *  - 两个按钮都受 `busy` 控制，提交中连点不会重复发请求；
+ *  - `maskClose` / `closeIcon` 原样透传给 `Modal`（默认值就是 `Modal` 的默认值，所以
+ *    别的页面行为不变）。Agent 页那几个确认框要「只有 ✕ 和取消能关」，就传
+ *    `maskClose={false} closeIcon`。
  */
 export function ConfirmDialog({ title, children, confirmText = '确定', danger = false,
-  busy = false, onConfirm, onCancel }: {
+  busy = false, maskClose = true, closeIcon = false, onConfirm, onCancel }: {
   title: string;
   children?: ComponentChildren;
   confirmText?: string;
   danger?: boolean;
   busy?: boolean;
+  /** 点遮罩是否关闭；默认关 */
+  maskClose?: boolean;
+  /** 右上角画圆形关闭按钮 */
+  closeIcon?: boolean;
   onConfirm: () => void;
   onCancel: () => void;
 }) {
   return (
-    <Modal title={title} onClose={onCancel}>
+    <Modal title={title} onClose={onCancel} maskClose={maskClose} closeIcon={closeIcon}>
       <div class="confirm-body">{children}</div>
       <div class="filter-row modal-actions">
         {/* 取消在前：Modal 打开时把焦点给第一个按钮，正好落在「取消」上 */}

@@ -1,17 +1,21 @@
-/** 5d：提取 Agent。 */
+/** 5d：提取 Agent。
+ *
+ * 这一版把页面重排成「标题行 + 引擎条 + 两栏」，所以断言以结构为主：
+ * 弹窗是不是页面内的 `role="dialog"`、遮罩点不点得关、密钥按钮和模型下拉是否同步。
+ */
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { act } from 'preact/test-utils';
 import {
-  button, calls, choose, cleanup, click, mount, ownerRoutes, server, text, until,
+  button, calls, cleanup, click, mount, ownerRoutes, server, text, until,
 } from './harness';
 
 const STATUS = 'GET /v2/agent/status';
 const CONVS = 'GET /v2/agent/conversations';
-const MEMS = 'GET /v2/memories';
 
 const PROVIDERS = [
   { id: 'openai', label: 'OpenAI', base_url: 'https://api.openai.com/v1', hint: '' },
-  { id: 'custom', label: '自定义（OpenAI 兼容）', base_url: '', hint: '填写以 /v1 结尾的地址' },
+  { id: 'deepseek', label: 'DeepSeek', base_url: 'https://api.deepseek.com/v1', hint: '' },
+  { id: 'custom', label: '自定义（OpenAI 兼容）', base_url: '', hint: '' },
 ];
 
 /** 服务端没配密钥、也没自带密钥时的默认状态。 */
@@ -26,10 +30,14 @@ function statusOf(over: Record<string, unknown> = {}) {
   };
 }
 
-const KEY = {
+const KEY_A = {
   id: 7, provider: 'openai', base_url: 'https://api.openai.com/v1', label: '',
   key_hint: 'sk-t…1234', models: ['gpt-4o-mini'], created_at: 1_800_000_000, updated_at: 1_800_000_000,
   last_used_at: null, last_error: '',
+};
+const KEY_B = {
+  ...KEY_A, id: 8, provider: 'deepseek', base_url: 'https://api.deepseek.com/v1',
+  label: '自己的 DeepSeek', key_hint: 'sk-d…9999', models: ['deepseek-flash', 'deepseek-v4-pro'],
 };
 
 const CONV = { id: 'c_1', title: '最近 20 条', created_at: 1_800_000_000, updated_at: 1_800_000_100 };
@@ -52,7 +60,6 @@ function detail(over: Record<string, unknown> = {}) {
 
 beforeEach(() => {
   vi.spyOn(window, 'scrollTo').mockImplementation(() => undefined);
-  // jsdom 没实现它；页面用它把视口带到最新一条消息
   if (!Element.prototype.scrollIntoView) Element.prototype.scrollIntoView = () => undefined;
 });
 afterEach(() => {
@@ -61,261 +68,303 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+/** 引擎条左边那个「密钥」按钮（文案不是固定值，按类名找）。 */
+const keyBtn = () => document.querySelector('.agent-bar-key') as HTMLButtonElement;
+const dialog = () => document.querySelector('[role="dialog"]');
+/** 叠着两层弹窗时（我的密钥 + 删除确认），最上面那层才是要断言的。 */
+const topDialog = () => {
+  const all = document.querySelectorAll('[role="dialog"]');
+  return all[all.length - 1] ?? null;
+};
+
 describe('提取 Agent', () => {
-  test('没有密钥时如实说明，并显示今日用量与上限', async () => {
-    server(ownerRoutes({ [STATUS]: { json: statusOf() }, [CONVS]: { json: { conversations: [] } }, [MEMS]: { json: { memories: [] } } }));
-    mount('/agent');
-    await until(() => text().includes('3 / 200'));
-
-    expect(text()).toContain('未配置');
-    // 旧的"对话式找作品…"引导语与"当前是规则应答"提示都已删掉
-    expect(text()).not.toContain('对话式找作品');
-    expect(text()).not.toContain('当前是规则应答');
-    // 「当前使用服务端密钥 / 当前密钥：…」那句也删了，密钥情况进弹窗看
-    expect(text()).not.toContain('当前使用服务端密钥');
-    expect(text()).not.toContain('还没有可用的密钥');
-    expect(text()).toContain('还没有会话');
-  });
-
-  test('对话区只剩输入框：没有空状态块、没有快捷键提示、占位是一句话', async () => {
-    server(ownerRoutes({ [STATUS]: { json: statusOf() }, [CONVS]: { json: { conversations: [] } }, [MEMS]: { json: { memories: [] } } }));
-    mount('/agent');
-    await until(() => document.querySelector('.composer textarea') !== null);
-
-    const box = document.querySelector('.composer textarea') as HTMLTextAreaElement;
-    expect(box.getAttribute('placeholder')).toBe('发一句话开始');
-    // 「发一句话开始」原来是上方一块空状态区域，现在只剩输入框里的占位
-    expect(document.querySelector('.empty')).toBeNull();
-    expect(text()).not.toContain('Ctrl');
-    expect(text()).not.toContain('粘贴 Cookie');
-    expect(text()).not.toContain('说一句你要什么');
-  });
-
-  test('模型生效时显示当前模型，切换模型下拉列出全部模型', async () => {
+  test('标题行与引擎条：引擎标签、今日用量、密钥来源、添加按钮都在', async () => {
     server(ownerRoutes({
-      [STATUS]: { json: statusOf({
-        engine: 'model', models: ['deepseek-flash', 'deepseek-v4-pro'], server_ready: true,
-        selection: { source: 'server', key_id: null, model: 'deepseek-flash' },
-        limit: { unlimited: false, cap: 200, used: 0, reason: 'tier' },
-      }) },
+      [STATUS]: { json: statusOf({ engine: 'model', server_ready: true, models: ['deepseek-flash'] }) },
       [CONVS]: { json: { conversations: [] } },
-      [MEMS]: { json: { memories: [] } },
     }));
     mount('/agent');
-    await until(() => text().includes('deepseek-flash'));
-    expect(text()).toContain('当前模型');
-    expect(text()).toContain('已配置');
+    await until(() => document.querySelector('.agent-bar') !== null);
 
-    // 服务端给了几个模型，下拉里就得有几个（DeepSeek 这两把都在）
+    expect(text()).toContain('提取 Agent');
+    expect(text()).toContain('模型');           // 应答引擎小标签
+    expect(text()).toContain('今日 3 / 200');
+    expect(keyBtn().textContent).toContain('服务器默认');
+    expect(text()).toContain('添加 API Key');
+    // 4 张统计大卡片已经并进标题行 / 引擎条
+    expect(document.querySelector('.cards')).toBeNull();
+    // 偏好记忆整块撤掉，也不再请求 /v2/memories
+    expect(text()).not.toContain('偏好记忆');
+    expect(text()).not.toContain('还没有记忆');
+    expect(calls.some((c) => c.path.includes('/memories'))).toBe(false);
+  });
+
+  test('模型下拉：列官方名称，选中后提交 API 模型名', async () => {
+    server(ownerRoutes({
+      [STATUS]: { json: statusOf({
+        engine: 'model', server_ready: true, models: ['deepseek-flash', 'deepseek-v4-pro'],
+        selection: { source: 'server', key_id: null, model: 'deepseek-flash' },
+      }) },
+      [CONVS]: { json: { conversations: [] } },
+      'PUT /v2/agent/model': { json: { selection: { source: 'server', key_id: null, model: 'deepseek-v4-pro' } } },
+    }));
+    mount('/agent');
+    await until(() => document.querySelector('button[aria-label="切换模型"]') !== null);
+
+    // 页面写官方名称，不写 API 模型名
+    expect(text()).toContain('DeepSeek-V4.1-Flash');
     await click(document.querySelector('button[aria-label="切换模型"]')!);
     const opts = Array.from(document.querySelectorAll('[role="option"]')).map((li) => li.textContent?.trim());
-    expect(opts).toEqual(['deepseek-flash', 'deepseek-v4-pro']);
+    expect(opts).toEqual(['DeepSeek-V4.1-Flash', 'DeepSeek-V4-Pro']);
+
+    await click(Array.from(document.querySelectorAll('[role="option"]'))
+      .find((li) => li.textContent?.includes('V4-Pro'))!);
+    await until(() => calls.some((c) => c.path === '/v2/agent/model'));
+    expect(calls.find((c) => c.path === '/v2/agent/model')!.body)
+      .toEqual({ source: 'server', model: 'deepseek-v4-pro' });
   });
 
-  test('管理员看到的是完整版每日上限，而不是"不限次"', async () => {
+  test('当前密钥没有模型：下拉占位「暂无模型」，点开只有「去刷新模型」，点它打开我的密钥', async () => {
     server(ownerRoutes({
       [STATUS]: { json: statusOf({
-        tier: 'admin', can_edit_cap: true, calls_today: 7, daily_cap: 200,
-        limit: { unlimited: true, cap: 0, used: 7, reason: 'admin' },
+        engine: 'model', keys: [{ ...KEY_A, models: [] }], selection: { source: 'own', key_id: 7, model: '' },
+        limit: { unlimited: true, cap: 0, used: 0, reason: 'own_key' },
       }) },
       [CONVS]: { json: { conversations: [] } },
-      [MEMS]: { json: { memories: [] } },
     }));
     mount('/agent');
-    await until(() => text().includes('7 / 200'));
-    expect(text()).not.toContain('不限次');
-    expect(text()).toContain('修改');
+    await until(() => document.querySelector('button[aria-label="切换模型"]') !== null);
+
+    const trigger = document.querySelector('button[aria-label="切换模型"]') as HTMLButtonElement;
+    expect(trigger.textContent).toContain('暂无模型');
+    await click(trigger);
+    expect(Array.from(document.querySelectorAll('[role="option"]')).map((o) => o.textContent?.trim()))
+      .toEqual(['去刷新模型']);
+    await click(document.querySelector('[role="option"]')!);
+    await until(() => dialog() !== null);
+    expect(dialog()!.textContent).toContain('服务器默认密钥');
   });
 
-  test('管理员改每日上限：点「修改」开弹窗，只提交 llm_daily_cap', async () => {
+  test('我的密钥：服务器默认项在第一位，用户密钥带掩码与模型数', async () => {
     server(ownerRoutes({
       [STATUS]: { json: statusOf({
-        tier: 'admin', can_edit_cap: true, calls_today: 0, daily_cap: 200,
-        limit: { unlimited: true, cap: 0, used: 0, reason: 'admin' },
+        engine: 'model', server_ready: true, models: ['deepseek-flash'],
+        keys: [KEY_A, KEY_B], selection: { source: 'own', key_id: 8, model: 'deepseek-flash' },
+        limit: { unlimited: true, cap: 0, used: 0, reason: 'own_key' },
       }) },
       [CONVS]: { json: { conversations: [] } },
-      [MEMS]: { json: { memories: [] } },
-      'PUT /v2/admin/limits': { json: { values: {}, ranges: {}, overrides: [] } },
     }));
     mount('/agent');
-    await until(() => text().includes('0 / 200'));
+    await until(() => keyBtn() !== null);
+    expect(keyBtn().textContent).toContain('自己的 DeepSeek');   // 有备注用备注
 
-    await click(button('修改'));
-    await until(() => text().includes('修改完整版每日上限'));
-
-    const input = document.querySelector('input[aria-label="完整版每日上限"]') as HTMLInputElement;
-    await act(async () => {
-      input.value = '55';
-      input.dispatchEvent(new Event('input', { bubbles: true }));
-    });
-    await click(button('保存'));
-    await until(() => calls.some((c) => c.method === 'PUT' && c.path === '/v2/admin/limits'));
-    expect(calls.find((c) => c.path === '/v2/admin/limits')!.body).toEqual({ llm_daily_cap: 55 });
+    await click(keyBtn());
+    await until(() => dialog() !== null);
+    const body = dialog()!.textContent ?? '';
+    expect(body).toContain('服务器默认密钥');
+    expect(body).toContain('内置');
+    expect(body).toContain('sk-t…1234');
+    expect(body).toContain('自己的 DeepSeek');
+    expect(body).toContain('模型（2）：DeepSeek-V4.1-Flash、DeepSeek-V4-Pro');
+    // 正在用的那一项标「使用中」
+    expect(body).toContain('使用中');
   });
 
-  test('添加自己的密钥：提交平台、地址、密钥与模型', async () => {
+  test('我的密钥：点「使用」弹窗不关，密钥按钮与模型下拉同步更新', async () => {
+    // statusOf 的返回是字面量类型（key_id: null），这里换成可变的那份好跟着 PUT 更新
+    type Status = Omit<ReturnType<typeof statusOf>, 'selection'> & {
+      selection: { source: string; key_id: number | null; model: string };
+    };
+    let st = statusOf({
+      engine: 'model', server_ready: true, models: ['deepseek-flash'],
+      keys: [KEY_A, KEY_B], selection: { source: 'own', key_id: 7, model: 'gpt-4o-mini' },
+      limit: { unlimited: true, cap: 0, used: 0, reason: 'own_key' },
+    }) as Status;
     server(ownerRoutes({
-      [STATUS]: { json: statusOf() },
+      [STATUS]: () => ({ json: st }),
       [CONVS]: { json: { conversations: [] } },
-      [MEMS]: { json: { memories: [] } },
-      'POST /v2/agent/keys': { status: 201, json: { key: KEY, warning: '' } },
+      'PUT /v2/agent/model': () => {
+        const body = calls.at(-1)!.body as
+          { source: 'server' | 'own'; key_id?: number | null; model: string };
+        st = { ...st, selection: { source: body.source, key_id: body.key_id ?? null, model: body.model } };
+        return { json: { selection: st.selection } };
+      },
+    }));
+    mount('/agent');
+    await until(() => keyBtn() !== null);
+    expect(keyBtn().textContent).toContain('OpenAI · sk-t…1234');
+
+    await click(keyBtn());
+    await until(() => dialog() !== null);
+
+    // 切到 KEY_B
+    const cardB = Array.from(document.querySelectorAll('.agent-key-card'))
+      .find((c) => c.textContent?.includes('自己的 DeepSeek'))!;
+    await click(Array.from(cardB.querySelectorAll('button')).find((b) => b.textContent?.trim() === '使用')!);
+    await until(() => (keyBtn().textContent ?? '').includes('自己的 DeepSeek'));
+
+    expect(calls.find((c) => c.path === '/v2/agent/model')!.body)
+      .toEqual({ source: 'own', key_id: 8, model: 'deepseek-flash' });
+    // 弹窗仍然开着，那一项变成「使用中」
+    expect(dialog()).not.toBeNull();
+    expect(cardB.textContent).toContain('使用中');
+    // 模型下拉跟着换成这把密钥的模型
+    expect((document.querySelector('button[aria-label="切换模型"]') as HTMLButtonElement).textContent)
+      .toContain('DeepSeek-V4.1-Flash');
+
+    // 再切回服务器默认
+    const serverCard = document.querySelector('.agent-key-card')!;
+    await click(Array.from(serverCard.querySelectorAll('button')).find((b) => b.textContent?.trim() === '使用')!);
+    await until(() => (keyBtn().textContent ?? '').includes('服务器默认'));
+    expect(calls.filter((c) => c.path === '/v2/agent/model').at(-1)!.body)
+      .toEqual({ source: 'server', model: 'deepseek-flash' });
+  });
+
+  test('添加 API Key：只负责添加，不列已保存的密钥；保存后关闭并提示', async () => {
+    server(ownerRoutes({
+      [STATUS]: { json: statusOf({ keys: [KEY_A], selection: { source: 'own', key_id: 7, model: 'gpt-4o-mini' } }) },
+      [CONVS]: { json: { conversations: [] } },
+      'POST /v2/agent/keys': { status: 201, json: { key: KEY_B, warning: '' } },
     }));
     mount('/agent');
     await until(() => text().includes('添加 API Key'));
 
     await click(button('添加 API Key'));
-    await until(() => document.querySelector('input[type="password"]') !== null);
+    await until(() => dialog() !== null);
+    const body = dialog()!.textContent ?? '';
+    expect(body).toContain('接口地址');
+    expect(body).toContain('只支持 OpenAI 兼容接口');
+    // 只用来添加：不出现已保存的密钥，也没有「添加新的密钥」小标题
+    expect(body).not.toContain('sk-t…1234');
+    expect(body).not.toContain('已保存的密钥');
+    expect(body).not.toContain('添加新的密钥');
 
-    // 这个弹窗只负责"加一把新的"：顶部那个"已添加 N 个"不再出现在这里
-    expect(text()).not.toContain('已添加');
-    // 括号里的「Bearer 头」也去掉了
-    expect(text()).toContain('只支持 OpenAI 兼容接口');
-    expect(text()).not.toContain('Bearer');
-    // 平台的提示语（「模型名填接入点 ID」）已删
-    expect(text()).not.toContain('模型名填接入点 ID');
+    const pw = document.querySelector('.agent-key-input input') as HTMLInputElement;
+    expect(pw.type).toBe('password');
+    // 眼睛按钮能切换明文
+    await click(document.querySelector('.agent-key-eye')!);
+    expect((document.querySelector('.agent-key-input input') as HTMLInputElement).type).toBe('text');
 
-    const pw = document.querySelector('input[type="password"]') as HTMLInputElement;
     await act(async () => {
       pw.value = 'sk-test-abcdefgh1234';
       pw.dispatchEvent(new Event('input', { bubbles: true }));
     });
     await click(button('保存密钥'));
-    await until(() => calls.some((c) => c.path === '/v2/agent/keys'));
+    await until(() => calls.some((c) => c.method === 'POST' && c.path === '/v2/agent/keys'));
 
-    const post = calls.find((c) => c.method === 'POST' && c.path === '/v2/agent/keys')!;
-    expect(post.body).toMatchObject({
+    expect(calls.find((c) => c.path === '/v2/agent/keys')!.body).toMatchObject({
       provider: 'openai', base_url: 'https://api.openai.com/v1', api_key: 'sk-test-abcdefgh1234',
     });
-    // 回执落在弹窗里（不是遮罩背后），并且带一个关闭按钮
+    await until(() => dialog() === null);
     await until(() => text().includes('已保存'));
-    expect(document.querySelector('.modal .alert-tip .alert-x')).not.toBeNull();
   });
 
-  test('密钥弹窗：点遮罩不关，只有右上角的叉能关；平台下拉选完自己收起', async () => {
-    server(ownerRoutes({
-      [STATUS]: { json: statusOf() },
-      [CONVS]: { json: { conversations: [] } },
-      [MEMS]: { json: { memories: [] } },
-    }));
-    mount('/agent');
-    await until(() => text().includes('添加 API Key'));
-    await click(button('添加 API Key'));
-    await until(() => document.querySelector('.modal') !== null);
-
-    // 点到弹窗外面：不能消失（里面有正在填的密钥，手一滑就得重填）
-    await click(document.querySelector('.modal-mask')!);
-    expect(document.querySelector('.modal')).not.toBeNull();
-
-    // 平台下拉选完就收起来，不留在那里挡着下面的输入框
-    await choose('平台', '自定义（OpenAI 兼容）');
-    expect(document.querySelectorAll('[role="option"]').length).toBe(0);
-    expect((document.querySelector('button[aria-label="平台"]') as HTMLButtonElement).textContent)
-      .toContain('自定义');
-
-    // 右上角的叉才是出口
-    await click(document.querySelector('.modal-x')!);
-    expect(document.querySelector('.modal')).toBeNull();
-  });
-
-  test('页面提示条：右侧有关闭按钮，点掉就没了', async () => {
-    server(ownerRoutes({
-      [STATUS]: { json: statusOf({
-        tier: 'admin', can_edit_cap: true, calls_today: 0, daily_cap: 200,
-        limit: { unlimited: true, cap: 0, used: 0, reason: 'admin' },
-      }) },
-      [CONVS]: { json: { conversations: [] } },
-      [MEMS]: { json: { memories: [] } },
-      'PUT /v2/admin/limits': { json: { values: {}, ranges: {}, overrides: [] } },
-    }));
-    mount('/agent');
-    await until(() => text().includes('0 / 200'));
-
-    await click(button('修改'));
-    await until(() => text().includes('修改完整版每日上限'));
-    await click(button('保存'));
-    await until(() => text().includes('完整版每日上限已保存'));
-
-    const tip = document.querySelector('.alert-tip')!;
-    expect(tip.querySelector('.alert-x')).not.toBeNull();
-    await click(tip.querySelector('.alert-x')!);
-    expect(text()).not.toContain('完整版每日上限已保存');
-  });
-
-  test('页面提示条：5 秒后自己消失', async () => {
-    // `shouldAdvanceTime` 让假计时器跟着真实时间走：`until` 里那个 5ms 的轮询还能用，
-    // 而 `advanceTimersByTime` 又能一步拨到 5 秒，不必真等。
-    vi.useFakeTimers({ shouldAdvanceTime: true });
-    try {
-      server(ownerRoutes({
-        [STATUS]: { json: statusOf({
-          tier: 'admin', can_edit_cap: true, calls_today: 0, daily_cap: 200,
-          limit: { unlimited: true, cap: 0, used: 0, reason: 'admin' },
-        }) },
-        [CONVS]: { json: { conversations: [] } },
-        [MEMS]: { json: { memories: [] } },
-        'PUT /v2/admin/limits': { json: { values: {}, ranges: {}, overrides: [] } },
-      }));
-      mount('/agent');
-      await until(() => text().includes('0 / 200'));
-      await click(button('修改'));
-      await until(() => text().includes('修改完整版每日上限'));
-      await click(button('保存'));
-      await until(() => text().includes('完整版每日上限已保存'));
-
-      // 只拨计时器，不去等真的 5 秒
-      await act(async () => { vi.advanceTimersByTime(4999); });
-      expect(text()).toContain('完整版每日上限已保存');
-      await act(async () => { vi.advanceTimersByTime(1); });
-      expect(text()).not.toContain('完整版每日上限已保存');
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  test('切换模型：下拉框里选完提交 source 与模型名', async () => {
-    server(ownerRoutes({
-      [STATUS]: { json: statusOf({
-        engine: 'model', models: ['doubao-a'], server_ready: true,
-        selection: { source: 'server', key_id: null, model: '' },
-      }) },
-      [CONVS]: { json: { conversations: [] } },
-      [MEMS]: { json: { memories: [] } },
-      'PUT /v2/agent/model': { json: { selection: { source: 'server', key_id: null, model: 'doubao-a' } } },
-    }));
-    mount('/agent');
-    await until(() => document.querySelector('button[aria-label="切换模型"]') !== null);
-    await choose('切换模型', 'doubao-a');
-    await until(() => calls.some((c) => c.path === '/v2/agent/model'));
-    expect(calls.find((c) => c.path === '/v2/agent/model')!.body).toEqual({ source: 'server', model: 'doubao-a' });
-  });
-
-  test('自有密钥：掩码进弹窗的下拉，模型进「切换模型」', async () => {
-    server(ownerRoutes({
-      [STATUS]: { json: statusOf({
-        engine: 'model', keys: [KEY], selection: { source: 'own', key_id: 7, model: 'gpt-4o-mini' },
-        limit: { unlimited: true, cap: 0, used: 0, reason: 'own_key' },
-      }) },
-      [CONVS]: { json: { conversations: [] } },
-      [MEMS]: { json: { memories: [] } },
-    }));
-    mount('/agent');
-    await until(() => text().includes('gpt-4o-mini'));
-
-    // 下拉框里就是这个密钥的模型
-    await choose('切换模型', 'gpt-4o-mini');
-
-    // 已保存的密钥不摆在页面上，进弹窗从下拉里看：只有首尾几位
-    await click(button('添加 API Key（1）'));
-    await until(() => text().includes('已保存的密钥'));
-    expect(text()).toContain('sk-t…1234');
-    expect(text()).not.toContain('sk-test-abcdefgh1234');
-  });
-
-  test('发消息：带上会话号，回来刷新会话列表与消息', async () => {
+  test('删除会话：走页面内确认框，不调原生 confirm，点遮罩不关、点 ✕ 才关', async () => {
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true);
     server(ownerRoutes({
       [STATUS]: { json: statusOf() },
       [CONVS]: { json: { conversations: [CONV] } },
-      [MEMS]: { json: { memories: [] } },
+      'DELETE /v2/agent/conversations/c_1': {},
+    }));
+    mount('/agent');
+    await until(() => document.querySelector('.agent-conv-del') !== null);
+
+    const del = document.querySelector('.agent-conv-del') as HTMLButtonElement;
+    expect(del.getAttribute('aria-label')).toBe('删除会话「最近 20 条」');
+    await click(del);
+
+    await until(() => dialog() !== null);
+    expect(dialog()!.textContent).toContain('删除会话「最近 20 条」？消息会一起删掉。');
+    expect(confirmSpy).not.toHaveBeenCalled();
+
+    // 点遮罩：不关
+    await click(document.querySelector('.modal-mask')!);
+    expect(dialog()).not.toBeNull();
+
+    // 右上角的 ✕ 才关
+    await click(document.querySelector('.modal-x')!);
+    expect(dialog()).toBeNull();
+    expect(calls.some((c) => c.method === 'DELETE')).toBe(false);
+
+    // 再开一次，走确认键
+    await click(del);
+    await until(() => dialog() !== null);
+    await click(button('删除'));
+    await until(() => calls.some((c) => c.method === 'DELETE'));
+    expect(calls.find((c) => c.method === 'DELETE')!.path).toBe('/v2/agent/conversations/c_1');
+  });
+
+  test('删除密钥：确认框说明后果，确认后才发 DELETE', async () => {
+    server(ownerRoutes({
+      [STATUS]: { json: statusOf({
+        engine: 'model', keys: [KEY_B], selection: { source: 'own', key_id: 8, model: 'deepseek-flash' },
+      }) },
+      [CONVS]: { json: { conversations: [] } },
+      'DELETE /v2/agent/keys/8': {},
+    }));
+    mount('/agent');
+    await until(() => keyBtn() !== null);
+    await click(keyBtn());
+    await until(() => dialog() !== null);
+
+    await click(button('删除'));
+    await until(() => (topDialog()?.textContent ?? '').includes('删除密钥'));
+    expect(topDialog()!.textContent).toContain('删掉后这条路上的模型就不能用了');
+
+    await click(Array.from(topDialog()!.querySelectorAll('button'))
+      .find((b) => b.textContent?.trim() === '删除')!);
+    await until(() => calls.some((c) => c.method === 'DELETE'));
+    expect(calls.find((c) => c.method === 'DELETE')!.path).toBe('/v2/agent/keys/8');
+  });
+
+  test('输入区：textarea 与发送按钮在同一个圆角容器里，空内容时发送禁用', async () => {
+    server(ownerRoutes({
+      [STATUS]: { json: statusOf() },
+      [CONVS]: { json: { conversations: [] } },
+    }));
+    mount('/agent');
+    await until(() => document.querySelector('.agent-composer') !== null);
+
+    const composer = document.querySelector('.agent-composer')!;
+    const area = composer.querySelector('textarea') as HTMLTextAreaElement;
+    const send = composer.querySelector('button.agent-send') as HTMLButtonElement;
+    expect(area).not.toBeNull();
+    expect(send).not.toBeNull();
+    expect(area.getAttribute('rows')).toBe('4');
+    // 高度靠样式里的 min-height（≈4 行）撑着，不靠 rows 撑；jsdom 不解析这份样式表，
+    // 实际高度与「没有拖拽手柄」由浏览器截图验收（见汇报里的截图）
+    expect(area.getAttribute('rows')).toBe('4');
+    expect(area.getAttribute('maxlength')).toBe('4000');
+    expect(send.disabled).toBe(true);
+    expect(area.getAttribute('placeholder')).toBe('说一句你要什么…（不要粘贴 Cookie 或令牌）');
+    // 快捷键提示留在输入区下面
+    expect(text()).toContain('Ctrl / ⌘ + Enter 发送');
+  });
+
+  test('空会话：三条示例，点一下只填进输入框，不自动发送', async () => {
+    server(ownerRoutes({
+      [STATUS]: { json: statusOf() },
+      [CONVS]: { json: { conversations: [] } },
+    }));
+    mount('/agent');
+    await until(() => document.querySelectorAll('.agent-example').length > 0);
+
+    const examples = Array.from(document.querySelectorAll('.agent-example')) as HTMLButtonElement[];
+    expect(examples.length).toBe(3);
+    for (const e of examples) expect((e.textContent ?? '').length).toBeLessThanOrEqual(20);
+
+    await click(examples[0]!);
+    const area = document.querySelector('.agent-composer textarea') as HTMLTextAreaElement;
+    expect(area.value).toBe(examples[0]!.textContent);
+    expect(calls.some((c) => c.path === '/v2/agent/chat')).toBe(false);
+    // 有内容之后发送键可用了
+    expect((document.querySelector('.agent-send') as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  test('发消息：带上会话号，回来后消息与折叠的动作都在', async () => {
+    server(ownerRoutes({
+      [STATUS]: { json: statusOf() },
+      [CONVS]: { json: { conversations: [CONV] } },
       'GET /v2/agent/conversations/c_1': { json: detail() },
       'POST /v2/agent/chat': {
         json: {
@@ -328,12 +377,12 @@ describe('提取 Agent', () => {
       },
     }));
     mount('/agent');
-    await until(() => document.querySelector('.conv-main') !== null);
+    await until(() => document.querySelector('.agent-conv-main') !== null);
 
-    await click(document.querySelector('.conv-main')!);
+    await click(document.querySelector('.agent-conv-main')!);
     await until(() => text().includes('把最近 20 条里时长超过 10 分钟的发我'));
 
-    const box = document.querySelector('.composer textarea') as HTMLTextAreaElement;
+    const box = document.querySelector('.agent-composer textarea') as HTMLTextAreaElement;
     await act(async () => {
       box.value = '再来一条';
       box.dispatchEvent(new Event('input', { bubbles: true }));
@@ -341,60 +390,59 @@ describe('提取 Agent', () => {
     await click(button('发送'));
     await until(() => calls.some((c) => c.path === '/v2/agent/chat'));
 
-    const post = calls.find((c) => c.path === '/v2/agent/chat')!;
-    expect(post.body).toEqual({ message: '再来一条', conversation_id: 'c_1' });
+    expect(calls.find((c) => c.path === '/v2/agent/chat')!.body)
+      .toEqual({ message: '再来一条', conversation_id: 'c_1' });
     expect(text()).toContain('好，我记下了这条偏好');
+
+    // 动作默认折叠在每条回复下面
+    const acts = document.querySelector('.agent-acts') as HTMLDetailsElement;
+    expect(acts).not.toBeNull();
+    expect(acts.open).toBe(false);
+    expect(acts.querySelector('summary')!.textContent).toBe('查看这一轮的动作（1）');
+    await click(acts.querySelector('summary')!);
+    expect(text()).toContain('由手机端领取并回报结果');
   });
 
-  test('动作只读：写明由手机执行，页面上没有领取按钮', async () => {
+  test('管理员改每日上限：点「修改」开弹窗，只提交 llm_daily_cap', async () => {
+    server(ownerRoutes({
+      [STATUS]: { json: statusOf({
+        tier: 'admin', can_edit_cap: true, calls_today: 0, daily_cap: 200,
+        limit: { unlimited: true, cap: 0, used: 0, reason: 'admin' },
+      }) },
+      [CONVS]: { json: { conversations: [] } },
+      'PUT /v2/admin/limits': { json: { values: {}, ranges: {}, overrides: [] } },
+    }));
+    mount('/agent');
+    await until(() => text().includes('今日 0 / 200'));
+
+    await click(button('修改'));
+    await until(() => text().includes('修改完整版每日上限'));
+
+    const input = document.querySelector('input[aria-label="完整版每日上限"]') as HTMLInputElement;
+    await act(async () => {
+      input.value = '55';
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await click(button('保存'));
+    await until(() => calls.some((c) => c.method === 'PUT' && c.path === '/v2/admin/limits'));
+    expect(calls.find((c) => c.path === '/v2/admin/limits')!.body).toEqual({ llm_daily_cap: 55 });
+    await until(() => dialog() === null);
+  });
+
+  test('窄屏：会话栏收进「会话 ▾」抽屉', async () => {
     server(ownerRoutes({
       [STATUS]: { json: statusOf() },
       [CONVS]: { json: { conversations: [CONV] } },
-      [MEMS]: { json: { memories: [] } },
-      'GET /v2/agent/conversations/c_1': { json: detail() },
     }));
     mount('/agent');
-    await until(() => document.querySelector('.conv-main') !== null);
-    await click(document.querySelector('.conv-main')!);
-    await until(() => text().includes('这一轮的动作'));
+    await until(() => document.querySelector('.agent-conv-toggle') !== null);
 
-    expect(text()).toContain('待领取');
-    expect(text()).toContain('由手机端领取并回报结果');
-    // 没有"领取"按钮，也没有发过 claim 请求：代领会把状态推到 running 却没人执行
-    const labels = Array.from(document.querySelectorAll('button')).map((b) => b.textContent ?? '');
-    expect(labels.some((l) => l.includes('领取'))).toBe(false);
-    expect(calls.some((c) => c.path.includes('/claim'))).toBe(false);
-  });
-
-  test('偏好记忆：保存与删除', async () => {
-    server(ownerRoutes({
-      [STATUS]: { json: statusOf() },
-      [CONVS]: { json: { conversations: [] } },
-      [MEMS]: { json: { memories: [{ key: 'prefer_audio', value: 'true', created_at: 1, updated_at: 1 }] } },
-      'PUT /v2/memories/prefer_audio': { json: { key: 'prefer_audio', value: 'false', updated_at: 2 } },
-      'DELETE /v2/memories/prefer_audio': {},
-    }));
-    mount('/agent');
-    await until(() => text().includes('prefer_audio'));
-
-    // 记忆区在左栏最后：按 placeholder 找，别被上面的密钥表单干扰
-    const keyInput = document.querySelector('input[placeholder="键"]') as HTMLInputElement;
-    const valInput = document.querySelector('input[placeholder="值"]') as HTMLInputElement;
-    await act(async () => {
-      keyInput.value = 'prefer_audio';
-      keyInput.dispatchEvent(new Event('input', { bubbles: true }));
-      valInput.value = 'false';
-      valInput.dispatchEvent(new Event('input', { bubbles: true }));
-    });
-    await click(button('保存记忆'));
-    await until(() => calls.some((c) => c.method === 'PUT'));
-
-    const put = calls.find((c) => c.method === 'PUT')!;
-    expect(put.path).toBe('/v2/memories/prefer_audio');
-    expect(put.body).toEqual({ value: 'false' });
-
-    await click(button('删'));
-    await until(() => calls.some((c) => c.method === 'DELETE'));
-    expect(calls.find((c) => c.method === 'DELETE')!.path).toBe('/v2/memories/prefer_audio');
+    // 抽屉里是同一份列表；点开才有，点会话就收起
+    expect(document.querySelector('.agent-conv-pop')).toBeNull();
+    await click(document.querySelector('.agent-conv-toggle')!);
+    await until(() => document.querySelector('.agent-conv-pop') !== null);
+    expect(document.querySelector('.agent-conv-pop')!.textContent).toContain('最近 20 条');
+    await click(document.querySelector('.agent-conv-pop .agent-conv-main')!);
+    await until(() => document.querySelector('.agent-conv-pop') === null);
   });
 });
