@@ -7,7 +7,7 @@
  *
  *  键盘：Enter/Space/↑/↓ 展开，↑↓ 移动，Home/End 跳首尾，Enter 选中，Esc 关闭。
  */
-import { useEffect, useRef, useState } from 'preact/hooks';
+import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 
 export interface SelectOption {
   value: string;
@@ -160,7 +160,7 @@ export function Select({ value, options, onChange, ariaLabel, disabled, placehol
 }
 
 /** 多选下拉：候选是一列勾选项，勾完不关闭；框里始终显示「已选哪几个」。 */
-export function MultiSelect({ values, options, onChange, ariaLabel, disabled, placeholder = '请选择', maxSelections = Infinity, delimiter = '、' }: {
+export function MultiSelect({ values, options, onChange, ariaLabel, disabled, placeholder = '请选择', maxSelections = Infinity, delimiter = '、', fitViewport = false }: {
   values: string[];
   options: SelectOption[];
   onChange: (values: string[]) => void;
@@ -169,10 +169,57 @@ export function MultiSelect({ values, options, onChange, ariaLabel, disabled, pl
   placeholder?: string;
   maxSelections?: number;
   delimiter?: string;
+  fitViewport?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
+  const menu = useRef<HTMLUListElement>(null);
+
+  useLayoutEffect(() => {
+    const button = trigger.current;
+    const list = menu.current;
+    if (!open || !fitViewport || !button || !list) return;
+    const viewport = window.visualViewport;
+
+    function fitMenu(button: HTMLButtonElement, list: HTMLUListElement) {
+      const anchor = button.getBoundingClientRect();
+      const visibleTop = viewport?.offsetTop ?? 0;
+      const visibleBottom = visibleTop + (viewport?.height ?? window.innerHeight);
+      const headerBottom = document.querySelector('.top')?.getBoundingClientRect().bottom ?? visibleTop;
+      const side = button.closest('.layout')?.querySelector('.side')?.getBoundingClientRect();
+      const navigationBottom = side && side.right > anchor.left ? side.bottom : visibleTop;
+      const above = anchor.top - Math.max(visibleTop, headerBottom, navigationBottom) - 8;
+      const below = visibleBottom - anchor.bottom - 8;
+      const placeAbove = below < list.scrollHeight + 2 && above > below;
+      list.toggleAttribute('data-above', placeAbove);
+      list.style.maxHeight = `min(20rem, ${Math.max(0, Math.floor(placeAbove ? above : below))}px)`;
+    }
+
+    const update = () => fitMenu(button, list);
+    let frame = 0;
+    const onScroll = (event: Event) => {
+      if (event.target instanceof Node && list.contains(event.target)) return;
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(update);
+    };
+
+    update();
+    const resize = typeof ResizeObserver === 'function' ? new ResizeObserver(update) : null;
+    resize?.observe(button);
+    window.addEventListener('resize', update);
+    window.addEventListener('scroll', onScroll, true);
+    viewport?.addEventListener('resize', update);
+    viewport?.addEventListener('scroll', onScroll);
+    return () => {
+      resize?.disconnect();
+      cancelAnimationFrame(frame);
+      window.removeEventListener('resize', update);
+      window.removeEventListener('scroll', onScroll, true);
+      viewport?.removeEventListener('resize', update);
+      viewport?.removeEventListener('scroll', onScroll);
+    };
+  }, [open, disabled, fitViewport, options.length]);
 
   useEffect(() => {
     if (!open) return;
@@ -183,12 +230,12 @@ export function MultiSelect({ values, options, onChange, ariaLabel, disabled, pl
       if (!(event.target instanceof Node) || !root.current?.contains(event.target)) setOpen(false);
     };
     document.addEventListener('mousedown', onDown);
-    window.addEventListener('scroll', onScroll, true);
+    if (!fitViewport) window.addEventListener('scroll', onScroll, true);
     return () => {
       document.removeEventListener('mousedown', onDown);
       window.removeEventListener('scroll', onScroll, true);
     };
-  }, [open]);
+  }, [open, fitViewport]);
 
   const picked = options.filter((o) => values.includes(o.value));
 
@@ -228,7 +275,7 @@ export function MultiSelect({ values, options, onChange, ariaLabel, disabled, pl
         <span class="select-caret" aria-hidden="true">▾</span>
       </button>
       {open && !disabled && (
-        <ul class="select-menu multi" role="listbox" aria-label={ariaLabel} aria-multiselectable="true">
+        <ul class={fitViewport ? 'select-menu multi fit-viewport' : 'select-menu multi'} ref={menu} role="listbox" aria-label={ariaLabel} aria-multiselectable="true">
           {options.map((o) => {
             const on = values.includes(o.value);
             const unavailable = !on && values.length >= maxSelections;

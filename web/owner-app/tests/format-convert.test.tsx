@@ -57,7 +57,7 @@ afterEach(() => {
 });
 
 const input = () => document.querySelector<HTMLInputElement>('input[type=file]')!;
-const target = () => document.querySelector<HTMLButtonElement>('button[aria-label="全部转换为"]')!;
+const target = () => document.querySelector<HTMLButtonElement>('button[aria-label="输出格式"]')!;
 const options = () => Array.from(document.querySelectorAll('[role=option]'));
 const cards = () => Array.from(document.querySelectorAll<HTMLElement>('.convert-job'));
 const expand = (card: HTMLElement) => card.querySelector<HTMLButtonElement>('.convert-expand')!;
@@ -84,6 +84,7 @@ describe('格式转换页', () => {
   test('空状态禁用目标和开始按钮，能力约束及清理规则来自服务端', async () => {
     await openPage([], {}, { ...CAPS, ttl_seconds: 7200 });
     expect(target().disabled).toBe(true);
+    expect(text()).toContain('输出格式：');
     expect(target().textContent).toContain('先选择文件');
     expect(button('开始转换 · 0 个文件').disabled).toBe(true);
     expect(input().multiple).toBe(true);
@@ -108,6 +109,17 @@ describe('格式转换页', () => {
     expect(options().filter((option) => option.getAttribute('aria-selected') === 'true')).toHaveLength(1);
     expect(text().includes('只列出共同支持的音频格式')).toBe(kind === '混合');
     expect(button(`开始转换 · ${names.length} 个文件`).disabled).toBe(false);
+  });
+
+  test('输出格式菜单在页面滚动时保留，最后一项仍可选中', async () => {
+    await openPage();
+    await chooseFiles(file('a.mp4'));
+    await click(target());
+    window.dispatchEvent(new Event('scroll'));
+    await until(() => true);
+    expect(target().getAttribute('aria-expanded')).toBe('true');
+    await click(options().at(-1)!);
+    expect(target().textContent).toContain('.wav');
   });
 
   test('继续追加文件，拒绝不支持的文件，并只剔除已经不适用的目标', async () => {

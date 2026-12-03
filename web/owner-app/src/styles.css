@@ -848,6 +848,8 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
 .select-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1 1 auto; min-width: 0; }
 
 /* 多选：每行前面一个方框，勾了几个一眼可见；点整行就切换，不必非点方框 */
+.select-menu.multi.fit-viewport { overscroll-behavior-y: contain; }
+.select-menu.multi.fit-viewport[data-above] { top: auto; bottom: calc(100% + 4px); }
 .select-menu.multi .select-opt { align-items: center; }
 .select-menu.multi .select-opt.on::before { content: none; }
 .select-box {

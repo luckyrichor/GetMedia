@@ -500,10 +500,10 @@ export function FormatConvertPage() {
         <div class="convert-submit">
           <div class="convert-targets">
             <div class="convert-target-control">
-              <strong>全部转换为</strong>
+              <strong>输出格式：</strong>
               <MultiSelect values={formats} options={targets.map((value) => ({ value, label: `.${value}` }))}
                            onChange={setFormats} maxSelections={caps.limits.max_formats}
-                           delimiter=" · " ariaLabel="全部转换为" disabled={!files.length || !targets.length || busy}
+                           delimiter=" · " ariaLabel="输出格式" fitViewport disabled={!files.length || !targets.length || busy}
                            placeholder={files.length ? '没有共同支持的格式' : '先选择文件'} />
             </div>
             {mixed && <span class="small muted">批次里同时有音频和视频，所以只列出共同支持的音频格式，视频会抽出音轨。</span>}
