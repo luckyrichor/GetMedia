@@ -2918,6 +2918,8 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
 .convert-retention { display: flex; align-items: flex-start; gap: 10px; }
 .convert-retention svg { flex: none; margin-top: 2px; }
 .convert-message { overflow-wrap: anywhere; }
+.convert-saved-note { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.convert-saved-note button { flex: none; }
 .convert-upload, .convert-job {
   min-width: 0; border: 1px solid var(--line); border-radius: calc(var(--radius) + 6px);
   background: var(--surface); box-shadow: var(--shadow-1);

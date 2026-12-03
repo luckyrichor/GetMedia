@@ -162,7 +162,7 @@ export function FormatConvertPage() {
   const [jobs, setJobs] = useState<ConvertJob[]>([]);
   const [phase, setPhase] = useState<'loading' | 'ok' | 'error'>('loading');
   const [err, setErr] = useState('');
-  const [note, setNote] = useState('');
+  const [note, setNote] = useState<{ message: string; saved?: true } | null>(null);
   const [files, setFiles] = useState<File[]>([]);
   const [expanded, setExpanded] = useState<Set<number> | null>(null);
   const [choicesByJob, setChoicesByJob] = useState<Record<number, string[]>>({});
@@ -177,6 +177,14 @@ export function FormatConvertPage() {
   const [confirming, setConfirming] = useState<number | null>(null);
   const fileInput = useRef<HTMLInputElement | null>(null);
   const loadId = useRef(0);
+
+  useEffect(() => {
+    if (!note?.saved) return;
+    const timer = window.setTimeout(() => {
+      setNote((current) => current === note ? null : current);
+    }, 5000);
+    return () => window.clearTimeout(timer);
+  }, [note]);
 
   const { targets, mixed } = batchTargets(caps, files);
   const totalBytes = files.reduce((total, file) => total + file.size, 0);
@@ -235,7 +243,7 @@ export function FormatConvertPage() {
 
   function updateFiles(next: File[]) {
     setErr('');
-    setNote('');
+    setNote(null);
     setFiles(next);
     const { targets: available, hasAudio } = batchTargets(caps, next);
     setFormats((current) => {
@@ -260,10 +268,10 @@ export function FormatConvertPage() {
     if (!canSubmit) return;
     setBusy(true);
     setErr('');
-    setNote('');
+    setNote(null);
     try {
       await ownerApi.convertCreate(files, formats);
-      setNote(`已上传 ${files.length} 个文件，正在按同一组目标格式转换。`);
+      setNote({ message: `已上传 ${files.length} 个文件，正在按同一组目标格式转换。` });
       setFiles([]);
       setFormats([]);
       setRejected([]);
@@ -293,7 +301,7 @@ export function FormatConvertPage() {
     if (!keys.length || downloading || pendingByJob[job.id]) return;
     setDownloading(String(job.id));
     setErr('');
-    setNote('');
+    setNote(null);
     let writable: WritableFile | undefined;
     try {
       const picker = (window as WindowWithPicker).showSaveFilePicker;
@@ -337,7 +345,7 @@ export function FormatConvertPage() {
         });
         clearPending(saved);
         setJobs((current) => current.filter((item) => item.id !== job.id));
-        setNote('已保存，服务器已删除这个任务的源文件与全部产物。');
+        setNote({ message: '已保存，服务器已删除这个任务的源文件与全部产物。', saved: true });
         await load();
       } else {
         const blob = await res.blob();
@@ -375,7 +383,7 @@ export function FormatConvertPage() {
       });
       clearPending(pending);
       setJobs((current) => current.filter((item) => item.id !== pending.job.id));
-      setNote('已确认保存，服务器已删除这个任务的源文件与全部产物。');
+      setNote({ message: '已确认保存，服务器已删除这个任务的源文件与全部产物。', saved: true });
       await load();
     } catch (e) {
       setErr(`文件已保存，但通知服务器失败：${messageFor(e)}`);
@@ -425,7 +433,13 @@ export function FormatConvertPage() {
       </div>
 
       {err && <div class="alert warn convert-message" role="alert">{err}</div>}
-      {note && <div class="alert info convert-message" role="status">{note}</div>}
+      {note && (
+        <div class={`alert info convert-message${note.saved ? ' convert-saved-note' : ''}`}>
+          <span role="status">{note.message}</span>
+          {note.saved && <button type="button" class="btn btn-ghost small"
+                                 aria-label="关闭保存提示" onClick={() => setNote(null)}>×</button>}
+        </div>
+      )}
 
       <section class="convert-upload" aria-label="上传音视频文件">
         <input ref={fileInput} type="file" hidden multiple disabled={busy}
