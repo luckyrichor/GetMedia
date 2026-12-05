@@ -30,6 +30,7 @@ from sqlalchemy.engine import Engine
 
 from .agent import AgentError
 from .config import Settings
+from . import netguard
 
 if TYPE_CHECKING:  # 只用于类型注解，避免与 agent_keys 循环导入
     from .agent_keys import AgentKeyStore
@@ -161,7 +162,8 @@ class ModelBrain:
             try:
                 reply = self._post(route.base_url, route.api_key,
                                    {"model": route.model, "messages": payload_messages,
-                                    "max_tokens": self.s.llm_max_tokens, "temperature": 0.3})
+                                    "max_tokens": self.s.llm_max_tokens, "temperature": 0.3},
+                                   guard=True)
             except Exception as exc:  # noqa: BLE001 - 任何异常都换路线，不抛给用户
                 # 上游给的是 ``http_401`` 这类短码；别的异常只留类名（不记响应体）
                 own_failed = str(exc) if isinstance(exc, RuntimeError) else type(exc).__name__
@@ -199,7 +201,14 @@ class ModelBrain:
             log.warning("模型返回空 model=%s", model)
         return None, {"engine": "rules", "reason": last_error or "model_unavailable"}
 
-    def _post(self, base_url: str, api_key: str, body: dict) -> str | None:
+    def _post(self, base_url: str, api_key: str, body: dict, *, guard: bool = False) -> str | None:
+        # 用户自带的地址要再查一次：保存时查过，但域名之后可能被重绑定到内网
+        if guard:
+            try:
+                netguard.assert_public(base_url)
+            except (netguard.UnsafeUrl, netguard.DnsLookupFailed):
+                # 短码进 meta / 日志，和 http_401 同一套口径（不记地址、不记响应体）
+                raise RuntimeError("unsafe_url") from None
         url = base_url.rstrip("/") + "/chat/completions"
         headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
         with self._factory() as client:

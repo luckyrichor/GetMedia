@@ -47,6 +47,14 @@ def open_reg(env):
     return env
 
 
+@pytest.fixture(autouse=True)
+def _fake_dns(monkeypatch):
+    """单测不碰真 DNS：域名一律解析成一个公网地址，要测"解析到内网"的用例自己覆盖。"""
+    from getmedia import netguard
+
+    monkeypatch.setattr(netguard, "_RESOLVER", lambda host, port: ["1.1.1.1"])
+
+
 def consent_body(env):
     d = env.client.get("/v2/legal").json()["documents"]
     return {k: {"version": d[k]["version"], "sha256": d[k]["sha256"]} for k in ("user_agreement", "privacy_policy")}

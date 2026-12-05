@@ -8,7 +8,8 @@
 
 1. 密钥只以密文入库（``CredentialVault.seal``），接口只回后 4 位（``key_hint``）；
 2. 日志里只记平台与异常类型，不记密钥、不记请求体；
-3. 只接受 https 的 OpenAI 兼容地址，且只走 ``Bearer`` 头（Azure 那种 ``api-key`` 头不在此列）。
+3. 只接受 https 的 OpenAI 兼容地址，且只走 ``Bearer`` 头（Azure 那种 ``api-key`` 头不在此列）；
+   **地址还必须指向公网**——本机、内网、云元数据一律拒（见 :mod:`.netguard`，防 SSRF）。
 
 平台预设只是"把 base_url 填好"，用户仍可以改成自定义地址；``custom`` 必须自己填。
 """
@@ -20,13 +21,13 @@ import re
 import time
 from dataclasses import dataclass
 from typing import Callable
-from urllib.parse import urlsplit
 
 import httpx
 from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
 from .credentials import CredentialError, CredentialVault
+from . import netguard
 
 log = logging.getLogger("getmedia.agent.keys")
 
@@ -92,15 +93,15 @@ def normalize_base_url(raw: str, provider: str) -> str:
         raise KeyInputError("请填写接口地址（Base URL）")
     if len(url) > MAX_BASE_URL:
         raise KeyInputError("接口地址太长")
-    parts = urlsplit(url)
-    if parts.scheme != "https":
-        raise KeyInputError("接口地址必须以 https:// 开头")
-    if not parts.netloc:
-        raise KeyInputError("接口地址不完整")
-    if parts.username or parts.password:
-        raise KeyInputError("接口地址里不要带账号密码")
-    if parts.query or parts.fragment:
-        raise KeyInputError("接口地址不要带查询参数")
+    # 地址是用户自己填的，服务端会拿它去发请求 → 必须挡掉本机 / 内网 / 云元数据（见 netguard）。
+    # 这里连 DNS 一起查，用户填完当场就能收到"不能指向内网"，不用等第一次调用才发现。
+    try:
+        netguard.assert_public(url)
+    except netguard.DnsLookupFailed:
+        # 解析不了可能是临时故障，不在保存这一步拦；真正发请求前会再查一次，那时才报错
+        pass
+    except netguard.UnsafeUrl as exc:
+        raise KeyInputError(str(exc)) from None
     return url
 
 
@@ -133,6 +134,11 @@ def fetch_models(base_url: str, api_key: str, *, timeout: float = 12.0,
     """``GET {base_url}/models``（OpenAI 兼容）。失败抛 :class:`ModelFetchError`。"""
     factory = client_factory or (lambda: httpx.Client(timeout=timeout))
     url = base_url.rstrip("/") + "/models"
+    # 发请求前再查一次：密钥可能是先存下来、地址之后被 DNS 重绑定到内网的
+    try:
+        netguard.assert_public(base_url)
+    except (netguard.UnsafeUrl, netguard.DnsLookupFailed) as exc:
+        raise ModelFetchError(str(exc)) from None
     try:
         with factory() as client:
             r = client.get(url, headers={"Authorization": f"Bearer {api_key}"})

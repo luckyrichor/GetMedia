@@ -316,6 +316,7 @@ sqlite3 "file:路径.db?mode=ro&immutable=1" "…"
 | 服务端 | 新增 `agent_keys.py`（平台预设 / 校验 / 拉模型 / 加密存取）+ schema **v31**（`agent_api_keys`、`agent_prefs`）；`agent_model.ModelBrain` 先试用户自有密钥、再试服务端密钥、最后落回规则 |
 | 接口 | `GET/POST /v2/agent/keys`、`DELETE /v2/agent/keys/{id}`、`POST|PUT /v2/agent/keys/{id}/models`、`PUT /v2/agent/model`；`GET /v2/agent/status` 扩成含 `server_ready` / `limit` / `selection` / `keys` / `providers` / `can_edit_cap` |
 | 密钥安全 | 只存 `CredentialVault` 密文（`GETMEDIA_CRED_KEY`），接口只回 `key_hint`（首尾各 4 位，如 `sk-t…1234`）；日志只记平台与异常类型；只接受 `https` + `Bearer` 的 OpenAI 兼容地址 |
+| 地址安全（SSRF） | 用户填的 `base_url` 是服务端要去请求的地址，2026-12-05 补了 `netguard.py`：保存时挡 IP 字面量（回环 / 私网 / 链路本地含 `169.254.169.254` / CGNAT / 组播 / 保留）、内部主机名（`localhost`、`*.internal`、`*.local`、`metadata.google.internal`…）与**单标签主机名**；域名再解析一遍，任何一条 A/AAAA 落进危险段就拒；`fetch_models` 与 `ModelBrain._post(guard=True)` 在每次请求前重查（DNS 重绑定）。**判据是显式黑名单，不是 `ip.is_global`**——服务器出网是 mihomo TUN + fake-IP（`ip route` 里 `198.18.0.0/15 dev mihomo-tx table 20220`），域名一律解析成 `198.18.0.x`，`is_global` 会把 8 个正规平台全判成内网 |
 | 额度 | 管理员不限次（仍记账）；完整版用服务端密钥按 `llm_daily_cap`（默认 200，0 = 关闭）；**自有密钥不计次**。`llm_daily_cap` 进了 `limits.SPECS`，写 `limits.json` 并就地生效，Agent 页上管理员可改（非管理员看不到输入框） |
 | 模型切换 | 页面上一个「切换模型」下拉，列出当前密钥支持的模型，选中即 `PUT /v2/agent/model`；添加密钥时没填模型会自动 `GET {base}/models`，拉不到就提示手填。DeepSeek 那把实测只支持两个模型：`deepseek-flash`（DeepSeek-V4.1-Flash）、`deepseek-v4-pro`（DeepSeek-V4-Pro），两个都在 `GETMEDIA_LLM_MODELS` 里，下拉也都能选到 |
 | 页面 | **2026-12-03 重排**：删掉 4 张统计卡（引擎标签、额度文案、「修改」并入标题行），下面一条引擎条：`密钥：当前来源` / `模型：当前模型` / 右端「＋ 添加 API Key」。主区两栏（会话 300px + 聊天），高度按视口算、各自内部滚动，页面不再整页长滚；<1100px 会话栏收进「会话 ▾」抽屉，<640px 引擎条折两行。密钥拆成两个弹窗：**添加 API Key**（只添加，不列已有的）与**我的密钥**（第一项固定是服务器默认密钥，下面用户密钥卡片：使用中绿标 / 使用 / 刷新模型 / 手填模型 / 删除）。模型下拉展示官方名称（`deepseek-flash` → `DeepSeek-V4.1-Flash`），提交仍是 API 模型名；没有模型时占位「暂无模型」，点开只有「去刷新模型」。偏好记忆整块撤掉（`ownerApi` 的 memories 函数与接口都保留）。**额度文案**：管理员看的是参数本身「完整版每日 50 次」（即 `llm_daily_cap`，「修改」改的就是它），不显示自己的用量；普通完整版才是「今日 N / cap」，自有密钥「不计次」。`daily_cap` 是**完整版**的上限，不能拿它当管理员的分母（管理员 `limit.cap` 恒为 0）。快捷键：**Enter 发送**，Shift / ⌘ / Ctrl + Enter 换行（⌘/Ctrl + Enter 在 Chromium 里不产生默认换行，页面自己插） |
@@ -323,7 +324,7 @@ sqlite3 "file:路径.db?mode=ro&immutable=1" "…"
 | 提示 | 成功回执走 `useToast`（底部浮一条，4 秒消失）；失败信息用 `messageFor` 就地显示在弹窗顶部或输入区上方，不弹原生 alert |
 | 懒加载 | `pages/agent-host.tsx`：Agent 页从首包拆成按需 chunk（5.8 KB），首包 gzip 回到 **86.0 KB**（上限 90） |
 | 生产密钥 | 2026-12-03 实测 `~/.config/llm/` 三份：DeepSeek **可用**（`deepseek-flash` / `deepseek-v4-pro`）、腾讯 tokenhub **可用**（`hy4-flash`）、火山方舟 **不可用**（`AccountOverdueError` 欠费）。`/etc/getmedia/llm.env` 已配 DeepSeek，`llm_daily_cap` 默认 200 |
-| 测试 | pytest **927 passed / 60 skipped**（新增 `test_agent_keys.py` 13 例）、vitest **401**（agent 页 13 例）、管理台首包 gzip **86.0 KB**（上限 90）+ agent 按需 chunk 5.8 KB |
+| 测试 | pytest **985 passed / 60 skipped**（`test_agent_keys.py` 17 例 + `test_netguard.py` 54 例）、vitest **401**（agent 页 13 例）、管理台首包 gzip **86.0 KB**（上限 90）+ agent 按需 chunk 5.8 KB |
 
 ## 7. 踩过的坑（省时间用）
 

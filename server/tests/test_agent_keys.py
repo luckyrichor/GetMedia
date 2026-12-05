@@ -274,3 +274,69 @@ def test_daily_cap_is_editable_by_designated_admin(open_reg):
     other = make_owner(open_reg, name="boss")
     assert open_reg.client.put("/v2/admin/limits", headers=hdr(other),
                                json={"llm_daily_cap": 10}).status_code == 403
+
+
+# ---------------------------------------------------------------- SSRF：地址不能指向内网
+
+def test_base_url_rejects_ssrf_targets(open_reg):
+    """自带密钥的地址是用户填的、服务端会去请求 → 本机 / 内网 / 云元数据一律拒。"""
+    token = make_owner(open_reg, name="boss")
+    for url in ("https://127.0.0.1/v1",
+                "https://10.0.0.8/v1",
+                "https://192.168.1.1/v1",
+                "https://169.254.169.254/latest/meta-data",
+                "https://100.64.1.1/v1",
+                "https://[::1]/v1",
+                "https://[::ffff:127.0.0.1]/v1",
+                "https://localhost/v1",
+                "https://api.internal/v1",
+                "https://metadata.tencentyun.com/v1",
+                "https://db/v1"):
+        r = _add_key(open_reg, token, provider="custom", base_url=url)
+        assert r.status_code == 422, url
+        assert r.json()["code"] == "key_invalid", url
+    # 一条都没存进去
+    assert open_reg.client.get("/v2/agent/keys", headers=hdr(token)).json()["keys"] == []
+
+
+def test_base_url_rejects_hostname_resolving_to_private(open_reg, monkeypatch):
+    """域名本身看着正常，但解析到内网 —— 保存时就拦住，不用等第一次调用。"""
+    from getmedia import netguard
+
+    monkeypatch.setattr(netguard, "_RESOLVER", lambda host, port: ["10.1.2.3"])
+    token = make_owner(open_reg, name="boss")
+    r = _add_key(open_reg, token, provider="custom", base_url="https://gateway.example.com/v1")
+    assert r.status_code == 422 and r.json()["code"] == "key_invalid"
+    assert "内网" in r.json()["detail"]
+
+
+def test_chat_refuses_unsafe_url_even_if_saved_earlier(open_reg, monkeypatch):
+    """DNS 重绑定：保存时解析到公网，调用时解析到本机 → 请求一次都不发。"""
+    from getmedia import netguard
+
+    token = make_owner(open_reg, name="boss")
+    client = _Client(posts=[_Resp(200, {"choices": [{"message": {"content": "不该被调用"}}]})])
+    _install_brain(open_reg, client)              # 服务端没有密钥，只能靠自有密钥
+    _add_key(open_reg, token, provider="custom", base_url="https://gateway.example.com/v1")
+
+    monkeypatch.setattr(netguard, "_RESOLVER", lambda host, port: ["127.0.0.1"])
+    body = open_reg.client.post("/v2/agent/chat", headers=hdr(token), json={"message": "你好"}).json()
+    assert body["engine"] == "rules" and body["reason"] == "own_key_failed"
+    assert client.calls == []                     # 没发出去
+    keys = open_reg.client.get("/v2/agent/keys", headers=hdr(token)).json()["keys"]
+    assert keys[0]["last_error"] == "unsafe_url"
+
+
+def test_refresh_models_refuses_unsafe_url(open_reg, monkeypatch):
+    from getmedia import netguard
+
+    token = make_owner(open_reg, name="boss")
+    client = _Client(gets=[_Resp(200, {"data": [{"id": "gpt-4o"}]})])
+    _install_brain(open_reg, client)
+    key = _add_key(open_reg, token).json()["key"]
+
+    monkeypatch.setattr(netguard, "_RESOLVER", lambda host, port: ["169.254.169.254"])
+    r = open_reg.client.post(f"/v2/agent/keys/{key['id']}/models", headers=hdr(token))
+    assert r.status_code == 502 and r.json()["code"] == "model_fetch_failed"
+    assert "内网" in r.json()["detail"]
+    assert client.calls == []
