@@ -622,3 +622,29 @@ test('rename updates the open conversation and reloads the persisted title', asy
   mount('/agent');
   await until(() => document.querySelector('.agent-chat-title strong')?.textContent === '提取音频');
 });
+
+test('Agent renders browser-owned media and page actions from saved tool results', async () => {
+  const actions = [
+    { kind: 'media', track_id: 42, media_type: 'audio' },
+    { kind: 'convert' },
+    { kind: 'invites' },
+  ];
+  server(ownerRoutes({
+    [STATUS]: { json: statusOf({ streaming: true }) },
+    [CONVS]: { json: { conversations: [CONV] } },
+    'GET /v2/agent/sessions/c_1': { json: detail({ messages: actions.map((action, index) => ({
+      id: index + 1, role: 'tool', content: '', meta: {}, created_at: CONV.created_at,
+      blocks: [{ type: 'tool_result', tool: 'test', call_id: String(index), ok: true,
+        summary: '完成', browser_action: action }],
+    })) }) },
+  }));
+  mount('/agent');
+  await until(() => text().includes('打开播放器'));
+  expect(document.querySelector('audio')).toBeNull();
+  await click(button('打开播放器'));
+  expect(document.querySelector('audio')?.getAttribute('src')).toMatch(/\/api\/v2\/media\/42$/);
+  const links = Array.from(document.querySelectorAll<HTMLAnchorElement>('.agent-msgs a'));
+  expect(links.find((link) => link.textContent === '下载媒体')?.getAttribute('href')).toMatch(/\/media\/42\?download=1$/);
+  expect(links.find((link) => link.textContent === '打开格式转换')?.getAttribute('href')).toMatch(/\/convert$/);
+  expect(links.find((link) => link.textContent === '打开邀请码页面')?.getAttribute('href')).toMatch(/\/invites$/);
+});

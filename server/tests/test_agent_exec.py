@@ -58,7 +58,8 @@ def test_truncated_model_stream_never_yields_tool():
         asyncio.run(collect(lines()))
 
 
-def test_route_returns_id_before_background_completion():
+@pytest.mark.parametrize("path", ["/v2/extract", "/v2/creators/jobs"])
+def test_route_returns_id_before_background_completion(path):
     async def test():
         app = FastAPI()
         blocked = asyncio.Event()
@@ -68,7 +69,7 @@ def test_route_returns_id_before_background_completion():
             await blocked.wait()
             finished.set()
 
-        @app.post("/v2/extract", status_code=202)
+        @app.post(path, status_code=202)
         async def extract(request: Request, tasks: BackgroundTasks):
             assert request.headers["X-GetMedia-Via"] == "agent"
             assert request.headers["X-GetMedia-Session"] == "placeholder"
@@ -76,7 +77,7 @@ def test_route_returns_id_before_background_completion():
             tasks.add_task(background)
             return {"id": "job_test", "other": "should be omitted"}
 
-        spec = Tool("extract_create", "extract", Empty, "full", "write", "extract", "POST", "/v2/extract",
+        spec = Tool("start_job", "start job", Empty, "full", "write", "extract", "POST", path,
                     long_running=True, timeout=.25)
         result = await call_route(app, spec, {}, {"X-GetMedia-Session": "placeholder", "Authorization": "ignored"})
         assert result["ok"] and result["data"] == {"job_id": "job_test"}

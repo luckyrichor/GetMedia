@@ -305,13 +305,32 @@ class AgentRuntime:
                 names[field] = login
         return validate_provenance(tool, args, user_messages=[corpus], resolve_login=found.get), names
 
-    def tool_result(self, run, queue, call, result, *, risk, decision, elapsed, dirty=False, model_result=None, question=None):
+    def browser_action(self, tool, result, args):
+        if not tool or not tool.browser_action or not result["ok"]:
+            return None
+        if tool.browser_action != "media":
+            return {"kind": tool.browser_action}
+        data = result.get("data")
+        if not isinstance(data, dict) or data.get("deleted"):
+            return None
+        track_id = data.get("id")
+        requested_id = (args.get("path") or {}).get("track_id")
+        if type(track_id) is not int or track_id < 1 or str(track_id) != str(requested_id):
+            return None
+        media_type = data.get("media_type")
+        if media_type not in ("audio", "video"):
+            return None
+        return {"kind": "media", "track_id": track_id, "media_type": media_type}
+
+    def tool_result(self, run, queue, call, result, *, risk, decision, elapsed, dirty=False, model_result=None, question=None, action=None):
         summary = safe_text(encode(result))[:8000]
         code = result.get("code")
         code = code if isinstance(code, str) and SAFE_CODE.fullmatch(code) else None
         block = {"type": "tool_result", "call_id": call["id"], "tool": call["name"],
                  "ok": bool(result["ok"]), "summary": summary,
                  "model_result": model_result if model_result is not None else summary}
+        if action:
+            block["browser_action"] = action
         with self.engine.begin() as c:
             if not self.one(c, "SELECT id FROM agent_runs WHERE id=:r AND status='running'", r=run["id"]):
                 return None
@@ -340,6 +359,7 @@ class AgentRuntime:
         question = call["name"] == "ask_user"
         risk = tool.risk if tool else "read"
         decision, dirty, model_result, stop, question_block = "deny", False, None, None, None
+        action = None
         before = monotonic()
         if not available:
             result = result_error("tool_forbidden", "工具未登记或当前账号无权使用")
@@ -428,6 +448,14 @@ class AgentRuntime:
                         else:
                             emit("tool_start", {"tool": call["name"], "call_id": call["id"], "args_summary": {}})
                             result = await call_route(self.app, tool, args, headers)
+                            action = self.browser_action(tool, result, args)
+                            if action:
+                                result["message"] = (
+                                    "已提供播放和下载按钮" if action["kind"] == "media"
+                                    else "已提供原页面入口，后续操作由用户完成"
+                                )
+                            elif tool.browser_action == "media" and result["ok"]:
+                                result["message"] = "此条目暂无播放或下载入口"
                             dirty = bool(tool.untrusted_output and result["ok"])
                             if tool.isolated_read and result["ok"]:
                                 data = safe_text(encode(result))[:8000]
@@ -450,6 +478,7 @@ class AgentRuntime:
                                     "state": data.get("status", data.get("state")), "progress": data.get("progress")})
         block = self.tool_result(run, queue, call, result, risk=risk, decision=decision,
                                  dirty=dirty, model_result=model_result, question=question_block,
+                                 action=action,
                                  elapsed=int((monotonic()-before)*1000))
         if block:
             emit("tool_end", block)

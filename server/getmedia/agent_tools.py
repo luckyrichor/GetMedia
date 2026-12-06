@@ -88,6 +88,7 @@ class Tool:
     provenance_args: tuple[str, ...] = ()
     timeout: float = 30
     long_running: bool = False
+    browser_action: Literal["media", "convert", "invites"] | None = None
 
     def __post_init__(self) -> None:
         if not _NAME.fullmatch(self.name or ""):
@@ -128,6 +129,7 @@ class _Spec:
     provenance: tuple[str, ...] = ()
     timeout: float = 30
     long_running: bool = False
+    browser_action: Literal["media", "convert", "invites"] | None = None
 
 
 def _field_map(route: APIRoute, kind: str) -> dict[str, tuple[object, object]]:
@@ -274,6 +276,7 @@ _SPECS = (
     _Spec("library_sync", "GET", "/v2/sync", "按同步序号读取媒体库增量，响应含 next_seq 分页水位。", "read", "library", untrusted=True),
     _Spec("library_track_create", "POST", "/v2/tracks", "创建一条仅元数据的媒体记录，不上传文件。", "write", "library", body=TrackCreateBody, untrusted=True),
     _Spec("library_track_get", "GET", "/v2/tracks/{track_id}", "读取一条媒体记录的详细元数据。", "read", "library", untrusted=True),
+    _Spec("library_media_open", "GET", "/v2/tracks/{track_id}", "给用户提供指定媒体条目的浏览器播放和下载按钮。先查找条目编号。", "read", "library", untrusted=True, browser_action="media"),
     _Spec("library_track_patch", "PATCH", "/v2/tracks/{track_id}", "修改媒体标题、上传者、置顶、收藏或类别；未传字段保持不变。", "write", "library", body=TrackPatchBody, untrusted=True),
     _Spec("library_track_delete", "DELETE", "/v2/tracks/{track_id}", "删除一条媒体记录及其服务端关联内容。", "destructive", "library", untrusted=True),
     _Spec("library_playlists_list", "GET", "/v2/sync/playlists", "列出当前账号的播放列表。", "read", "library", untrusted=True),
@@ -312,6 +315,7 @@ _SPECS = (
     _Spec("admin_account_status_set", "POST", "/v2/admin/accounts/{uid}/status", "管理员停用或恢复目标账号；目标须通过来源校验。", "high", "admin_accounts", tier="admin", body=StatusReq, provenance=("path.uid",)),
     _Spec("admin_account_deletion_restore", "POST", "/v2/admin/accounts/{uid}/restore-deletion", "管理员撤销目标账号的待执行注销；目标须通过来源校验。", "high", "admin_accounts", tier="admin", provenance=("path.uid",)),
     _Spec("admin_invites_list", "GET", "/v2/admin/invites", "管理员读取邀请码元数据，不返回可用邀请码明文。", "read", "admin_invites", tier="admin", untrusted=True),
+    _Spec("admin_invites_open", "GET", "/v2/admin/invites", "打开管理员的原始邀请码页面以生成和查看一次性邀请码。此工具只提供入口。", "read", "admin_invites", tier="admin", browser_action="invites"),
     _Spec("admin_limits_read", "GET", "/v2/admin/limits", "管理员读取全局运行上限与可改范围。", "read", "admin_limits", tier="admin"),
     _Spec("admin_limits_update", "PUT", "/v2/admin/limits", "管理员修改全局限额，包括 Agent 每日额度；始终属高危。", "high", "admin_limits", tier="admin", body=LimitsPatch),
     _Spec("diagnostic_report_create", "POST", "/v2/diagnostics/extractions", "提交一次结构化提取失败诊断，不读取或写入任意文件。", "write", "diagnostics", body=ReportBody),
@@ -335,6 +339,7 @@ _SPECS = (
     _Spec("trim_get", "GET", "/v2/trim/{job_id}", "读取一个剪辑任务的状态与产物元数据。", "read", "trim", untrusted=True),
     _Spec("trim_cancel", "POST", "/v2/trim/{job_id}/cancel", "取消一个剪辑任务。", "destructive", "trim", untrusted=True),
     _Spec("convert_capabilities", "GET", "/v2/convert/capabilities", "读取格式转换的输入输出格式与限制。", "read", "convert"),
+    _Spec("convert_open", "GET", "/v2/convert/capabilities", "当用户要求上传文件并转换格式时，提供进入格式转换页面的按钮。文件由用户在页面上上传。", "read", "convert", browser_action="convert"),
     _Spec("converts_list", "GET", "/v2/convert", "列出当前账号的格式转换任务。", "read", "convert", untrusted=True),
     _Spec("convert_get", "GET", "/v2/convert/{job_id}", "读取一个格式转换任务及产物元数据。", "read", "convert", untrusted=True),
     _Spec("convert_cancel", "POST", "/v2/convert/{job_id}/cancel", "取消一个格式转换任务。", "destructive", "convert", untrusted=True),
@@ -386,7 +391,7 @@ def build_registry(app) -> dict[str, Tool]:
             tier=spec.tier, risk=spec.risk, group=spec.group,
             method=spec.method, path=spec.path, untrusted_output=spec.untrusted,
             isolated_read=spec.isolated, provenance_args=spec.provenance,
-            timeout=spec.timeout, long_running=spec.long_running,
+            timeout=spec.timeout, long_running=spec.long_running, browser_action=spec.browser_action,
         )
     registry["ask_user"] = Tool(
         "ask_user", "缺少必要参数时向用户提问，给出 2–3 个选项；前端会追加“其他”。",

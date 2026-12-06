@@ -76,6 +76,12 @@ def creator(open_reg, monkeypatch):
     provider = FakeProvider()
     monkeypatch.setattr(creator_service, "get_provider", lambda platform: provider)
     monkeypatch.setattr(creator_service, "cookie_file_for", lambda platform, user_id=None: (None, "none"))
+    jobs = open_reg.app.state.creator_jobs
+    monkeypatch.setattr(jobs, "cookie_fn", lambda platform, user_id=None: (None, "none"))
+    monkeypatch.setattr(jobs, "pinned_fn", lambda ref, cookie_file: set())
+    monkeypatch.setattr(jobs, "window_fn", lambda ref, start, count, cookie_file: provider.fetch_window(
+        ref, start=start, count=count, cookie_file=cookie_file,
+    ))
     open_reg.provider = provider
     return open_reg
 

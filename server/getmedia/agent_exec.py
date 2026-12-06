@@ -21,6 +21,11 @@ from pydantic import BaseModel, ValidationError
 from .agent_tools import JOB_STATUS_PATHS, Tool
 
 MAX_OUTPUT_CHARS = 8000
+_BACKGROUND_POSTS = frozenset({
+    "/v2/extract", "/v2/trim", "/v2/creators/jobs",
+    "/v2/creators/jobs/{job_id}/retry", "/v2/creators/jobs/{job_id}/resume",
+    "/v2/creators/jobs/{job_id}/items/{video_id}/restore", "/v2/convert/{job_id}/retry",
+})
 log = logging.getLogger(__name__)
 _CTRL = re.compile(r"[\x00-\x1f\x7f]")
 _PRIVATE_KEY = re.compile(r"-----BEGIN [^-]*PRIVATE KEY-----[\s\S]*?-----END [^-]*PRIVATE KEY-----")
@@ -187,7 +192,7 @@ def _job_id(data: Any) -> Any:
     return None
 
 
-def _response_result(tool: Tool, response: httpx.Response) -> dict:
+def _response_result(tool: Tool, response: httpx.Response, path_args: Mapping[str, Any]) -> dict:
     status = response.status_code
     if status == 204 or not response.content:
         payload: Any = None
@@ -202,14 +207,15 @@ def _response_result(tool: Tool, response: httpx.Response) -> dict:
 
     ok = 200 <= status < 300
     if ok and tool.long_running:
-        payload = {"job_id": _job_id(payload)}
+        job_id = path_args.get("job_id") if tool.name == "creator_item_restore" else _job_id(payload)
+        payload = {"job_id": job_id}
     payload = _json_safe(payload)
     body = payload if isinstance(payload, dict) else {}
     code = body.get("code") if isinstance(body.get("code"), str) else None
     code = (code or ("ok" if ok else f"http_{status}"))[:100]
     if ok:
         bounded, _wrapped = _bounded_payload(tool, payload)
-        return _result(status, code, "已完成", bounded)
+        return _result(status, code, "任务已提交" if tool.long_running else "已完成", bounded)
     detail = body.get("detail") if isinstance(body.get("detail"), str) else "请求未完成"
     bounded, _wrapped = _bounded_payload(tool, payload)
     return _result(status, code, _safe_text(detail), bounded)
@@ -256,7 +262,7 @@ async def call_route(app, tool: Tool, args: dict | BaseModel, request_headers: M
     if body is not _MISSING:
         kwargs["json"] = body
 
-    if path_template in ("/v2/extract", "/v2/trim") and method == "POST":
+    if method == "POST" and path_template in _BACKGROUND_POSTS:
         # ASGITransport normally waits for the whole app lifespan of a request.
         # Here the original route has sent the job ID before its BackgroundTasks finish.
         async def dispatch(scope, receive, send):
@@ -277,7 +283,7 @@ async def call_route(app, tool: Tool, args: dict | BaseModel, request_headers: M
         return _result(504, "tool_timeout", "工具执行超时")
     except Exception:  # noqa: BLE001 - 不向模型回显异常文本、URL、请求头或堆栈
         return _result(502, "internal_request_failed", "本地工具请求失败")
-    return _response_result(tool, response)
+    return _response_result(tool, response, path_args)
 
 
 async def _respond_before_background(app, scope, receive, send):

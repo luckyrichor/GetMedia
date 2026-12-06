@@ -101,6 +101,8 @@ python3 tools/scan_forbidden.py heavy android/app/src/main android/app/src/free 
 
 - 2026-12-06 修复更新。共享解析器支持抖音分享短链。Agent 的音频归档默认抽出 M4A 音轨。会话可重命名，标题按所属账号持久化。管理台精简了完全访问模式的提示。
 
+- 2026-12-06 跨角色验收补齐媒体库播放和下载卡片、格式转换及邀请码原页面入口。批量提取等长任务立即交回任务标识。隔离验收见 `server/tests/test_agent_acceptance.py`，测试覆盖双平台提取、三种模式、概览五项设置及 TTS Worker 协议。
+
 ## 当前进度（2026-12-03）
 
 **接手先看 [docs/HANDOVER.md](docs/HANDOVER.md)**——那份是唯一跟着版本走的现状说明（版本、基线、

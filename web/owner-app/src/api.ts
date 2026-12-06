@@ -645,9 +645,13 @@ export interface AgentConfirmation {
   allow_session: boolean;
 }
 
+export type AgentBrowserAction =
+  | { kind: 'media'; track_id: number; media_type: 'video' | 'audio' }
+  | { kind: 'convert' | 'invites' };
+
 export type AgentBlock =
   | { type: 'tool_use'; id: string; name: string }
-  | { type: 'tool_result'; call_id: string; tool: string; ok: boolean; summary: string }
+  | { type: 'tool_result'; call_id: string; tool: string; ok: boolean; summary: string; browser_action?: AgentBrowserAction }
   | { type: 'question'; question_id: string; text: string; options: string[] };
 
 export interface AgentMessage {

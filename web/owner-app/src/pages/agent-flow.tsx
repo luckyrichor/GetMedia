@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'preact/hooks';
-import type { AgentBlock, AgentConfirmation, AgentDecision } from '../api';
+import { BASE, downloadUrl, mediaUrl, type AgentBlock, type AgentBrowserAction, type AgentConfirmation, type AgentDecision } from '../api';
 
 interface FrameMap {
   message_start: { run_id: string; session_id: string };
@@ -123,11 +123,34 @@ export function AgentQuestion({ block, busy, answer }: {
   </section>;
 }
 
-export function AgentStep({ name, state, summary }: { name: string; state: string; summary?: string }) {
-  return <details class="agent-acts agent-step">
-    <summary>{name} · {state}</summary>
-    {summary && <p class="agent-msg-body">{summary}</p>}
-  </details>;
+export function AgentStep({ name, state, summary, action }: {
+  name: string; state: string; summary?: string; action?: AgentBrowserAction;
+}) {
+  const [player, setPlayer] = useState(false);
+  const [mediaFailed, setMediaFailed] = useState(false);
+  return <div>
+    <details class="agent-acts agent-step">
+      <summary>{name} · {state}</summary>
+      {summary && <p class="agent-msg-body">{summary}</p>}
+    </details>
+    {action?.kind === 'media' && Number.isSafeInteger(action.track_id) && action.track_id > 0 && <>
+      <div class="agent-flow-actions">
+        <button type="button" class="btn btn-ghost small" aria-expanded={player}
+          onClick={() => { setPlayer(!player); setMediaFailed(false); }}>{player ? '关闭播放器' : '打开播放器'}</button>
+        <a class="btn btn-ghost small" href={downloadUrl(action.track_id)}>下载媒体</a>
+      </div>
+      {player && (action.media_type === 'video'
+        ? <video class="agent-tool-video" controls preload="none" src={mediaUrl(action.track_id)} onError={() => setMediaFailed(true)} />
+        : <audio controls preload="none" src={mediaUrl(action.track_id)} onError={() => setMediaFailed(true)} />)}
+      {mediaFailed && <p class="small" role="alert">播放失败。可以到媒体库查看该条目的状态。</p>}
+    </>}
+    {action?.kind === 'convert' && <div class="agent-flow-actions">
+      <a class="btn btn-ghost small" href={`${BASE}/convert`}>打开格式转换</a>
+    </div>}
+    {action?.kind === 'invites' && <div class="agent-flow-actions">
+      <a class="btn btn-ghost small" href={`${BASE}/invites`}>打开邀请码页面</a>
+    </div>}
+  </div>;
 }
 
 /** Render a deliberately small Markdown subset; all text nodes are escaped by Preact. */

@@ -16,7 +16,7 @@ import type { ComponentChildren } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { messageFor } from '@shared/errors';
 import {
-  openAgentStream, ownerApi, type AgentConfirmation, type AgentDecision, type AgentKey,
+  openAgentStream, ownerApi, type AgentBrowserAction, type AgentConfirmation, type AgentDecision, type AgentKey,
   type AgentMode, type AgentStatus, type Conversation, type ConversationDetail,
 } from '../api';
 import { ACTION } from '../labels';
@@ -98,7 +98,7 @@ export function AgentPage() {
   const [pending, setPending] = useState<AgentConfirmation | null>(null);
   const [elapsedConfirmation, setElapsedConfirmation] = useState('');
   const [runId, setRunId] = useState<string | null>(null);
-  const [live, setLive] = useState<{ message: string; text: string; steps: Record<string, { name: string; state: string; summary?: string }> } | null>(null);
+  const [live, setLive] = useState<{ message: string; text: string; steps: Record<string, { name: string; state: string; summary?: string; action?: AgentBrowserAction }> } | null>(null);
   const request = useRef<AbortController | null>(null);
   const selection = useRef(0);
   const initialized = useRef(false);
@@ -252,7 +252,7 @@ export function AgentPage() {
     const controller = new AbortController();
     request.current = controller;
     let target = session;
-    function step(id: string, value: { name: string; state: string; summary?: string }) {
+    function step(id: string, value: { name: string; state: string; summary?: string; action?: AgentBrowserAction }) {
       setLive((current) => current && { ...current, steps: { ...current.steps, [id]: value } });
     }
     try {
@@ -277,7 +277,7 @@ export function AgentPage() {
             step(data.call_id, { name: data.tool, state: '执行中' });
             break;
           case 'tool_end':
-            step(data.call_id, { name: data.tool, state: data.ok ? '完成' : '未执行或失败', summary: data.summary });
+            step(data.call_id, { name: data.tool, state: data.ok ? '完成' : '未执行或失败', summary: data.summary, action: data.browser_action });
             break;
           case 'confirmation_required':
             setPending(data);
@@ -775,7 +775,7 @@ export function AgentPage() {
             {messages.map((m) => {
               const tool = m.blocks?.find((block) => block.type === 'tool_result');
               if (tool?.type === 'tool_result') return <AgentStep key={m.id} name={tool.tool}
-                state={tool.ok ? '完成' : '未执行或失败'} summary={tool.summary} />;
+                state={tool.ok ? '完成' : '未执行或失败'} summary={tool.summary} action={tool.browser_action} />;
               const ask = m.blocks?.find((block) => block.type === 'question');
               if (ask?.type === 'question') return m.id > lastUser
                 ? <AgentQuestion key={m.id} block={ask} busy={busy} answer={(answer) => void send(answer)} />

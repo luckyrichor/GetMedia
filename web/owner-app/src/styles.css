@@ -3318,3 +3318,5 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
   .agent-composer textarea { height: 108px; }
   .agent-hint { display: none; }
 }
+
+.agent-tool-video { display: block; width: min(100%, 32rem); }
