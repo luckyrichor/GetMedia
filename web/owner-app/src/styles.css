@@ -3314,4 +3314,6 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
   .agent-chat-head { flex-wrap: wrap; }
   .agent-chat-title { flex-basis: 100%; }
   .agent-mode { margin-inline-start: 0; }
+  .agent-composer textarea { height: 108px; }
+  .agent-hint { display: none; }
 }
