@@ -126,6 +126,16 @@ class AgentService:
         conv["actions"] = self.list_actions(user_id, cid)
         return conv
 
+    def rename_conversation(self, user_id: str, cid: str, title: str) -> dict:
+        with self.engine.begin() as c:
+            row = c.execute(text(
+                "UPDATE agent_conversations SET title=:title WHERE id=:i AND user_id=:u"
+                " RETURNING id,title,created_at,updated_at"
+            ), {"title": title, "i": cid, "u": user_id}).mappings().first()
+        if row is None:
+            raise AgentError("conversation_not_found", "会话不存在", 404)
+        return dict(row)
+
     def delete_conversation(self, user_id: str, cid: str) -> None:
         self._owned(user_id, cid)
         with self.engine.begin() as c:

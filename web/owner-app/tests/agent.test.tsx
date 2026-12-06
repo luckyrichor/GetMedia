@@ -269,7 +269,7 @@ describe('提取 Agent', () => {
     mount('/agent');
     await until(() => document.querySelector('.agent-conv-del') !== null);
 
-    const del = document.querySelector('.agent-conv-del') as HTMLButtonElement;
+    const del = document.querySelector('.agent-conv-del[aria-label^="删除会话"]') as HTMLButtonElement;
     expect(del.getAttribute('aria-label')).toBe('删除会话「最近 20 条」');
     await click(del);
 
@@ -593,4 +593,32 @@ test('助手文本只渲染安全外链并显示域名，不载入远程图片�
   const link = body?.querySelector('a');
   expect(link?.textContent).toBe('站点 (example.org)');
   expect(link?.getAttribute('rel')).toBe('noopener noreferrer');
+});
+
+test('rename updates the open conversation and reloads the persisted title', async () => {
+  let title = CONV.title;
+  server(ownerRoutes({
+    [STATUS]: { json: statusOf({ streaming: true }) },
+    [CONVS]: () => ({ json: { conversations: [{ ...CONV, title }] } }),
+    'GET /v2/agent/sessions/c_1': () => ({ json: detail({ title }) }),
+    'PATCH /v2/agent/conversations/c_1': () => {
+      title = '提取音频';
+      return { json: { ...CONV, title } };
+    },
+  }));
+  mount('/agent');
+  await until(() => document.querySelector('.agent-chat-title strong')?.textContent === CONV.title);
+  await click(button('重命名'));
+  const input = dialog()?.querySelector('input');
+  expect(input).toBeTruthy();
+  await act(async () => {
+    input!.value = ' 提取音频 ';
+    input!.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await click(button('保存'));
+  await until(() => document.querySelector('.agent-chat-title strong')?.textContent === title && !dialog());
+  expect(calls.find((call) => call.method === 'PATCH')?.body).toEqual({ title: '提取音频' });
+  cleanup();
+  mount('/agent');
+  await until(() => document.querySelector('.agent-chat-title strong')?.textContent === '提取音频');
 });

@@ -3121,6 +3121,7 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
 .agent-conv-item:hover .agent-conv-del,
 .agent-conv-item.on .agent-conv-del,
 .agent-conv-del:focus-visible { opacity: 1; }
+.agent-conv-rename { font-size: 1rem; }
 .agent-conv-del:hover { color: #a4271c; background: var(--surface); }
 @media (prefers-color-scheme: dark) { .agent-conv-del:hover { color: #f0a49c; } }
 /* 触屏没有 hover：别让删除按钮永远隐身 */

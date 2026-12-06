@@ -240,6 +240,7 @@ for _method, _path in (
     ("GET", "/v2/agent/conversations"),
     ("POST", "/v2/agent/conversations"),
     ("GET", "/v2/agent/conversations/{conversation_id}"),
+    ("PATCH", "/v2/agent/conversations/{conversation_id}"),
     ("DELETE", "/v2/agent/conversations/{conversation_id}"),
     ("POST", "/v2/agent/chat"),
     ("GET", "/v2/agent/status"),
@@ -266,7 +267,7 @@ for _method, _path in (
 _SPECS = (
     _Spec("config_owner_read", "GET", "/v2/config/owner", "读取完整版服务端配置与实际上限。", "read", "system"),
     _Spec("extract_resolve", "POST", "/v2/resolve", "解析支持平台的分享文案或作品链接，只读并返回作品元数据。", "read", "extract", body=ResolveBody, untrusted=True, timeout=45),
-    _Spec("extract_create", "POST", "/v2/extract", "创建单个作品提取任务；返回 job_id 后用 job_status 查询。", "write", "extract", body=ExtractBody, long_running=True),
+    _Spec("extract_create", "POST", "/v2/extract", "从完整分享文案或链接创建单个作品提取任务。audio 提取音频，archive 保存实际文件到媒体库。返回 job_id 后用 job_status 查询。", "write", "extract", body=ExtractBody, long_running=True),
     _Spec("extraction_jobs_list", "GET", "/v2/extraction-jobs", "列出当前账号的单个提取任务。", "read", "jobs", untrusted=True),
     _Spec("extraction_job_get", "GET", "/v2/extraction-jobs/{job_id}", "读取一个单个提取任务的状态。", "read", "jobs", untrusted=True),
     _Spec("library_search", "GET", "/v2/tracks", "查询当前账号媒体库，可按媒体类型、同步序号与条数分页。", "read", "library", untrusted=True),

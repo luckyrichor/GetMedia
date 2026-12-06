@@ -39,10 +39,16 @@ _DY_HOST = re.compile(r"(douyin\.com|iesdouyin\.com)", re.I)
 _URL = re.compile(r"https?://[^\s\"'<>]+", re.I)
 _PAGE = re.compile(r"[?&]p=(\d{1,4})", re.I)
 
-# 短链展开的白名单：只有这些主机可以被服务端主动 GET。
-# b23.tv / bili2233.cn 是分享短链；跳转目标是 bilibili.com 系列。
-_SHORT_HOSTS = frozenset({"b23.tv", "bili2233.cn"})
-_REDIRECT_HOSTS = frozenset({"b23.tv", "bili2233.cn", "bilibili.com", "www.bilibili.com", "m.bilibili.com"})
+# 短链仅可跳到同平台的已知主机；只有短链域名会收到 GET。
+_BILI_SHORT = frozenset({"b23.tv", "bili2233.cn"})
+_DOUYIN_SHORT = frozenset({"v.douyin.com", "v.iesdouyin.com"})
+_SHORT_HOSTS = _BILI_SHORT | _DOUYIN_SHORT
+_REDIRECT_HOSTS = {
+    **dict.fromkeys(_BILI_SHORT, _BILI_SHORT | {"bilibili.com", "www.bilibili.com", "m.bilibili.com"}),
+    **dict.fromkeys(_DOUYIN_SHORT, _DOUYIN_SHORT | {
+        "douyin.com", "www.douyin.com", "www.iesdouyin.com", "iesdouyin.com",
+    }),
+}
 
 
 def _host_of(url: str) -> str:
@@ -55,18 +61,23 @@ def _page_of(text: str) -> int:
 
 
 def expand_short_link(url: str, client_factory, *, timeout: float = 10.0, max_hops: int = 5) -> str:
-    """跟随 302 展开 b23.tv / bili2233.cn 短链，带 SSRF 防护。
+    """跟随重定向展开 B 站或抖音短链，带 SSRF 防护。
 
     限制：只允许白名单主机、只允许 http/https 且端口是 80/443、最多 5 跳；
     任何一跳跳到白名单外都中止（不会去请求内网地址）。失败抛 ResolveError。
     """
     cur = url
+    allowed = _REDIRECT_HOSTS.get(_host_of(url), frozenset())
     for _ in range(max_hops + 1):
-        parts = urlsplit(cur)
-        host = (parts.hostname or "").lower()
-        if parts.scheme not in ("http", "https") or host not in _REDIRECT_HOSTS:
-            raise ResolveError("unsupported_link", "短链跳转到了不受信任的地址", 400)
-        if parts.port not in (None, 80, 443):
+        try:
+            parts = urlsplit(cur)
+            host = (parts.hostname or "").lower()
+            valid = (parts.scheme in ("http", "https") and host in allowed
+                     and parts.port in (None, 80, 443)
+                     and parts.username is None and parts.password is None)
+        except ValueError:
+            valid = False
+        if not valid:
             raise ResolveError("unsupported_link", "短链跳转到了不受信任的地址", 400)
         if host not in _SHORT_HOSTS:
             return cur  # 已经展开到真地址，不再真的去抓视频页
@@ -172,19 +183,18 @@ class MediaResolver:
 
     # ---------- 解析 ----------
     def expand(self, text: str) -> str:
-        """分享文案里如果带 b23.tv 短链，先展开成真地址；其他情况原样返回。"""
-        m = _URL.search(text or "")
-        if not m:
-            return text
-        raw = m.group(0).rstrip(".,;)]}")
-        if _host_of(raw) not in _SHORT_HOSTS:
-            return text
-        try:
-            final = expand_short_link(raw, self._client_factory)
-        except (ResolveError, httpx.HTTPError) as exc:
-            log.warning("短链展开失败：%s", getattr(exc, "code", type(exc).__name__))
-            return text  # 展开失败不致命：交给 sniff 报 unsupported_link
-        return text.replace(m.group(0), final, 1)
+        """展开分享文案中的第一个已知短链。"""
+        for match in _URL.finditer(text or ""):
+            raw = match.group(0).rstrip(".,;:!?)）】」》]}，。！")
+            try:
+                if _host_of(raw) not in _SHORT_HOSTS:
+                    continue
+                final = expand_short_link(raw, self._client_factory)
+            except (ResolveError, httpx.HTTPError, ValueError) as exc:
+                log.warning("短链展开失败：%s", getattr(exc, "code", type(exc).__name__))
+                continue
+            return text[:match.start()] + final + text[match.start() + len(raw):]
+        return text
 
     def resolve(self, text: str, *, media_type: str = "video", user_id: str | None = None) -> ResolvedMedia:
         expanded = self.expand(text)

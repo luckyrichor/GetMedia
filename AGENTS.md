@@ -99,6 +99,8 @@ python3 tools/scan_forbidden.py heavy android/app/src/main android/app/src/free 
 - 服务端 schema v32 增加运行、确认、工具审计及按模型用量。工具调用经过现有业务路由与当前用户鉴权，反馈原文在独立的无工具请求中总结。Android 使用原 JSON 对话和动作协议。
 - 联调入口为 `server/getmedia/agent_runtime.py`、`agent_tools.py` 与 `web/owner-app/src/pages/agent.tsx`。本地端到端用例见 `server/tests/test_agent_runtime.py`，模型网络及执行器见 `server/tests/test_agent_exec.py`。发布流程及剩余验证见 [HANDOVER](docs/HANDOVER.md#611-网页-agent-工具调用2026-12-06)。
 
+- 2026-12-06 修复更新。共享解析器支持抖音分享短链。Agent 的音频归档默认抽出 M4A 音轨。会话可重命名，标题按所属账号持久化。管理台精简了完全访问模式的提示。
+
 ## 当前进度（2026-12-03）
 
 **接手先看 [docs/HANDOVER.md](docs/HANDOVER.md)**——那份是唯一跟着版本走的现状说明（版本、基线、

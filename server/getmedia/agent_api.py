@@ -21,6 +21,11 @@ class ConversationBody(BaseModel):
     title: str = Field("", max_length=80)
 
 
+class RenameConversationBody(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    title: str = Field(min_length=1, max_length=80)
+
+
 class ChatBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     message: str = Field(min_length=1, max_length=MAX_MESSAGE)
@@ -111,6 +116,13 @@ def register(app, guard, engine, clock, *, media=None, creator_jobs=None, brain=
     def get_conversation(conversation_id: str, ctx: AuthCtx = Depends(guard)):
         try:
             return service.get_conversation(ctx.user_id, conversation_id)
+        except AgentError as exc:
+            _err(exc)
+
+    @app.patch("/v2/agent/conversations/{conversation_id}")
+    def rename_conversation(conversation_id: str, body: RenameConversationBody, ctx: AuthCtx = Depends(guard)):
+        try:
+            return service.rename_conversation(ctx.user_id, conversation_id, body.title)
         except AgentError as exc:
             _err(exc)
 

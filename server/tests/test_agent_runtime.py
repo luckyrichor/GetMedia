@@ -263,3 +263,16 @@ def test_real_admin_lookup_and_confirmed_mutation(open_reg):
     assert event(events, "tool_end")["ok"]
     row = open_reg.client.get("/v2/admin/accounts", params={"uid": account["id"]}, headers=hdr(admin)).json()
     assert [item["tier"] for item in row["items"]] == ["full"]
+
+
+def test_rename_conversation_persists_and_checks_owner(open_reg):
+    owner = make_owner(open_reg)
+    other = make_owner(open_reg, "other_owner")
+    sid = new(open_reg, owner)
+    path = f"/v2/agent/conversations/{sid}"
+    assert open_reg.client.patch(path, headers=hdr(other), json={"title": "其他标题"}).status_code == 404
+    assert open_reg.client.patch(path, headers=hdr(owner), json={"title": "   "}).status_code == 422
+    response = open_reg.client.patch(path, headers=hdr(owner), json={"title": "  我的音频  "})
+    assert response.json()["title"] == "我的音频"
+    assert session(open_reg, owner, sid).json()["title"] == "我的音频"
+    assert open_reg.client.get("/v2/agent/conversations", headers=hdr(owner)).json()["conversations"][0]["title"] == "我的音频"

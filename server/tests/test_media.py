@@ -826,3 +826,26 @@ def test_sync_resets_when_client_watermark_is_ahead_of_server(menv):
     normal = menv.client.get(f"/v2/sync?since_seq={ahead['next_seq']}",
                              headers=hdr(menv.token)).json()
     assert normal["items"] == []
+
+
+def test_douyin_audio_archive_extracts_audio_from_mp4(menv, monkeypatch):
+    from dataclasses import replace
+
+    original = menv.resolver.resolve
+    monkeypatch.setattr(menv.resolver, "resolve", lambda *a, **kw: replace(
+        original(*a, **kw), platform="douyin", video_id="1234567890123456789", ext="mp4"))
+    conversions = []
+
+    def convert(source, destination, fmt):
+        assert destination.suffix == ".m4a"
+        conversions.append(fmt)
+        destination.write_bytes(source.read_bytes())
+
+    monkeypatch.setattr("getmedia.media_api.creator_formats.convert", convert)
+    created = extract(menv, storage="archive", media_type="audio", text="https://v.douyin.com/sample/")
+    assert created.status_code == 202
+    job = menv.client.get(f"/v2/extraction-jobs/{created.json()['id']}", headers=hdr(menv.token)).json()
+    assert job["status"] == "done"
+    assert conversions == ["m4a"]
+    track = menv.client.get(f"/v2/tracks/{job['track_id']}", headers=hdr(menv.token)).json()
+    assert track["storage"] == "archive" and track["media_type"] == "audio" and track["has_file"]

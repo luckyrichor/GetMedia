@@ -108,6 +108,9 @@ export function AgentPage() {
   const [convsOpen, setConvsOpen] = useState(false);
 
   // 删除会话的确认框
+  const [rename, setRename] = useState<{ id: string; title: string } | null>(null);
+  const [renameBusy, setRenameBusy] = useState(false);
+  const [renameError, setRenameError] = useState('');
   const [dropConv, setDropConv] = useState<Conversation | null>(null);
 
   // 密钥两弹窗：我的密钥 / 添加 API Key
@@ -377,6 +380,27 @@ export function AgentPage() {
     }
   }
 
+  function startRename(conversation: Conversation) {
+    setRenameError('');
+    setRename({ id: conversation.id, title: conversation.title });
+  }
+
+  async function saveTitle() {
+    if (!rename || !rename.title.trim() || renameBusy) return;
+    setRenameBusy(true);
+    setRenameError('');
+    try {
+      const saved = await ownerApi.renameConversation(rename.id, rename.title.trim());
+      setConvs((current) => current.map((item) => item.id === saved.id ? { ...item, title: saved.title } : item));
+      setDetail((current) => current?.id === saved.id ? { ...current, title: saved.title } : current);
+      setRename(null);
+    } catch (e) {
+      setRenameError(messageFor(e));
+    } finally {
+      setRenameBusy(false);
+    }
+  }
+
   async function confirmDropConv(c: Conversation) {
     setBusy(true);
     setPageErr('');
@@ -622,6 +646,11 @@ export function AgentPage() {
               <span class="agent-conv-title" title={c.title || undefined}>{c.title || '未命名'}</span>
               <span class="agent-conv-time">{relTime(c.updated_at)}</span>
             </button>
+            <button type="button" class="agent-conv-del agent-conv-rename" disabled={busy}
+                    aria-label={`重命名会话「${c.title || '未命名'}」`}
+                    title="重命名会话" onClick={() => startRename(c)}>
+              <span aria-hidden="true">✎</span>
+            </button>
             <button type="button" class="agent-conv-del" disabled={busy}
                     aria-label={`删除会话「${c.title || '未命名'}」`}
                     title="删除会话"
@@ -692,7 +721,7 @@ export function AgentPage() {
       )}
 
       {status?.streaming && mode === 'full_access' && <div class="agent-full-access">
-        完全访问：Agent 的所有操作（含账号、限额、删除等高危操作）将不再询问确认，仅受账号等级限制。请确认你清楚后果。
+        完全访问：Agent 的所有操作将不再询问确认，请慎重选择。
       </div>}
 
       <div class="agent-main">
@@ -702,7 +731,11 @@ export function AgentPage() {
           <div class="agent-chat-head">
             <div class="agent-chat-title">
               <strong>{detail?.title || (curId ? '会话' : '新对话')}</strong>
-              {detail && <span class="agent-chat-meta">最后更新 {fmtTime(detail.updated_at)}</span>}
+              {detail && <>
+                <button type="button" class="text-btn small" disabled={busy}
+                        onClick={() => startRename(detail)}>重命名</button>
+                <span class="agent-chat-meta">最后更新 {fmtTime(detail.updated_at)}</span>
+              </>}
             </div>
             {status?.streaming && <div class={mode === 'full_access' ? 'agent-mode danger' : 'agent-mode'}>
               <Select ariaLabel="Agent 操作模式" value={mode} options={MODES}
@@ -1002,6 +1035,22 @@ export function AgentPage() {
       )}
 
       {/* 删除会话 / 删除密钥：两个都用页面内确认框，不碰原生 confirm */}
+      {rename && (
+        <Modal title="重命名会话" onClose={() => { if (!renameBusy) setRename(null); }} closeIcon>
+          <form onSubmit={(e) => { e.preventDefault(); void saveTitle(); }}>
+            <label class="field">
+              <span>会话标题</span>
+              <input type="text" value={rename.title} maxLength={80} required autoFocus disabled={renameBusy}
+                     onInput={(e) => setRename({ id: rename.id, title: e.currentTarget.value })} />
+            </label>
+            {renameError && <div class="alert warn" role="alert">{renameError}</div>}
+            <div class="agent-form-actions">
+              <button type="button" class="btn btn-ghost" disabled={renameBusy} onClick={() => setRename(null)}>取消</button>
+              <button type="submit" class="btn" disabled={renameBusy || !rename.title.trim()}>保存</button>
+            </div>
+          </form>
+        </Modal>
+      )}
       {dropConv && (
         <ConfirmDialog title="删除会话" danger confirmText="删除" busy={busy}
                        maskClose={false} closeIcon

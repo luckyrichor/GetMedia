@@ -359,6 +359,10 @@ def register(app, guard, engine, clock, *, resolver=None, store: MediaStore | No
                              error_detail="解析失败，请稍后重试", finished_at=store.now())
             return
 
+        if m.platform == "douyin" and media_type == "audio" and target_fmt == "source" and m.ext == "mp4":
+            # 抖音提供带画面的 MP4 直链。请求音频成品时，默认抽出音轨。
+            target_fmt = creator_formats.defaults_for("audio")[0]
+
         # 标题与上传者先落库：列表里要能看出这是谁的作品，后面失败了也留着
         store.job_update(job_id, platform=m.platform, video_id=m.video_id,
                          title=(m.title or "")[:300] or None,
@@ -421,7 +425,7 @@ def register(app, guard, engine, clock, *, resolver=None, store: MediaStore | No
         src_path, _n, _s = store.write_atomic(base, f"{track['id']}-{m.video_id}.src",
                                               iter_source(resolver, source))
         # 先转到 .part，成功了再换上去：转失败时同名旧文件还在（库里还指着它）
-        part = base / f"{filename}.part"
+        part = base / f"{Path(filename).stem}.part.{ext}"
         try:
             creator_formats.convert(src_path, part, target_fmt)
             nbytes = part.stat().st_size

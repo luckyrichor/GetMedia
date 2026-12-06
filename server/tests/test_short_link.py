@@ -103,3 +103,36 @@ def test_short_link_that_cannot_expand_reports_unsupported(monkeypatch):
     with pytest.raises(ResolveError) as e:
         resolver.resolve("分享 https://b23.tv/AbCdEf")
     assert e.value.code == "unsupported_link"
+
+
+@pytest.mark.parametrize("host", ["v.douyin.com", "v.iesdouyin.com"])
+def test_douyin_share_resolves_audio(host, monkeypatch):
+    from getmedia.extractor import ResolvedMedia
+
+    seen = []
+    def handler(request):
+        seen.append(request.url.host)
+        return httpx.Response(302, headers={
+            "location": "https://www.iesdouyin.com/share/video/1234567890123456789/",
+        })
+
+    resolver = _resolver(handler)
+    def resolve_media(video_id, *, media_type, user_id):
+        assert (video_id, media_type, user_id) == ("1234567890123456789", "audio", "user1")
+        return ResolvedMedia("douyin", video_id, "分享作品", None, ())
+    monkeypatch.setattr(resolver, "_resolve_douyin", resolve_media)
+    media = resolver.resolve(f"复制打开抖音，看看【作品】 https://{host}/sample/ :3pm 04/23",
+                             media_type="audio", user_id="user1")
+    assert media.title == "分享作品"
+    assert seen == [host]
+
+
+def test_douyin_short_redirect_cannot_cross_platform():
+    seen = []
+    def handler(request):
+        seen.append(request.url.host)
+        return httpx.Response(302, headers={"location": "https://b23.tv/sample"})
+    with pytest.raises(ResolveError, match="不受信任"):
+        expand_short_link(
+            "https://v.douyin.com/sample/", lambda **kw: httpx.Client(transport=httpx.MockTransport(handler), **kw))
+    assert seen == ["v.douyin.com"]

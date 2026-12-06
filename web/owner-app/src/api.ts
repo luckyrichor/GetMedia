@@ -1312,6 +1312,8 @@ export const ownerApi = {
     api.request<{ ok: boolean }>('POST', `/v2/agent/runs/${encodeURIComponent(id)}/abort`, {}),
   newConversation: (title: string) =>
     api.request<Conversation>('POST', '/v2/agent/conversations', { title }),
+  renameConversation: (id: string, title: string) =>
+    api.request<Conversation>('PATCH', `/v2/agent/conversations/${encodeURIComponent(id)}`, { title }),
   dropConversation: (id: string) =>
     api.request<void>('DELETE', `/v2/agent/conversations/${encodeURIComponent(id)}`),
   chat: (message: string, conversation_id?: string | null) =>

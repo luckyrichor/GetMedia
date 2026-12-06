@@ -504,3 +504,5 @@ sqlite3 "file:路径.db?mode=ro&immutable=1" "…"
 - `agent_policy.py` 与 `agent_runtime.py` 管理三种模式、范围批准、到期、拒绝和中止。SSE 交互在 `pages/agent-flow.tsx`。任务通过 `job_status` 及流事件显示状态。模型输出整段核查后再显示。
 - 网关支持 OpenAI 兼容工具。未知模型在首个带工具请求中识别能力，显式不支持时降级，结果缓存 24 小时。可通过 `GETMEDIA_LLM_STRICT_MODELS` 为已验证的服务端模型启用兼容 schema 的严格模式。访问模型前固定校验后的连接 IP，保留原域名 TLS 验证。
 - 部署先更新 API，核对 schema v32 和健康检查，再切换管理台入口文件。此次只需要 API 重启及 owner-app 构建，不涉及 Android、公开站或 Nginx 配置。核验使用 pytest、`tools/permission_matrix.py`、网页测试与首包检查，及 Chromium 390px、1280px 的确认恢复和提问。
+
+本轮修复。共享解析器支持抖音分享短链。Agent 的音频归档默认抽出 M4A 音轨。会话可重命名，标题按所属账号持久化。管理台精简了完全访问模式的提示。
