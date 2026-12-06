@@ -6,7 +6,7 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { act } from 'preact/test-utils';
 import {
-  button, calls, cleanup, click, mount, ownerRoutes, server, text, until,
+  button, calls, choose, cleanup, click, mount, ownerRoutes, server, text, until,
 } from './harness';
 
 const STATUS = 'GET /v2/agent/status';
@@ -86,7 +86,7 @@ describe('提取 Agent', () => {
     mount('/agent');
     await until(() => document.querySelector('.agent-bar') !== null);
 
-    expect(text()).toContain('提取 Agent');
+    expect(document.querySelector('.agent-head h1')?.textContent).toBe('Agent');
     expect(text()).toContain('模型');           // 应答引擎小标签
     expect(text()).toContain('今日 3 / 200');
     expect(keyBtn().textContent).toContain('服务器默认');
@@ -330,10 +330,10 @@ describe('提取 Agent', () => {
     const send = composer.querySelector('button.agent-send') as HTMLButtonElement;
     expect(area).not.toBeNull();
     expect(send).not.toBeNull();
-    expect(area.getAttribute('rows')).toBe('4');
-    // 高度靠样式里的 min-height（≈4 行）撑着，不靠 rows 撑；jsdom 不解析这份样式表，
+    expect(area.getAttribute('rows')).toBe('3');
+    // 高度靠样式里的 min-height撑着，不靠 rows 撑；jsdom 不解析这份样式表，
     // 实际高度与「没有拖拽手柄」由浏览器截图验收（见汇报里的截图）
-    expect(area.getAttribute('rows')).toBe('4');
+    expect(area.getAttribute('rows')).toBe('3');
     expect(area.getAttribute('maxlength')).toBe('4000');
     expect(send.disabled).toBe(true);
     expect(area.getAttribute('placeholder')).toBe('说一句你要什么…');
@@ -541,4 +541,56 @@ describe('提取 Agent', () => {
     await click(document.querySelector('.agent-conv-pop .agent-conv-main')!);
     await until(() => document.querySelector('.agent-conv-pop') === null);
   });
+});
+
+test('刷新恢复确认卡，允许后通过 SSE 恢复并更新会话', async () => {
+  let resumed = false;
+  const pending = {
+    confirmation_id: 'cf_1', tool: 'admin_account_tier_set', args: { body: { tier: 'full' } },
+    targets: { 'path.uid': 'sample_user' }, risk: 'high', notices: ['target_from_untrusted'],
+    expires_at: Math.floor(Date.now() / 1000) + 300, allow_session: false,
+  };
+  const done = 'event: message_start\ndata: {"run_id":"r_1","session_id":"c_1"}\n\n'
+    + 'event: message_stop\ndata: {"status":"done"}\n\n';
+  server(ownerRoutes({
+    [STATUS]: { json: statusOf({ streaming: true }) },
+    [CONVS]: { json: { conversations: [CONV] } },
+    'GET /v2/agent/sessions/c_1': () => ({ json: detail({
+      mode: 'full_access', pending_confirmation: resumed ? null : pending, active_run: resumed ? null : 'r_1',
+    }) }),
+    'PUT /v2/agent/sessions/c_1/mode': { json: { mode: 'confirm_each' } },
+    'POST /v2/agent/confirmations/cf_1': () => {
+      resumed = true;
+      return { raw: done, headers: { 'Content-Type': 'text/event-stream' } };
+    },
+  }));
+  mount('/agent');
+  await until(() => text().includes('sample_user'));
+  expect(text()).toContain('目标没有出现在你发送的话里');
+  expect(text()).toContain('完全访问：Agent 的所有操作');
+  expect(text()).not.toContain('会话内同类免确认');
+  await choose('Agent 操作模式', '逐项确认');
+  await until(() => !text().includes('完全访问：Agent 的所有操作'));
+  await click(button('允许'));
+  await until(() => resumed && !document.querySelector('.agent-confirmation'));
+  expect(calls.find((call) => call.path.endsWith('/cf_1'))?.body).toEqual({ decision: 'allow', reason: '' });
+});
+
+test('助手文本只渲染安全外链并显示域名，不载入远程图片或 HTML', async () => {
+  server(ownerRoutes({
+    [STATUS]: { json: statusOf({ streaming: true }) },
+    [CONVS]: { json: { conversations: [CONV] } },
+    'GET /v2/agent/sessions/c_1': { json: detail({ messages: [{
+      id: 1, role: 'assistant', created_at: CONV.created_at, meta: {},
+      content: '[站点](https://example.org/view) ![预览](https://example.net/view.png) <img src=x> **重点**',
+    }] }) },
+  }));
+  mount('/agent');
+  await until(() => text().includes('重点'));
+  const body = document.querySelector('.agent-msg-body');
+  expect(body?.querySelector('img')).toBeNull();
+  expect(body?.querySelectorAll('a')).toHaveLength(1);
+  const link = body?.querySelector('a');
+  expect(link?.textContent).toBe('站点 (example.org)');
+  expect(link?.getAttribute('rel')).toBe('noopener noreferrer');
 });

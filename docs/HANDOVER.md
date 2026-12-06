@@ -1,8 +1,10 @@
 # GetMedia 接手说明（面向下一个 Agent）
 
-写于 2026-11-27，最后更新 2026-12-03。`feature/tts-windows-worker` 已 squash 合入 `main`，TTS 目标流水线
+写于 2026-11-27，最后更新 2026-12-06。`feature/tts-windows-worker` 已 squash 合入 `main`，TTS 目标流水线
 （翻唱 / 训练 / 模型下载）也已合入。生产服务端为 release `20261203-admin-legal-357e64c`（源提交 `357e64c`，
 schema 30）。源提交 SHA 见发布记录 `DEPLOY-SOURCE`。
+
+当前源码已进入 Agent 工具调用阶段，数据库迁移到 v32，详见 §6.11。上方版本是历史基线，具体发布记录见本机交接记录。
 
 本文件是**接手入口**，只讲"怎么接着干"。历史流水账在 `docs/STATUS.local.md`（本机，不入库），
 方案与契约在 `docs/PLAN.md` / `docs/contracts/`。**旧文档与本文件冲突时，以本文件为准。**
@@ -493,3 +495,12 @@ sqlite3 "file:路径.db?mode=ro&immutable=1" "…"
 - [ ] 确认这次改动属于 §4 的哪一类，**按对应流程走完整套**，不要只改代码不部署。
 - [ ] 改完在 `docs/STATUS.local.md` 顶部补一节（起因/改动/部署/验证），并提交。
 - [ ] 用户问到"某功能有没有"时，先读代码确认，不要凭历史文档回答——旧文档滞后很多。
+
+
+### 6.11 网页 Agent 工具调用（2026-12-06）
+
+- owner-app 的 Agent 通过 `Accept: text/event-stream` 选择新对话协议，原 JSON 协议兼容现有客户端。完整会话含模式、工具历史和待确认记录。每用户一个流式运行，预算为 8 轮、12,000 输出 token、120 秒执行时间。挂起确认期间计时暂停。
+- `agent_tools.py` 显式登记业务工具并检查路由等级。文件字节传输、凭据、签发会话及 Agent 自管理走原功能页面。`agent_exec.py` 只经本进程 ASGI 转发。管理员账号目标由现有账号查询接口解析，来自外部内容的目标必须确认。
+- `agent_policy.py` 与 `agent_runtime.py` 管理三种模式、范围批准、到期、拒绝和中止。SSE 交互在 `pages/agent-flow.tsx`。任务通过 `job_status` 及流事件显示状态。模型输出整段核查后再显示。
+- 网关支持 OpenAI 兼容工具。未知模型在首个带工具请求中识别能力，显式不支持时降级，结果缓存 24 小时。可通过 `GETMEDIA_LLM_STRICT_MODELS` 为已验证的服务端模型启用兼容 schema 的严格模式。访问模型前固定校验后的连接 IP，保留原域名 TLS 验证。
+- 部署先更新 API，核对 schema v32 和健康检查，再切换管理台入口文件。此次只需要 API 重启及 owner-app 构建，不涉及 Android、公开站或 Nginx 配置。核验使用 pytest、`tools/permission_matrix.py`、网页测试与首包检查，及 Chromium 390px、1280px 的确认恢复和提问。

@@ -170,6 +170,7 @@ class Settings:
     llm_api_key: str = ""
     llm_base_url: str = "https://ark.cn-beijing.volces.com/api/v3"
     llm_models: tuple = ()
+    llm_strict_models: tuple = ()
     llm_timeout: float = 35.0
     llm_max_tokens: int = 700
     llm_daily_cap: int = 200
@@ -307,6 +308,7 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
         llm_api_key=env.get("GETMEDIA_LLM_API_KEY", ""),
         llm_base_url=env.get("GETMEDIA_LLM_BASE_URL", "https://ark.cn-beijing.volces.com/api/v3"),
         llm_models=tuple(m.strip() for m in env.get("GETMEDIA_LLM_MODELS", "").split(",") if m.strip()),
+        llm_strict_models=tuple(m.strip() for m in env.get("GETMEDIA_LLM_STRICT_MODELS", "").split(",") if m.strip()),
         llm_timeout=float(_int_env(env, "GETMEDIA_LLM_TIMEOUT", 35, 5, 300)),
         llm_max_tokens=_int_env(env, "GETMEDIA_LLM_MAX_TOKENS", 700, 64, 8192),
         llm_daily_cap=_int_env(env, "GETMEDIA_LLM_DAILY_CAP", 200, 0, 100000),

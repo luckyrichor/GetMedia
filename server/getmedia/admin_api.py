@@ -95,9 +95,12 @@ def register(app: FastAPI, require_admin, engine: Engine, svc: AccountService, c
                       status: str = "", expiry: str = "", created_from: Optional[int] = None,
                       created_to: Optional[int] = None, has_data: Optional[int] = None,
                       sort: str = "created_at", order: str = "desc",
-                      page: int = 1, size: int = 50):
+                      page: int = 1, size: int = 50, uid: str = ""):
         now = svc.now()
         where, params = [], {"now": now}
+        if uid:
+            where.append("id = :uid")
+            params["uid"] = uid
         if q.strip():
             where.append("login_name LIKE :q")
             params["q"] = f"%{normalize_login_name(q.strip())[:64]}%"

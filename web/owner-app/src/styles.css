@@ -3057,7 +3057,7 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
 
 /* ---- 引擎条：密钥 / 模型 / 添加 ---- */
 .agent-bar {
-  display: flex; align-items: center; gap: 10px;
+  flex: none; display: flex; align-items: center; gap: 10px;
   min-height: 60px; padding: 10px 12px;
   background: var(--surface); border: 1px solid var(--line); border-radius: 12px;
 }
@@ -3196,9 +3196,9 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
 .agent-composer textarea {
   display: block; width: 100%; min-height: 118px; max-height: 240px;
   /* 右侧给按钮让位：文字再长也不会钻到按钮底下 */
-  padding: 10px 88px 12px 12px; line-height: 1.6; resize: none;
+  padding: 10px 12px 55px; line-height: 1.6; resize: none;
 }
-.agent-send { position: absolute; right: 12px; bottom: 12px; }
+.agent-composer-buttons { position: absolute; right: 10px; bottom: 8px; display: flex; gap: 8px; }
 .agent-hint { margin: 6px 2px 0; font-size: 0.78rem; color: var(--muted); }
 .agent-composer-err { margin: 0 0 8px; }
 
@@ -3272,7 +3272,7 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
   .agent-bar-add { flex: 1 1 100%; margin-left: 0; justify-content: center; }
   .agent-msg { max-width: 94%; }
   .agent-msg.user { max-width: 90%; }
-  .agent-composer textarea { padding-right: 84px; }
+  .agent-composer textarea { min-height: 100px; }
 }
 
 /* 自绘下拉的搜索框（只有 Select searchable 且候选 >10 时出现，目前只有 Agent 页用） */
@@ -3283,3 +3283,35 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
 }
 .select-search:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .select-none { padding: 8px 9px; font-size: 0.9rem; color: var(--muted); }
+
+/* Agent tool runs */
+.agent-mode { margin-inline-start: auto; flex: 0 0 auto; }
+.agent-mode .select-trigger { min-width: 7rem; }
+.agent-full-access, .agent-mode.danger .select-trigger { color: var(--danger, #b42318); }
+.agent-full-access { flex: none; font-size: 0.875rem; overflow-wrap: anywhere; }
+@media (prefers-color-scheme: dark) {
+  .agent-full-access, .agent-mode.danger .select-trigger { color: #f0a49c; }
+}
+.agent-confirmation {
+  flex: none; align-self: stretch;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+  overflow-wrap: anywhere;
+}
+.agent-confirmation.expired { opacity: .65; }
+.agent-confirmation p { margin: 8px 0; }
+.agent-parameters { margin: 8px 0; }
+.agent-parameters div { display: grid; grid-template-columns: minmax(0, 5.5rem) minmax(0, 1fr); gap: 8px; }
+.agent-parameters dd { margin: 0; }
+.agent-flow-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; }
+.agent-flow-actions input { min-width: 0; flex: 1 1 12rem; }
+.agent-flow-actions .btn { white-space: normal; text-align: start; }
+.agent-step { width: fit-content; max-width: 100%; overflow-wrap: anywhere; }
+.agent-step p { max-height: 12rem; overflow-y: auto; }
+@media (max-width: 540px) {
+  .agent-chat-head { flex-wrap: wrap; }
+  .agent-chat-title { flex-basis: 100%; }
+  .agent-mode { margin-inline-start: 0; }
+}

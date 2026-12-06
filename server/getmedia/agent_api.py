@@ -3,11 +3,14 @@ from __future__ import annotations
 
 from typing import Literal
 
-from fastapi import Depends, Response
+from fastapi import Depends, Request, Response
+from fastapi.responses import StreamingResponse
+from starlette.concurrency import run_in_threadpool
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from .agent import MAX_DIAGNOSTIC, MAX_MESSAGE, AgentError, AgentService
+from .agent_runtime import AgentRuntime
 from .agent_keys import PROVIDERS, KeyInputError, ModelFetchError
 from .errors import ApiError
 from .service import AuthCtx
@@ -22,6 +25,18 @@ class ChatBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     message: str = Field(min_length=1, max_length=MAX_MESSAGE)
     conversation_id: str | None = Field(None, max_length=40)
+    session_id: str | None = Field(None, max_length=40)
+
+
+class ModeBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    mode: Literal["confirm_each", "autonomous", "full_access"]
+
+
+class ConfirmationBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    decision: Literal["allow", "allow_session", "deny"]
+    reason: str = Field("", max_length=500)
 
 
 class MemoryBody(BaseModel):
@@ -68,10 +83,18 @@ class ModelChoiceBody(BaseModel):
 
 
 def register(app, guard, engine, clock, *, media=None, creator_jobs=None, brain=None,
-             model=None, keys=None) -> AgentService:
+             model=None, keys=None, ip_of=None) -> AgentService:
     service = AgentService(engine, app.state.settings, clock, brain=brain, media=media,
                            creator_jobs=creator_jobs, model=model, keys=keys)
     app.state.agent = service
+    runtime = AgentRuntime(app, service)
+    app.state.agent_runtime = runtime
+
+    def stream(request, rid):
+        headers = {"X-GetMedia-Session": request.headers.get("X-GetMedia-Session") or
+                   request.cookies["__Secure-gm_session"], "_agent_ip": ip_of(request) if ip_of else ""}
+        return StreamingResponse(runtime.events(rid, headers), media_type="text/event-stream",
+                                 headers={"X-Accel-Buffering": "no"})
 
     def _err(exc: AgentError) -> None:
         raise ApiError(exc.status, exc.code, exc.detail) from exc
@@ -93,24 +116,46 @@ def register(app, guard, engine, clock, *, media=None, creator_jobs=None, brain=
 
     @app.delete("/v2/agent/conversations/{conversation_id}", status_code=204)
     def delete_conversation(conversation_id: str, ctx: AuthCtx = Depends(guard)):
-        try:
-            service.delete_conversation(ctx.user_id, conversation_id)
-        except AgentError as exc:
-            _err(exc)
+        runtime.drop(ctx.user_id, conversation_id)
         return Response(status_code=204)
 
     @app.post("/v2/agent/chat")
-    def chat(body: ChatBody, ctx: AuthCtx = Depends(guard)):
+    async def chat(body: ChatBody, request: Request, ctx: AuthCtx = Depends(guard)):
         try:
-            return service.chat(ctx.user_id, body.message, conversation_id=body.conversation_id,
-                                tier=ctx.tier)
+            sid = body.session_id or body.conversation_id
+            if body.session_id or "text/event-stream" in request.headers.get("accept", ""):
+                rid = runtime.start(ctx.user_id, sid, body.message)
+                return stream(request, rid)
+            return await run_in_threadpool(service.chat, ctx.user_id, body.message,
+                                           conversation_id=sid, tier=ctx.tier)
         except AgentError as exc:
             _err(exc)
+
+    @app.get("/v2/agent/sessions/{session_id}")
+    def agent_session(session_id: str, ctx: AuthCtx = Depends(guard)):
+        return runtime.session(ctx.user_id, session_id)
+
+    @app.put("/v2/agent/sessions/{session_id}/mode")
+    def agent_mode(session_id: str, body: ModeBody, ctx: AuthCtx = Depends(guard)):
+        return runtime.mode(ctx.user_id, session_id, body.mode)
+
+    @app.post("/v2/agent/confirmations/{confirmation_id}")
+    async def agent_confirmation(confirmation_id: str, body: ConfirmationBody, request: Request,
+                                 ctx: AuthCtx = Depends(guard)):
+        try:
+            rid = runtime.confirm(ctx.user_id, confirmation_id, body.decision, body.reason)
+            return stream(request, rid)
+        except AgentError as exc:
+            _err(exc)
+
+    @app.post("/v2/agent/runs/{run_id}/abort")
+    def agent_abort(run_id: str, ctx: AuthCtx = Depends(guard)):
+        return runtime.abort(ctx.user_id, run_id)
 
     @app.get("/v2/agent/status")
     def agent_status(ctx: AuthCtx = Depends(guard)):
         """模型是否生效、今天用了几次、额度口径与当前选择——不含密钥、不含模型原文。"""
-        return service.status(ctx.user_id, ctx.tier)
+        return {**service.status(ctx.user_id, ctx.tier), "streaming": True}
 
     # ---------- 用户自带的模型密钥 ----------
     def _key_store():

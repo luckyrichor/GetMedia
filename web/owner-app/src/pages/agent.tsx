@@ -16,9 +16,11 @@ import type { ComponentChildren } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { messageFor } from '@shared/errors';
 import {
-  ownerApi, type AgentKey, type AgentStatus, type Conversation, type ConversationDetail,
+  openAgentStream, ownerApi, type AgentConfirmation, type AgentDecision, type AgentKey,
+  type AgentMode, type AgentStatus, type Conversation, type ConversationDetail,
 } from '../api';
 import { ACTION } from '../labels';
+import { AgentConfirmationCard, AgentQuestion, AgentStep, AgentText, readAgentStream } from './agent-flow';
 import { Select } from '../select';
 import { ConfirmDialog, ErrorBox, Loading, Modal, fmtTime, relTime, useToast } from '../ui';
 
@@ -74,6 +76,14 @@ const IconEye = ({ off }: { off: boolean }) => (
   </Svg>
 );
 
+const SESSION_KEY = "gm.agent.session";
+
+const MODES = [
+  { value: 'confirm_each', label: '逐项确认' },
+  { value: 'autonomous', label: '自主模式' },
+  { value: 'full_access', label: '完全访问' },
+];
+
 export function AgentPage() {
   const [status, setStatus] = useState<AgentStatus | null>(null);
   const [statusErr, setStatusErr] = useState('');
@@ -84,6 +94,14 @@ export function AgentPage() {
   const [draft, setDraft] = useState('');
   const [busy, setBusy] = useState(false);
   const [pageErr, setPageErr] = useState('');
+  const [mode, setMode] = useState<AgentMode>('confirm_each');
+  const [pending, setPending] = useState<AgentConfirmation | null>(null);
+  const [elapsedConfirmation, setElapsedConfirmation] = useState('');
+  const [runId, setRunId] = useState<string | null>(null);
+  const [live, setLive] = useState<{ message: string; text: string; steps: Record<string, { name: string; state: string; summary?: string }> } | null>(null);
+  const request = useRef<AbortController | null>(null);
+  const selection = useRef(0);
+  const initialized = useRef(false);
   const toast = useToast(4000);
 
   // 窄屏的「会话 ▾」抽屉
@@ -133,15 +151,27 @@ export function AgentPage() {
     }
   }
 
-  async function open(id: string) {
+  async function open(id: string, streaming = status?.streaming) {
+    initialized.current = true;
+    const version = ++selection.current;
     setCurId(id);
     setDetail(null);
     setDetailErr('');
+    setPending(null);
+    setRunId(null);
     setConvsOpen(false);
     try {
-      setDetail(await ownerApi.conversation(id));
+      const next = await (streaming ? ownerApi.agentSession(id) : ownerApi.conversation(id));
+      if (version !== selection.current) return;
+      setDetail(next);
+      if (streaming) {
+        try { sessionStorage.setItem(SESSION_KEY, id); } catch { /* Browsers can disable storage. */ }
+      }
+      setMode(next.mode ?? 'confirm_each');
+      setPending(next.pending_confirmation ?? null);
+      setRunId(next.active_run ?? null);
     } catch (e) {
-      setDetailErr(messageFor(e));
+      if (version === selection.current) setDetailErr(messageFor(e));
     }
   }
 
@@ -150,11 +180,30 @@ export function AgentPage() {
     void loadConvs();
   }, []);
 
+  useEffect(() => {
+    if (status?.streaming && convs.length && !initialized.current && !curId) {
+      initialized.current = true;
+      let saved: string | null = null;
+      try { saved = sessionStorage.getItem(SESSION_KEY); } catch { /* Use the most recent conversation. */ }
+      const first = convs.find((conversation) => conversation.id === saved) ?? convs[0];
+      if (first) void open(first.id, true);
+    }
+  }, [status?.streaming, convs, curId]);
+
+  useEffect(() => () => request.current?.abort(), []);
+
+  useEffect(() => {
+    if (!pending) return;
+    const until = Math.max(0, pending.expires_at * 1000 - Date.now());
+    const timer = window.setTimeout(() => setElapsedConfirmation(pending.confirmation_id), until);
+    return () => window.clearTimeout(timer);
+  }, [pending]);
+
   // 新消息落底：滚容器本身，不用 scrollIntoView——那会把整个页面也带着走
   useEffect(() => {
     const el = msgs.current;
     if (el) el.scrollTop = el.scrollHeight;
-  }, [detail?.messages.length, curId]);
+  }, [detail?.messages.length, curId, live, pending]);
 
   // 窄屏抽屉：点外面关掉（按钮和面板在同一个 ref 里，点按钮不会被这里抢先关掉）
   useEffect(() => {
@@ -192,9 +241,72 @@ export function AgentPage() {
     });
   }
 
-  async function send() {
-    const message = draft.trim();
+  async function stream(path: string, body: Record<string, unknown>, message = '', session = curId) {
+    if (busy) return;
+    setBusy(true);
+    setPageErr('');
+    setLive({ message, text: '', steps: {} });
+    const controller = new AbortController();
+    request.current = controller;
+    let target = session;
+    function step(id: string, value: { name: string; state: string; summary?: string }) {
+      setLive((current) => current && { ...current, steps: { ...current.steps, [id]: value } });
+    }
+    try {
+      const response = await openAgentStream(path, body, controller.signal);
+      if (message) {
+        setDraft('');
+        if (box.current) box.current.style.height = '';
+      }
+      setPending(null);
+      await readAgentStream(response, ({ event, data }) => {
+        switch (event) {
+          case 'message_start':
+            target = data.session_id;
+            setRunId(data.run_id);
+            break;
+          case 'content_block_delta':
+            if (data.delta.type === 'text_delta') {
+              setLive((current) => current && { ...current, text: current.text + (data.delta.text ?? '') });
+            }
+            break;
+          case 'tool_start':
+            step(data.call_id, { name: data.tool, state: '执行中' });
+            break;
+          case 'tool_end':
+            step(data.call_id, { name: data.tool, state: data.ok ? '完成' : '未执行或失败', summary: data.summary });
+            break;
+          case 'confirmation_required':
+            setPending(data);
+            break;
+          case 'job_progress':
+            step(String(data.job_id), { name: `任务 ${data.job_id}`, state: data.state ?? '已提交',
+              summary: typeof data.progress === 'number' ? `进度 ${data.progress}%` : undefined });
+            break;
+          case 'error':
+            setPageErr(data.message);
+            break;
+        }
+      });
+    } catch (e) {
+      if (!controller.signal.aborted) setPageErr(messageFor(e));
+    } finally {
+      if (target) await open(target, true);
+      setLive(null);
+      await Promise.all([loadConvs(), loadStatus()]);
+      if (request.current === controller) request.current = null;
+      setBusy(false);
+    }
+  }
+
+  async function send(value = draft) {
+    const message = value.trim();
     if (!message || busy) return;
+    if (status?.streaming) {
+      if (pending && pending.expires_at * 1000 > Date.now()) return;
+      await stream('/v2/agent/chat', { message, session_id: curId }, message);
+      return;
+    }
     setBusy(true);
     setPageErr('');
     try {
@@ -209,6 +321,45 @@ export function AgentPage() {
     } finally {
       setBusy(false);
     }
+  }
+
+  async function changeMode(value: AgentMode) {
+    setPageErr('');
+    if (curId) {
+      try {
+        setMode((await ownerApi.agentMode(curId, value)).mode);
+      } catch (e) {
+        setPageErr(messageFor(e));
+      }
+      return;
+    }
+    setBusy(true);
+    try {
+      const created = await ownerApi.newConversation('');
+      await ownerApi.agentMode(created.id, value);
+      await open(created.id, true);
+      await loadConvs();
+    } catch (e) {
+      setPageErr(messageFor(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function stop() {
+    if (!runId) return;
+    try {
+      await ownerApi.agentAbort(runId);
+      if (request.current) request.current.abort();
+      else if (curId) await open(curId, true);
+    } catch (e) {
+      setPageErr(messageFor(e));
+    }
+  }
+
+  function confirm(decision: AgentDecision, reason = '') {
+    if (!pending) return;
+    void stream(`/v2/agent/confirmations/${encodeURIComponent(pending.confirmation_id)}`, { decision, reason });
   }
 
   async function newConv() {
@@ -431,6 +582,10 @@ export function AgentPage() {
         : `完整版账号每天 ${quota?.cap ?? status.daily_cap} 次，今天已用 ${quota?.used ?? 0} 次`;
 
   const messages = detail?.messages ?? [];
+  const lastUser = [...messages].reverse().find((m) => m.role === 'user')?.id ?? 0;
+  const confirmation = pending ?? detail?.expired_confirmation;
+  const waiting = Boolean(pending && pending.confirmation_id !== elapsedConfirmation &&
+    pending.expires_at > Date.now() / 1000);
   const actsById = new Map((detail?.actions ?? []).map((a) => [a.id, a]));
   const referenced = new Set(messages.map((m) => m.meta?.action_id).filter(Boolean));
   const orphans = (detail?.actions ?? []).filter((a) => !referenced.has(a.id));
@@ -463,7 +618,7 @@ export function AgentPage() {
           </div>
         ) : convs.map((c) => (
           <div class={curId === c.id ? 'agent-conv-item on' : 'agent-conv-item'}>
-            <button type="button" class="agent-conv-main" onClick={() => void open(c.id)}>
+            <button type="button" class="agent-conv-main" disabled={busy} onClick={() => void open(c.id)}>
               <span class="agent-conv-title" title={c.title || undefined}>{c.title || '未命名'}</span>
               <span class="agent-conv-time">{relTime(c.updated_at)}</span>
             </button>
@@ -483,7 +638,7 @@ export function AgentPage() {
     <div class="agent-page">
       <div class="agent-head">
         <div class="agent-head-main">
-          <h1>提取 Agent</h1>
+          <h1>Agent</h1>
           {status && (
             <span class="tag agent-engine-tag">{status.engine === 'model' ? '模型' : '规则'}</span>
           )}
@@ -536,6 +691,10 @@ export function AgentPage() {
         </div>
       )}
 
+      {status?.streaming && mode === 'full_access' && <div class="agent-full-access">
+        完全访问：Agent 的所有操作（含账号、限额、删除等高危操作）将不再询问确认，仅受账号等级限制。请确认你清楚后果。
+      </div>}
+
       <div class="agent-main">
         <aside class="agent-conv">{convList}</aside>
 
@@ -545,6 +704,10 @@ export function AgentPage() {
               <strong>{detail?.title || (curId ? '会话' : '新对话')}</strong>
               {detail && <span class="agent-chat-meta">最后更新 {fmtTime(detail.updated_at)}</span>}
             </div>
+            {status?.streaming && <div class={mode === 'full_access' ? 'agent-mode danger' : 'agent-mode'}>
+              <Select ariaLabel="Agent 操作模式" value={mode} options={MODES}
+                disabled={busy && !curId} onChange={(value) => void changeMode(value as AgentMode)} />
+            </div>}
             <div class="agent-conv-wrap" ref={pop}>
               <button type="button" class="btn btn-ghost small agent-conv-toggle"
                       aria-expanded={convsOpen} onClick={() => setConvsOpen((v) => !v)}>
@@ -559,7 +722,7 @@ export function AgentPage() {
             {detailErr && <ErrorBox message={detailErr} retry={() => curId && void open(curId)} />}
             {!detail && !detailErr && curId && <Loading what="会话消息" />}
 
-            {messages.length === 0 && !detailErr && (
+            {messages.length === 0 && !detailErr && !live && (
               <div class="agent-empty">
                 <p class="agent-empty-title">说一句你要做什么，我按现有能力帮你安排。</p>
                 <div class="agent-examples">
@@ -577,10 +740,20 @@ export function AgentPage() {
             )}
 
             {messages.map((m) => {
+              const tool = m.blocks?.find((block) => block.type === 'tool_result');
+              if (tool?.type === 'tool_result') return <AgentStep key={m.id} name={tool.tool}
+                state={tool.ok ? '完成' : '未执行或失败'} summary={tool.summary} />;
+              const ask = m.blocks?.find((block) => block.type === 'question');
+              if (ask?.type === 'question') return m.id > lastUser
+                ? <AgentQuestion key={m.id} block={ask} busy={busy} answer={(answer) => void send(answer)} />
+                : <div class="agent-msg" key={m.id}><AgentText content={ask.text} /></div>;
+              const calls = m.blocks?.filter((block) => block.type === 'tool_use') ?? [];
+              if (!m.content && calls.length) return null;
               const acts = actionsFor(m.id, m.meta?.action_id);
               return (
                 <div class={m.role === 'user' ? 'agent-msg user' : 'agent-msg'}>
-                  <div class="agent-msg-body">{m.content}</div>
+                  {m.role === 'assistant' && status?.streaming
+                    ? <AgentText content={m.content} /> : <div class="agent-msg-body">{m.content}</div>}
                   <div class="agent-msg-meta">
                     {m.role === 'user' ? '你' : 'Agent'} · {fmtTime(m.created_at)}
                     {m.role === 'assistant' && m.meta?.engine
@@ -611,6 +784,11 @@ export function AgentPage() {
                 </div>
               );
             })}
+            {live?.message && <div class="agent-msg user"><div class="agent-msg-body">{live.message}</div></div>}
+            {live?.text && <div class="agent-msg"><AgentText content={live.text} /></div>}
+            {live && Object.entries(live.steps).map(([id, step]) => <AgentStep key={id} {...step} />)}
+            {confirmation && <AgentConfirmationCard key={confirmation.confirmation_id} card={confirmation}
+              expired={!pending && !detail?.pending_confirmation} busy={busy} decide={confirm} />}
           </div>
 
           <div class="agent-composer-wrap">
@@ -618,7 +796,7 @@ export function AgentPage() {
             <div class="agent-composer">
               <textarea
                 ref={box}
-                rows={4}
+                rows={3}
                 maxLength={4000}
                 placeholder="说一句你要什么…"
                 value={draft}
@@ -637,10 +815,13 @@ export function AgentPage() {
                   void send();
                 }}
               />
-              <button type="button" class="btn agent-send" disabled={busy || !draft.trim()}
-                      onClick={() => void send()}>
-                {busy ? '发送中…' : '发送'}
-              </button>
+              <div class="agent-composer-buttons">
+                {runId && <button type="button" class="btn btn-ghost" onClick={() => void stop()}>停止</button>}
+                <button type="button" class="btn agent-send" disabled={busy || waiting || !draft.trim()}
+                        onClick={() => void send()}>
+                  {busy ? '发送中…' : '发送'}
+                </button>
+              </div>
             </div>
             <p class="agent-hint">Enter 发送 · Shift / ⌘ / Ctrl + Enter 换行</p>
           </div>

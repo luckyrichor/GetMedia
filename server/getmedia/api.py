@@ -379,7 +379,7 @@ def create_app(settings: Settings, *, clock=time.time, alerts: AlertSink | None 
     agent_model = ModelBrain(settings, engine, clock, keys=agent_keys)
     register_agent_routes(app, require_tier(*FULL_TIERS), engine, clock, media=media_store,
                           creator_jobs=creator_jobs, brain=agent_model, model=agent_model,
-                          keys=agent_keys)
+                          keys=agent_keys, ip_of=ip_of)
 
     # 平台授权（P2e）：Cookie 加密入库 + Netscape 文件供平台适配器使用；扫码走平台登录二维码
     from .platform_auth_api import register as register_platform_auth
@@ -400,6 +400,12 @@ def create_app(settings: Settings, *, clock=time.time, alerts: AlertSink | None 
 
     ops = Ops(engine, settings, fb, alerts, clock, media=media_store)
     app.state.ops = ops
+    from .agent_tools import build_registry
+
+    app.state.agent_runtime.registry = build_registry(app)
+    bad = unprotected_routes(app)
+    if bad:  # 默认拒绝：有未登记的路由则拒绝启动
+        raise RuntimeError(f"以下路由既不在免费白名单、也未挂 owner 级依赖：{bad}")
     if start_workers:
         fb.start_worker()
         import threading
@@ -442,7 +448,4 @@ def create_app(settings: Settings, *, clock=time.time, alerts: AlertSink | None 
                     log.exception("Format conversion cache sweep failed")
         threading.Thread(target=_convert_cleanup_loop, name="convert-cleanup", daemon=True).start()
 
-    bad = unprotected_routes(app)
-    if bad:  # 默认拒绝：有未登记的路由则拒绝启动
-        raise RuntimeError(f"以下路由既不在免费白名单、也未挂 owner 级依赖：{bad}")
     return app

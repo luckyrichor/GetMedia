@@ -132,16 +132,23 @@ class ModelFetchError(RuntimeError):
 def fetch_models(base_url: str, api_key: str, *, timeout: float = 12.0,
                  client_factory: Callable[[], httpx.Client] | None = None) -> list[str]:
     """``GET {base_url}/models``（OpenAI 兼容）。失败抛 :class:`ModelFetchError`。"""
-    factory = client_factory or (lambda: httpx.Client(timeout=timeout))
+    factory = client_factory or (lambda: httpx.Client(timeout=timeout, trust_env=False, follow_redirects=False))
     url = base_url.rstrip("/") + "/models"
     # 发请求前再查一次：密钥可能是先存下来、地址之后被 DNS 重绑定到内网的
+    headers = {"Authorization": f"Bearer {api_key}"}
+    options = {}
     try:
-        netguard.assert_public(base_url)
+        if client_factory is None:
+            url, host, extensions = netguard.pinned_target(url)
+            headers.update(host)
+            options["extensions"] = extensions
+        else:
+            netguard.assert_public(base_url)
     except (netguard.UnsafeUrl, netguard.DnsLookupFailed) as exc:
         raise ModelFetchError(str(exc)) from None
     try:
         with factory() as client:
-            r = client.get(url, headers={"Authorization": f"Bearer {api_key}"})
+            r = client.get(url, headers=headers, **options)
     except Exception as exc:  # noqa: BLE001 - 网络错误统一成一句人话
         log.warning("拉取模型列表失败 error=%s", type(exc).__name__)
         raise ModelFetchError("连不上这个地址，请检查网络或接口地址") from None

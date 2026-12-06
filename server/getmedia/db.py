@@ -10,6 +10,8 @@ from pathlib import Path
 from sqlalchemy import create_engine, event, text
 from sqlalchemy.engine import Connection, Engine
 
+from .agent_run_schema import SCHEMA as AGENT_RUN_SCHEMA
+
 log = logging.getLogger("getmedia.db")
 
 
@@ -671,6 +673,7 @@ MIGRATIONS: list[tuple[int, list[str]]] = [
             model TEXT NOT NULL DEFAULT '',
             updated_at INTEGER NOT NULL)""",
     ]),
+    (32, AGENT_RUN_SCHEMA),
 ]
 
 

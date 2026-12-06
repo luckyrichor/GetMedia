@@ -21,6 +21,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+from time import monotonic
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Callable
 
@@ -31,6 +32,7 @@ from sqlalchemy.engine import Engine
 from .agent import AgentError
 from .config import Settings
 from . import netguard
+from .agent_gateway import ModelFailure, completion, strict_tools
 
 if TYPE_CHECKING:  # 只用于类型注解，避免与 agent_keys 循环导入
     from .agent_keys import AgentKeyStore
@@ -39,12 +41,12 @@ log = logging.getLogger("getmedia.agent.model")
 
 # 用户可能把凭据粘进聊天框。命中就不发出去，也不落进 messages 表。
 _SECRET = re.compile(
-    r"(?i)(bearer\s+[a-z0-9._\-]{8,}"
-    r"|api[_-]?key\s*[:=]"
-    r"|cookie\s*[:=]"
+    r"(?i)(\bsk-[a-z0-9_-]{12,}|\beyJ[a-z0-9_-]{10,}\.[a-z0-9_-]{8,}\.[a-z0-9_-]{8,}|bearer\s+[a-z0-9._\-]{8,}"
+    r"|(?:api[_-]?key|access[_-]?token|refresh[_-]?token|session[_-]?token|sid_guard|ttwid|password)[\"']?\s*[:=]"
+    r"|cookie[\"']?\s*[:=]"
     r"|sessdata\s*="
     r"|bili_jct\s*="
-    r"|authorization\s*:)"
+    r"|authorization[\"']?\s*:|-----BEGIN [^-]*PRIVATE KEY-----)"
 )
 
 _SYSTEM = """你是 GetMedia 的提取助手。GetMedia 是自用的媒体归档服务：手机端负责提取，服务端只记账。
@@ -85,7 +87,9 @@ class ModelBrain:
                  client_factory: Callable[[], httpx.Client] | None = None,
                  keys: "AgentKeyStore | None" = None):
         self.s, self.engine, self.clock = settings, engine, clock
-        self._factory = client_factory or (lambda: httpx.Client(timeout=settings.llm_timeout))
+        self._custom_factory = client_factory is not None
+        self._factory = client_factory or (lambda: httpx.Client(timeout=settings.llm_timeout, trust_env=False, follow_redirects=False))
+        self._tool_support: dict[tuple[str, str, int | None], tuple[bool, float]] = {}
         #: 用户自带的密钥（可缺省：没有它就只有服务端密钥这一条路）
         self.keys = keys
 
@@ -201,18 +205,84 @@ class ModelBrain:
             log.warning("模型返回空 model=%s", model)
         return None, {"engine": "rules", "reason": last_error or "model_unavailable"}
 
+    async def stream(self, user_id, messages, tools, max_tokens, reserve_server, record, *, isolated=False):
+        route = self.keys.route(user_id) if self.keys else None
+        candidates = [(route.base_url, route.api_key, route.model, True)] if route else []
+        if self.ready:
+            choices = list(self.s.llm_models)
+            selected = self.keys.prefs(user_id).get("model") if self.keys and route is None else None
+            if selected in choices:
+                choices.remove(selected)
+                choices.insert(0, selected)
+            candidates += [(self.s.llm_base_url, self.s.llm_api_key, model, False) for model in choices]
+        if not candidates:
+            raise ModelFailure("llm_unconfigured")
+        last = ModelFailure("model_unavailable")
+        for base, key, model, own in candidates:
+            if not own and not reserve_server():
+                raise ModelFailure("daily_cap")
+            cache_key = (base, model, route.key_id if own else None)
+            known, until = self._tool_support.get(cache_key, (True, 0))
+            use_tools = bool(tools and not isolated and (known or monotonic() >= until))
+            while True:
+                plain = messages if use_tools else [
+                    {"role": message["role"], "content": message["content"]}
+                    for message in messages if message["role"] != "tool" and message["content"]
+                ]
+                body = {"model": model, "messages": plain, "stream": True, "max_tokens": max_tokens}
+                # DeepSeek's thinking mode requires replaying private reasoning after tool calls.
+                # Disabling it keeps resumable calls compatible without retaining reasoning content.
+                if model.lower().rsplit("/", 1)[-1].startswith("deepseek"):
+                    body["thinking"] = {"type": "disabled"}
+                if use_tools:
+                    body["tools"] = strict_tools(tools) if not own and model in self.s.llm_strict_models else tools
+                before = monotonic()
+                try:
+                    reply = await completion(base, key, body, self.s.llm_timeout)
+                except ModelFailure as exc:
+                    last = exc
+                except (httpx.TransportError, netguard.DnsLookupFailed):
+                    last = ModelFailure("model_unavailable", True)
+                except (ValueError, TypeError, KeyError, IndexError):
+                    last = ModelFailure("model_invalid")
+                else:
+                    if use_tools:
+                        self._tool_support[cache_key] = (True, monotonic() + 86400)
+                    reply.model = model
+                    reply.input_tokens = reply.input_tokens or sum(len(m.get("content") or "") for m in plain) // 2
+                    reply.output_tokens = reply.output_tokens or max(1, len(reply.text) // 2 +
+                        sum(len(call["arguments"]) for call in reply.calls) // 3)
+                    record(model, reply.input_tokens, reply.output_tokens, int((monotonic()-before)*1000), reply.finish, True)
+                    if own:
+                        self.keys.note_use(route.key_id)
+                    return reply
+                record(model, 0, 0, int((monotonic()-before)*1000), last.code, False)
+                if last.code == "tools_unsupported" and use_tools:
+                    self._tool_support[cache_key] = (False, monotonic() + 86400)
+                    use_tools = False
+                    continue
+                if own:
+                    self.keys.note_use(route.key_id, error=last.code)
+                if not last.retryable:
+                    raise last
+                break
+        raise last
+
     def _post(self, base_url: str, api_key: str, body: dict, *, guard: bool = False) -> str | None:
-        # 用户自带的地址要再查一次：保存时查过，但域名之后可能被重绑定到内网
-        if guard:
-            try:
-                netguard.assert_public(base_url)
-            except (netguard.UnsafeUrl, netguard.DnsLookupFailed):
-                # 短码进 meta / 日志，和 http_401 同一套口径（不记地址、不记响应体）
-                raise RuntimeError("unsafe_url") from None
         url = base_url.rstrip("/") + "/chat/completions"
         headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
+        options = {}
+        try:
+            if not self._custom_factory:
+                url, host, extensions = netguard.pinned_target(url)
+                headers.update(host)
+                options["extensions"] = extensions
+            elif guard:
+                netguard.assert_public(base_url)
+        except (netguard.UnsafeUrl, netguard.DnsLookupFailed):
+            raise RuntimeError("unsafe_url") from None
         with self._factory() as client:
-            r = client.post(url, headers=headers, json=body)
+            r = client.post(url, headers=headers, json=body, **options)
         if r.status_code != 200:
             # 只记状态码，不记响应体：有的网关会把请求原文回显在错误里
             raise RuntimeError(f"http_{r.status_code}")

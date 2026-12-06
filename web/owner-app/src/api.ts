@@ -607,6 +607,7 @@ export interface AgentStatus {
   keys: AgentKey[];
   providers: AgentProvider[];
   can_edit_cap: boolean;
+  streaming?: boolean;
 }
 
 export interface Conversation {
@@ -630,15 +631,39 @@ export interface ActionOut {
   finished_at: number | null;
 }
 
+export type AgentMode = 'confirm_each' | 'autonomous' | 'full_access';
+export type AgentDecision = 'allow' | 'allow_session' | 'deny';
+
+export interface AgentConfirmation {
+  confirmation_id: string;
+  tool: string;
+  args: Record<string, unknown>;
+  targets?: Record<string, string>;
+  risk: string;
+  notices: string[];
+  expires_at: number;
+  allow_session: boolean;
+}
+
+export type AgentBlock =
+  | { type: 'tool_use'; id: string; name: string }
+  | { type: 'tool_result'; call_id: string; tool: string; ok: boolean; summary: string }
+  | { type: 'question'; question_id: string; text: string; options: string[] };
+
 export interface AgentMessage {
   id: number;
-  role: 'user' | 'assistant';
+  role: 'user' | 'assistant' | 'tool';
+  blocks?: AgentBlock[];
   content: string;
   meta: { engine?: string; model?: string; reason?: string; action_id?: string; source?: string };
   created_at: number;
 }
 
 export interface ConversationDetail extends Conversation {
+  mode?: AgentMode;
+  pending_confirmation?: AgentConfirmation | null;
+  expired_confirmation?: AgentConfirmation | null;
+  active_run?: string | null;
   messages: AgentMessage[];
   actions: ActionOut[];
 }
@@ -1051,6 +1076,13 @@ async function rawRequest(path: string, init: RequestInit = {}): Promise<Respons
   );
 }
 
+export function openAgentStream(path: string, body: Record<string, unknown>, signal: AbortSignal) {
+  return rawRequest(path, {
+    method: 'POST', signal, body: JSON.stringify(body),
+    headers: { 'Content-Type': 'application/json', 'X-GetMedia-CSRF': '1', Accept: 'text/event-stream' },
+  });
+}
+
 export const ownerApi = {
   enter: () => Promise.allSettled([gateApi.request<OwnerConfig>('GET', '/v2/config/owner'), gateApi.me()]),
   /** 认证探针：匿名与非 owner 在边缘都被回成 404，只有 owner 能拿到 200。 */
@@ -1272,6 +1304,12 @@ export const ownerApi = {
     (await api.request<{ conversations: Conversation[] }>('GET', '/v2/agent/conversations')).conversations,
   conversation: (id: string) =>
     api.request<ConversationDetail>('GET', `/v2/agent/conversations/${encodeURIComponent(id)}`),
+  agentSession: (id: string) =>
+    api.request<ConversationDetail>('GET', `/v2/agent/sessions/${encodeURIComponent(id)}`),
+  agentMode: (id: string, mode: AgentMode) =>
+    api.request<{ mode: AgentMode }>('PUT', `/v2/agent/sessions/${encodeURIComponent(id)}/mode`, { mode }),
+  agentAbort: (id: string) =>
+    api.request<{ ok: boolean }>('POST', `/v2/agent/runs/${encodeURIComponent(id)}/abort`, {}),
   newConversation: (title: string) =>
     api.request<Conversation>('POST', '/v2/agent/conversations', { title }),
   dropConversation: (id: string) =>

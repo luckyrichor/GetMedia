@@ -93,6 +93,12 @@ python3 tools/scan_forbidden.py heavy android/app/src/main android/app/src/free 
 - `deploy/nginx/getmedia-prefix.conf` 与 `getmedia-tts-page.conf` 将未授权的管理台页面跳转到公开登录页。管理台 API 与静态资源保持 404，应用鉴权继续生效。运行中的管理台通过公开会话接口确认失效后提示「登录已过期」并跳转。
 - 已在本地 Chromium 核对 390px / 1280px 与浅色 / 深色模式，并验证管理员进入管理台、免费账号收到说明、会话过期跳转。部署需更新两套网页静态文件与两个 Nginx 片段，通过 `nginx -t` 后重载并运行部署探测。实际发布版本、线上验证和回退点见本机 `docs/STATUS.local.md` 与飞书发布记录。
 
+## 网页 Agent 工具调用（2026-12-06）
+
+- 管理台 Agent 通过 SSE 执行工具，显示步骤、提问、操作确认和任务状态。会话模式与未处理的确认保存在 SQLite，刷新后恢复。
+- 服务端 schema v32 增加运行、确认、工具审计及按模型用量。工具调用经过现有业务路由与当前用户鉴权，反馈原文在独立的无工具请求中总结。Android 使用原 JSON 对话和动作协议。
+- 联调入口为 `server/getmedia/agent_runtime.py`、`agent_tools.py` 与 `web/owner-app/src/pages/agent.tsx`。本地端到端用例见 `server/tests/test_agent_runtime.py`，模型网络及执行器见 `server/tests/test_agent_exec.py`。发布流程及剩余验证见 [HANDOVER](docs/HANDOVER.md#611-网页-agent-工具调用2026-12-06)。
+
 ## 当前进度（2026-12-03）
 
 **接手先看 [docs/HANDOVER.md](docs/HANDOVER.md)**——那份是唯一跟着版本走的现状说明（版本、基线、

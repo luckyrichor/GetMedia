@@ -51,7 +51,7 @@ def test_check_url_rejects_internal_hostnames(url):
 
 @pytest.mark.parametrize("url", [
     "http://api.openai.com/v1",          # 只有 https
-    "https://user:pw@api.openai.com/v1",  # 不能带账号密码
+    "https://account:fixture@" "provider.invalid/v1",  # 不能带账号密码
     "https://api.openai.com/v1?x=1",     # 不能带查询串
     "https://api.openai.com/v1#frag",
     "https://api.openai.com:abc/v1",     # 端口不是数字

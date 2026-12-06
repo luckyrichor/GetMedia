@@ -13,10 +13,8 @@
    由内网 DNS 解析，也拒。这一步不碰网络。
 2. **解析后校验**（:func:`assert_public`）：把域名解析一遍，**每一条** A/AAAA 记录都必须是
    公网地址。这一步挡住"域名指向 10.x / 127.x"、十进制 IP（``https://2130706433/``）这类写法。
-3. **每次请求前重查**：``agent_keys.fetch_models`` 与 ``agent_model.ModelBrain._post`` 在真正
-   发请求前都调一次 :func:`assert_public`。所以 DNS 重绑定（第一次解析到公网、第二次解析到
-   内网）只能在"我们解析"和"httpx 连接"之间的毫秒级窗口里做文章；httpx 默认
-   ``follow_redirects=False``，也没法用 302 把请求导去内网。
+3. **连接固定地址**（:func:`pinned_target`）：每次请求重查并直接连已验 IP，HTTP Host 与 TLS
+   SNI 使用原主机名。客户端不跟随重定向，也不从环境读取额外代理配置。
 
 判据用**显式危险网段黑名单**，而不是 ``ip.is_global``：这台服务器的出网走 mihomo TUN +
 fake-IP，任何域名都解析成 ``198.18.0.x``（benchmark 保留段），用 ``is_global`` 会把 DeepSeek、
@@ -28,9 +26,9 @@ from __future__ import annotations
 
 import ipaddress
 import socket
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, urlunsplit
 
-__all__ = ["UnsafeUrl", "DnsLookupFailed", "check_url", "assert_public", "is_allowed_ip"]
+__all__ = ["UnsafeUrl", "DnsLookupFailed", "check_url", "assert_public", "pinned_target", "is_allowed_ip"]
 
 #: 内部域名后缀（小写、带前导点）。
 _INTERNAL_SUFFIXES = (
@@ -140,25 +138,37 @@ def check_url(url: str) -> str:
     return url
 
 
-def assert_public(url: str) -> str:
-    """语法 + 解析检查。不安全抛 :class:`UnsafeUrl`，解析失败抛 :class:`DnsLookupFailed`。"""
+def _public_addresses(url: str) -> tuple[str, list[str]]:
     check_url(url)
     parts = urlsplit(url)
     host = (parts.hostname or "").rstrip(".").lower()
     try:
         ipaddress.ip_address(host)
     except ValueError:
-        pass
+        try:
+            ips = _RESOLVER(host, parts.port or 443)
+        except OSError:
+            raise DnsLookupFailed("接口地址的域名解析不了，请检查是否写错") from None
+        if not ips:
+            raise DnsLookupFailed("接口地址的域名解析不了，请检查是否写错")
     else:
-        return url                    # 字面量已在 check_url 里判过
+        ips = [host]
+    if not all(is_allowed_ip(ip) for ip in ips):
+        raise UnsafeUrl("接口地址解析到了本机或内网，不能使用")
+    return host, ips
 
-    try:
-        ips = _RESOLVER(host, parts.port or 443)
-    except OSError:
-        raise DnsLookupFailed("接口地址的域名解析不了，请检查是否写错") from None
-    if not ips:
-        raise DnsLookupFailed("接口地址的域名解析不了，请检查是否写错")
-    for ip in ips:
-        if not is_allowed_ip(ip):
-            raise UnsafeUrl("接口地址解析到了本机或内网，不能使用")
+
+def assert_public(url: str) -> str:
+    _public_addresses(url)
     return url
+
+
+def pinned_target(url: str) -> tuple[str, dict, dict]:
+    """Connect to a checked IP while verifying TLS and routing HTTP for the original host."""
+    host, ips = _public_addresses(url)
+    parts = urlsplit(url)
+    ip = ips[0]
+    authority = f"[{ip}]" if ":" in ip else ip
+    if parts.port is not None:
+        authority += f":{parts.port}"
+    return urlunsplit((parts.scheme, authority, parts.path, "", "")), {"Host": parts.netloc}, {"sni_hostname": host}

@@ -185,6 +185,21 @@ def main() -> int:
         for method, path, kind, a, f, fu, ad, ok in free_rows:
             print(f"{method:7} {path:48} {kind:6} {a:>6} {f:>6} {fu:>6} {ad:>6}  {'OK' if ok else 'FAIL'}")
         print(rule)
+        tools = app.state.agent_runtime
+        visible = {tier: {item["function"]["name"] for item in tools.tools_for(tier)}
+                   for tier in ("free", "full", "admin")}
+        route_results = {(method, path): (a, f, fu, ad)
+                         for method, path, _, a, f, fu, ad, _ in rows + free_rows}
+        print("Agent 工具矩阵（可见性 / 对应路由鉴权状态）")
+        for tool in tools.registry.values():
+            actual = tuple("是" if tool.name in visible[tier] else "否" for tier in ("free", "full", "admin"))
+            expected = ("否", "否" if tool.tier == "admin" else "是", "是")
+            codes = route_results.get((tool.method, tool.path))
+            verdict = "OK" if actual == expected else "FAIL"
+            if verdict == "FAIL":
+                bad.append(f"Agent 工具可见性 {tool.name}: {actual}")
+            print(f"{tool.name:38} {' / '.join(actual)}   {codes or '内置或登录路由'}  {verdict}")
+        print()
         print(f"违反项：{len(bad)}")
         for b in bad:
             print("  " + b)
