@@ -115,6 +115,7 @@ class LibrarySyncClient(
             .url((base + PATH).toHttpUrl())
             .header("Accept", "application/json")
             .header("X-GetMedia-Session", session())
+            .header("X-GetMedia-Library", "2")
             .post(body.toRequestBody(json))
             .build()
         try {
@@ -142,6 +143,7 @@ class LibrarySyncClient(
             .header("Accept", "application/json")
             .header("If-Match", "\"$expectedSeq\"")
             .header("X-GetMedia-Session", session())
+            .header("X-GetMedia-Library", "2")
             .delete()
             .build()
         call(request) { text -> LibrarySyncJson.deleteResult(text) }
@@ -155,6 +157,7 @@ class LibrarySyncClient(
                 .header("Accept", "application/json")
                 .header("If-Match", "\"$expectedSeq\"")
                 .header("X-GetMedia-Session", session())
+            .header("X-GetMedia-Library", "2")
                 .patch(body.toRequestBody(json))
                 .build()
             call(request) { text -> LibrarySyncJson.singleTrack(text) }
@@ -165,6 +168,7 @@ class LibrarySyncClient(
             .url((base + PATH + "/" + trackId).toHttpUrl())
             .header("Accept", "application/json")
             .header("X-GetMedia-Session", session())
+            .header("X-GetMedia-Library", "2")
             .get()
             .build()
         call(request) { text -> LibrarySyncJson.singleTrack(text) }
@@ -177,19 +181,28 @@ class LibrarySyncClient(
      * 这条路没有 If-Match：收藏是"最后一次操作算数"的语义，冲突时不需要让用户裁决。
      */
     override suspend fun patchMeta(trackId: Long, favorite: Boolean, category: String): CloudTrack =
-        withContext(Dispatchers.IO) {
-            val body = JSONObject()
-                .put("favorite", favorite)
-                .put("category", category)
-                .toString()
-            val request = Request.Builder()
-                .url((base + PATH + "/" + trackId).toHttpUrl())
-                .header("Accept", "application/json")
-                .header("X-GetMedia-Session", session())
-                .patch(body.toRequestBody(json))
-                .build()
-            call(request) { text -> LibrarySyncJson.singleTrack(text) }
+        patchMeta(trackId, favorite, category, 0, null)
+
+    override suspend fun patchMeta(trackId: Long, favorite: Boolean, category: String, fields: Int,
+                                   base: Long?): CloudTrack = withContext(Dispatchers.IO) {
+        val body = JSONObject().apply {
+            if (fields == 0 || fields and 1 != 0) put("favorite", favorite)
+            if (fields == 0 || fields and 2 != 0) put("category", category)
         }
+        val url = (baseUrlForTrack(trackId)).toHttpUrl().newBuilder().apply {
+            base?.let { addQueryParameter("expected_meta_rev", it.toString()) }
+        }.build()
+        val request = Request.Builder()
+            .url(url)
+            .header("Accept", "application/json")
+            .header("X-GetMedia-Session", session())
+            .header("X-GetMedia-Library", "2")
+            .patch(body.toString().toRequestBody(json))
+            .build()
+        call(request) { text -> LibrarySyncJson.singleTrack(text) }
+    }
+
+    private fun baseUrlForTrack(trackId: Long): String = base + PATH + "/" + trackId
 
     override suspend fun uploadFile(
         trackId: Long,
@@ -220,6 +233,7 @@ class LibrarySyncClient(
             .url(url.build())
             .header("Accept", "application/json")
             .header("X-GetMedia-Session", session())
+            .header("X-GetMedia-Library", "2")
             .method(if (seq == null) "POST" else "PUT", body)
             .build()
         call(uploadClient, request) { text -> LibrarySyncJson.singleTrack(text) }
@@ -274,6 +288,20 @@ class LibrarySyncClient(
         throw LibrarySyncException(
             LibrarySyncProblem.NETWORK, "网络不可用，请检查连接后重试", detail = e.message.orEmpty(),
         )
+    }
+
+    suspend fun reportDeviceFiles(files: List<Pair<Long, String>>) = withContext(Dispatchers.IO) {
+        val body = JSONObject().put("items", org.json.JSONArray().apply {
+            for ((id, hash) in files) put(JSONObject().put("track_id", id).put("sha256", hash))
+        })
+        val request = Request.Builder()
+            .url((base + "/v2/sync/device-files").toHttpUrl())
+            .header("Accept", "application/json")
+            .header("X-GetMedia-Session", session())
+            .header("X-GetMedia-Library", "2")
+            .put(body.toString().toRequestBody(json))
+            .build()
+        call(request) { Unit }
     }
 
     private fun session(): String =

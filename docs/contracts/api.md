@@ -48,7 +48,7 @@ App ≤ 5 台、网页 ≤ 3 个。设备项：`id`、`channel`、`device`、`ap
 
 ## GET /account/metadata-backups · POST /account/metadata-backups
 曲库清单备份（元数据快照），免费账号可用，需登录。
-`GET`：列表，不含备份内容。返回 `backups`（各含 `id`、`bytes`、`counts`、`app_version`、`device`、`created_at`）、`total_bytes`、`keep`（每账号保留份数，当前 3）。
+`GET`：列表，不含备份内容。返回 `backups`（各含 `id`、`bytes`、`counts`、`app_version`、`device`、`created_at`）、`total_bytes`、`keep`（普通轮转份数，当前 3，每个有效 Android 会话的最新一份另行保留）。
 `POST`：请求体是 `application/gzip` 的 JSON 快照（`v=1`），响应 `201`：`id`、`created_at`、`pruned`（本次被挤掉的旧备份 id 列表）。`Content-Type` 不是 `application/gzip` → `415`；内容不合法 → `422 backup_invalid`；超过体积或条数上限 → `413 backup_too_large`；同一账号每 10 分钟 1 次 → `429`（带 `Retry-After`；服务端在内容校验全部通过后才计数）。`X-GetMedia-App`、`X-GetMedia-Device` 两个可选头用于列表页显示。
 
 ## GET /account/metadata-backups/{id} · DELETE /account/metadata-backups/{id} · DELETE /account/metadata-backups
@@ -69,3 +69,13 @@ App ≤ 5 台、网页 ≤ 3 个。设备项：`id`、`channel`、`device`、`ap
 - `PATCH /v2/tracks/{id}`、`DELETE /v2/tracks/{id}` 和 `DELETE /v2/tracks/{id}/file` 支持查询参数 `expected_seq`，取自条目读取响应的 `updated_seq`。过时写入返回 HTTP 412、`track_version_conflict`。Agent 的这三种调用缺参数返回 428。旧网页和旧手机继续兼容原有请求。
 - `POST /v2/trim` 覆盖曲库条目时传 `expected_seq`，覆盖创作产物时传 `expected_file_revision`（创作条目的 `file_revision`）。服务端对提交和落盘均检查，异步冲突用任务的 `error_code` 返回。旧请求会在提交时捕获源版本；Agent 覆盖必须显式传版本。另存无需版本参数。
 - `PUT /v2/tracks/{id}/file?expected_seq=<seq>` 是显式覆盖。使用 multipart 的 `file`，可附查询参数 `title`、`duration_sec`。保持曲目 ID，新内容归档并返回 SHA-256。旧的 POST 上传入口仍使用首次归档语义。被替换的旧文件保留七天，受存储池预算限制。
+
+## 曲库同步协议 2
+
+- Android 完整版以 `X-GetMedia-Library: 2` 声明能力。同步返回 `typed_sources`、`generation` 和 `reset`。客户端跨页保留世代和水位，世代变化或水位超出当前账号时从零对账。新条目的来源键含 `media_type`，旧数字 ID 不变，`entry_uuid` 与标题和文件名无关。
+- 旧 Android 维持旧水位和每来源一个固定别名。访问别名外的类型返回 `409 sync_upgrade_required`。旧 Android 同步里的已删除本机导入条目保留原 ID 并显示为无云文件，避免旧实现删除本机副本。新版读取真实墓碑并由用户选择。
+- `meta_rev` 标记标题和整理信息修订。新版同步整理信息可带 `expected_meta_rev`。`content_rev` 只在文件 SHA-256 变化时增长，`content_sha256` 在有效文件被清理后仍用于核对设备副本。存储位置和可用性随 `updated_seq` 更新。缺少已知摘要的历史条目在下一次内容落盘时补齐。
+- 播放列表成员可带 `media_type`，更新支持 `expected_seq`。旧客户端保留旧响应形状。如果列表含旧端不可见的新成员，旧端的整体替换会被拒绝。
+- `PUT /v2/sync/device-files` 接受已认证 Android 会话报告的 `items: [{track_id,sha256}]`，替换该会话上次报告。账号内 `GET /v2/tracks/{id}/devices` 返回设备名称、核验时间及摘要是否匹配，无本机路径或可直接访问设备文件的地址。
+- `GET /v2/tracks/{id}/history` 列出仍有效的旧文件。用 `POST /v2/tracks/{id}/history/{revision}/restore` 带当前 `expected_seq` 恢复，保留曲目身份并生成新内容修订。网页剪辑保存遇到旧基线时，如报告 `recovery_available`，可用 `POST /v2/trim/{job_id}/save-copy` 把产物保存为新条目。文件最长保留七天，并受配额约束。
+- `GETMEDIA_TYPED_LIBRARY` 控制能否新建同来源的第二种类型，默认关闭。关闭后兼容 API 仍读取、维护已经产生的双类型条目。

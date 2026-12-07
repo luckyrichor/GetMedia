@@ -43,7 +43,22 @@ internal class DownloadCenter(
         track: TrackEntity,
         onProgress: (downloaded: Long, total: Long?) -> Unit = { _, _ -> },
         cancelled: () -> Boolean = { false },
+        updateRevision: Boolean = false,
     ): File {
+        if (updateRevision) {
+            check(track.hasCloudRevisionToDownload() && !track.hasPendingFileEdit()) { "请先保留本机剪辑副本" }
+            val id = track.serverId ?: error("没有云端媒体编号")
+            val detail = api.track(id)
+            val rev = detail.contentRev ?: error("云端缺少文件版本")
+            val hash = detail.sha256 ?: error("云端没有可校验的文件")
+            check(detail.id == id && !detail.deleted && rev >= (track.serverContentRev ?: 0) &&
+                detail.platform == track.platform && detail.mediaType.equals(track.mediaType, true)) {
+                "云端条目已变化，请重新同步"
+            }
+            val file = serverExtractClient(repo, api, app.cacheDir).fetchStored(detail, onProgress, cancelled)
+            val installed = repo.installCloudRevision(track, file.file, hash, rev, sameSession)
+            return File(requireNotNull(installed.localPath))
+        }
         // ① 本机已有 → 直接给文件。这一步只读磁盘，不碰网络。
         repo.download(track).getOrNull()?.let { file ->
             // 0.1.16：字段与磁盘对齐。列表标签读库字段、菜单读磁盘，早返回不写库就会出现

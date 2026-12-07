@@ -49,6 +49,18 @@ object LocalIds {
         return -(positive.takeIf { it > 0 } ?: 1L)
     }
 
+    /** Existing rows keep their ids; new rows get a type-specific id. */
+    fun typedId(account: String?, platform: String, key: String, kind: MediaKind): Long =
+        localId(account, "typed:${kind.name}:${platform.lowercase()}", key)
+
+    suspend fun preferredId(dao: TrackDao, account: String?, platform: String, key: String, kind: MediaKind): Long {
+        val typed = typedId(account, platform, key, kind)
+        if (dao.byId(typed) != null) return typed
+        val old = localId(account, platform, key)
+        val existing = dao.byId(old)
+        return if (existing?.mediaType.equals(kind.name, ignoreCase = true)) old else typed
+    }
+
     /** 按 [key] 的规则先归一键再算 id；两条提取路径都该用这个重载。 */
     fun localId(account: String?, platform: String, videoId: String, page: Int): Long =
         localId(account, platform, key(platform, videoId, page))

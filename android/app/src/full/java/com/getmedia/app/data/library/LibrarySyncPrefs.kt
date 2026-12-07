@@ -18,6 +18,12 @@ class LibrarySyncPrefs(context: Context) {
     private val prefs = context.applicationContext
         .getSharedPreferences("library-cloud-sync", Context.MODE_PRIVATE)
 
+    fun lastDeviceFileReport(device: String): Long = prefs.getLong("$device.file-report", 0L)
+
+    fun markDeviceFileReport(device: String, now: Long) {
+        prefs.edit().putLong("$device.file-report", now).apply()
+    }
+
     fun enabled(account: String): Boolean = prefs.getBoolean("$account.enabled", true)
 
     fun setEnabled(account: String, enabled: Boolean) {

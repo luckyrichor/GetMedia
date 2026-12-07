@@ -20,7 +20,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         TrackRemovalEntity::class, LibraryCursorEntity::class, RemoteMarkEntity::class,
         PlaylistRemovalEntity::class,
     ],
-    version = 7,
+    version = 8,
     exportSchema = false,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -181,8 +181,73 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_7_8 = object : Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE tracks ADD COLUMN serverEntryUuid TEXT")
+                db.execSQL("ALTER TABLE tracks ADD COLUMN serverContentRev INTEGER")
+                db.execSQL("ALTER TABLE tracks ADD COLUMN serverContentSha256 TEXT")
+                db.execSQL("ALTER TABLE tracks ADD COLUMN serverMetaRev INTEGER")
+                db.execSQL("ALTER TABLE tracks ADD COLUMN localContentRev INTEGER")
+                db.execSQL("ALTER TABLE tracks ADD COLUMN metaBaseRev INTEGER")
+                db.execSQL("ALTER TABLE tracks ADD COLUMN metaEditVersion INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE tracks ADD COLUMN metaEditFields INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE library_cursor ADD COLUMN generation TEXT")
+                db.execSQL("ALTER TABLE playlists ADD COLUMN remoteSeq INTEGER")
+                db.execSQL("ALTER TABLE categories ADD COLUMN accountKey TEXT")
+                db.execSQL("ALTER TABLE playlists ADD COLUMN accountKey TEXT")
+                db.execSQL("ALTER TABLE playlist_removals ADD COLUMN expectedSeq INTEGER")
+                db.query("SELECT DISTINCT accountKey FROM tracks WHERE accountKey IS NOT NULL").use { accounts ->
+                    val keys = buildList { while (accounts.moveToNext()) add(accounts.getString(0)) }
+                    for (key in keys) migrateOrganization(db, key)
+                }
+            }
+        }
+
+
         @Volatile
         private var instance: AppDatabase? = null
+
+        private fun migrateOrganization(db: SupportSQLiteDatabase, account: String) {
+            val categoryIds = db.query(
+                """WITH RECURSIVE owned(id) AS (
+                    SELECT localCategoryId FROM tracks WHERE accountKey=?
+                    UNION SELECT c.parentId FROM categories c JOIN owned o ON c.id=o.id WHERE c.parentId IS NOT NULL
+                ) SELECT owned.id FROM owned JOIN categories c ON owned.id=c.id WHERE owned.id<>1""", arrayOf(account),
+            ).use { rows -> buildList { while (rows.moveToNext()) add(rows.getLong(0)) } }
+            val categories = LinkedHashMap<Long, Long>()
+            for (id in categoryIds) {
+                db.execSQL(
+                    """INSERT INTO categories(name,parentId,kind,createdAt,accessCount,lastAccessedAt,accountKey)
+                       SELECT name,parentId,kind,createdAt,accessCount,lastAccessedAt,? FROM categories WHERE id=?""",
+                    arrayOf(account, id),
+                )
+                db.query("SELECT last_insert_rowid()").use { it.moveToFirst(); categories[id] = it.getLong(0) }
+            }
+            for ((previous, replacement) in categories) {
+                db.execSQL("UPDATE tracks SET localCategoryId=? WHERE accountKey=? AND localCategoryId=?",
+                    arrayOf(replacement, account, previous))
+                db.execSQL("UPDATE categories SET parentId=? WHERE accountKey=? AND parentId=?",
+                    arrayOf(replacement, account, previous))
+            }
+            val lists = db.query(
+                """SELECT DISTINCT p.id FROM playlists p JOIN playlist_items i ON p.id=i.playlistId
+                   JOIN tracks t ON t.id=i.trackId WHERE p.accountKey IS NULL AND t.accountKey=?""",
+                arrayOf(account),
+            ).use { rows -> buildList { while (rows.moveToNext()) add(rows.getLong(0)) } }
+            for (id in lists) {
+                db.execSQL(
+                    """INSERT INTO playlists(name,createdAt,isDefault,dirty,syncedAt,accountKey)
+                       SELECT name,createdAt,isDefault,dirty,syncedAt,? FROM playlists WHERE id=?""",
+                    arrayOf(account, id),
+                )
+                val replacement = db.query("SELECT last_insert_rowid()").use { it.moveToFirst(); it.getLong(0) }
+                db.execSQL(
+                    """UPDATE playlist_items SET playlistId=? WHERE playlistId=? AND trackId IN
+                       (SELECT id FROM tracks WHERE accountKey=?)""",
+                    arrayOf(replacement, id, account),
+                )
+            }
+        }
 
         fun get(context: Context): AppDatabase = instance ?: synchronized(this) {
             instance ?: Room.databaseBuilder(
@@ -191,7 +256,7 @@ abstract class AppDatabase : RoomDatabase() {
                 "getmedia.db",
             )
                 .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6,
-                    MIGRATION_6_7)
+                    MIGRATION_6_7, MIGRATION_7_8)
                 .addCallback(object : Callback() {
                     override fun onCreate(db: SupportSQLiteDatabase) {
                         super.onCreate(db)

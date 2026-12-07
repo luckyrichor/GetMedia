@@ -642,8 +642,8 @@ object BackupManager {
                 // 用 allNow() 会把别的账号的行一起传上去——0.1.50 真机实测到过：
                 // 登录着 luckyrichor 触发自动备份，luckyrichor 的云端备份里出现了 owner1 的 4 条。
                 tracks = db.trackDao().allVisible(session.loginName),
-                categories = db.categoryDao().allNow(),
-                playlists = db.playlistDao().allNow(),
+                categories = db.categoryDao().accountCategories(session.loginName),
+                playlists = db.playlistDao().accountLists(session.loginName),
                 items = db.playlistDao().itemsAll(),
                 appVersion = BuildConfig.VERSION_NAME,
                 nowSec = System.currentTimeMillis() / 1000,

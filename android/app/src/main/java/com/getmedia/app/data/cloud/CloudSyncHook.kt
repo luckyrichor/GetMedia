@@ -63,6 +63,8 @@ interface CloudSyncHook {
      */
     suspend fun download(context: Context, track: TrackEntity): File
 
+    suspend fun updateRevision(context: Context, track: TrackEntity): File = error("云端更新不可用")
+
     /** 这一条现在能做哪些补救（下载 / 只能移除空壳）；`free` 恒为 [RepairOptions.NONE]。 */
     fun repairOptions(track: TrackEntity): RepairOptions
 

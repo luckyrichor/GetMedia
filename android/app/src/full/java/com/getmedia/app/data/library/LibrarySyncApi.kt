@@ -16,6 +16,7 @@ import java.io.IOException
  */
 interface LibrarySyncTransport {
     suspend fun pull(sinceSeq: Long, limit: Int): PullPage
+    suspend fun pull(sinceSeq: Long, limit: Int, generation: String?): PullPage = pull(sinceSeq, limit)
 }
 
 /**
@@ -35,15 +36,19 @@ class LibrarySyncApi(
 
     init { require(base.startsWith("https://") || AccountApi.ALLOW_TEST_HTTP) { "只允许 HTTPS" } }
 
-    override suspend fun pull(sinceSeq: Long, limit: Int): PullPage = withContext(Dispatchers.IO) {
+    override suspend fun pull(sinceSeq: Long, limit: Int): PullPage = pull(sinceSeq, limit, null)
+
+    override suspend fun pull(sinceSeq: Long, limit: Int, generation: String?): PullPage = withContext(Dispatchers.IO) {
         val url = (base + PATH).toHttpUrl().newBuilder()
             .addQueryParameter("since_seq", sinceSeq.coerceAtLeast(0).toString())
             .addQueryParameter("limit", limit.coerceIn(1, LibrarySyncJson.MAX_PAGE).toString())
+            .addQueryParameter("generation", generation).let { if (generation == null) it.removeAllQueryParameters("generation") else it }
             .build()
         val request = Request.Builder()
             .url(url)
             .header("Accept", "application/json")
             .header("X-GetMedia-Session", session())
+            .header("X-GetMedia-Library", "2")
             .get()
             .build()
         try {

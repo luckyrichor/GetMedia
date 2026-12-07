@@ -165,7 +165,7 @@ class ServerExtractClient(
         return save(original, detail, fetchStored(detail, onProgress, cancelled))
     }
 
-    private suspend fun fetchStored(
+    internal suspend fun fetchStored(
         track: ServerTrack,
         onProgress: (downloaded: Long, total: Long?) -> Unit,
         cancelled: () -> Boolean = { false },
@@ -257,7 +257,7 @@ class ServerExtractClient(
         val rename = titleOverride?.trim()?.takeIf { it.isNotEmpty() }
         return TrackEntity(
             // 键里带页码：B 站多 P 共用一个 video_id，不带页码 P2 会覆盖 P1
-            id = LocalIds.localId(accountKey, track.platform, track.videoId, track.page),
+            id = LocalIds.typedId(accountKey, track.platform, LocalIds.key(track.platform, track.videoId, track.page), kind),
             platform = track.platform,
             videoId = track.videoId,
             title = rename ?: track.title,
@@ -270,6 +270,7 @@ class ServerExtractClient(
             audioFormat = if (video) "mp4" else "m4a",
             sourceUrl = track.sourceUrl,
             audioSha256 = sha256,
+            localContentRev = track.contentRev,
             mediaType = if (video) MediaKind.VIDEO.name else MediaKind.AUDIO.name,
             serverId = track.id,
             serverSeq = track.updatedSeq,

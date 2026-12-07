@@ -257,8 +257,8 @@ class ServerExtractClientTest {
         val p2 = client(bilibiliGateway(2))
             .extract("https://www.bilibili.com/video/BV1xx411c7mD?p=2", MediaKind.AUDIO)
 
-        assertEquals("P1 的 id 仍是不带页码的键", LocalIds.localId(null, "bilibili", "BV1xx411c7mD"), p1.id)
-        assertEquals("P2 的 id 必须等于带 -p2 的键", LocalIds.localId(null, "bilibili", "BV1xx411c7mD-p2"), p2.id)
+        assertEquals("P1 的 id 仍是不带页码的键", LocalIds.typedId(null, "bilibili", "BV1xx411c7mD", MediaKind.AUDIO), p1.id)
+        assertEquals("P2 的 id 必须等于带 -p2 的键", LocalIds.typedId(null, "bilibili", "BV1xx411c7mD-p2", MediaKind.AUDIO), p2.id)
         assertNotEquals("两个分 P 不能落到同一行", p1.id, p2.id)
         assertEquals(2, p2.serverPage)
     }

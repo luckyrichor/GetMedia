@@ -75,7 +75,11 @@ val cloudSync: CloudSyncHook = object : CloudSyncHook {
      * 失败一律换成能给人看的一句话抛出（[ErrorText]），原始异常只写进诊断日志，
      * 且只记"条目号 + 异常类型"，不记 message —— message 里可能带链接参数或凭据。
      */
-    override suspend fun download(context: Context, track: TrackEntity): File = downloadLock.withLock {
+    override suspend fun download(context: Context, track: TrackEntity): File = downloadFile(context, track, false)
+
+    override suspend fun updateRevision(context: Context, track: TrackEntity): File = downloadFile(context, track, true)
+
+    private suspend fun downloadFile(context: Context, track: TrackEntity, updateRevision: Boolean): File = downloadLock.withLock {
         // 进度条的唯一来源：远端下载可能几百 MB、要几分钟，中途没有反馈的话用户只能反复点。
         // 起止都放在锁内，锁是串行的，所以同一时刻只会有一条活跃进度。
         //
@@ -108,6 +112,7 @@ val cloudSync: CloudSyncHook = object : CloudSyncHook {
                 // 写盘循环每 64 KB 问一次：这样点取消最多丢掉一个缓冲块的进度，
                 // 而不是等整条 200 MB 传完才"取消成功"。
                 cancelled = { job?.isCancelled == true },
+                updateRevision = updateRevision,
             )
         } catch (cancelled: CancellationException) {
             throw cancelled

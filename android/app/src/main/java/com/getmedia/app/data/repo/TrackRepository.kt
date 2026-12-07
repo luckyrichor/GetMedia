@@ -297,7 +297,11 @@ class TrackRepository(
             val dir = AccountScope.mediaDir(context, account, video)
             val dest = File(dir, if (video) "${entity.id}.mp4" else "${entity.id}.audio")
             val (saved, previousPath) = db.withTransaction {
-                val existing = trackDao.byId(entity.id)
+                val id = if (entity.platform == "local") entity.id else LocalIds.preferredId(
+                    trackDao, account, entity.platform, LocalIds.key(entity.platform, entity.videoId, entity.serverPage),
+                    MediaKind.of(entity.mediaType),
+                )
+                val existing = trackDao.byId(id)
                 check(existing == null || !cloudSync.protectsRecovery(existing, SessionStore.current.value)) {
                     "曲库已有此项，请从原条目或「恢复条目」下载"
                 }
@@ -308,6 +312,7 @@ class TrackRepository(
                 }
                 val now = System.currentTimeMillis()
                 val record = entity.copy(
+                    id = id,
                     localPath = dest.absolutePath,
                     audioBytes = dest.length(),
                     audioSha256 = sha256(dest),
@@ -410,6 +415,72 @@ class TrackRepository(
         }
     }
 
+    /** Install the verified revision by switching the Room pointer after staging on the same volume. */
+    suspend fun installCloudRevision(
+        original: TrackEntity, staged: File, digest: String, revision: Long, sameSession: () -> Boolean,
+    ): TrackEntity = withContext(Dispatchers.IO + NonCancellable) {
+        fileMutex.withLock {
+            val dir = AccountScope.mediaDir(context, original.accountKey, MediaKind.of(original.mediaType) == MediaKind.VIDEO)
+            val temp = File.createTempFile("revision-${original.id}-", ".part", dir)
+            val ext = if (MediaKind.of(original.mediaType) == MediaKind.VIDEO) "mp4" else "m4a"
+            val target = File(dir, "${original.id}-${java.util.UUID.randomUUID()}.$ext")
+            val updated = try {
+                staged.copyTo(temp, overwrite = true)
+                check(temp.length() > 0 && sha256(temp).equals(digest, ignoreCase = true)) { "下载文件校验失败" }
+                check(temp.renameTo(target)) { "无法保存下载文件" }
+                db.withTransaction {
+                    val existing = trackDao.byId(original.id)
+                    check(sameSession() && existing != null && existing.accountKey == original.accountKey &&
+                        existing.serverId == original.serverId && existing.localPath == original.localPath &&
+                        existing.audioSha256 == original.audioSha256 && !existing.hasPendingFileEdit() &&
+                        (existing.serverContentRev ?: 0) <= revision) { "内容已变化，请重新打开条目" }
+                    val record = existing.copy(
+                        localPath = target.absolutePath, audioBytes = target.length(), audioSha256 = digest,
+                        serverContentSha256 = digest, serverContentRev = revision, localContentRev = revision,
+                        updatedAtMs = System.currentTimeMillis(),
+                    )
+                    check(trackDao.updateExisting(record) == 1)
+                    record
+                }
+            } catch (error: Exception) {
+                target.delete()
+                throw error
+            } finally {
+                temp.delete()
+                staged.delete()
+            }
+            original.localPath?.let(::File)?.delete()
+            withContext(Dispatchers.Main) { PlayerHolder.edited(context, updated) }
+            BackupManager.noteWrite()
+            updated
+        }
+    }
+
+    fun hasPreviousEdit(track: TrackEntity): Boolean = previousEdit(track) != null
+
+    private fun previousEdit(track: TrackEntity): File? =
+        EditFileHistory(File(AccountScope.root(context, track.accountKey), "edit-history"))
+            .latest(track.id, System.currentTimeMillis())
+
+    suspend fun recoverPreviousEdit(track: TrackEntity): TrackEntity = withContext(Dispatchers.IO) {
+        check(track.accountKey == AccountScope.current()) { "账号已变化" }
+        val prior = previousEdit(track) ?: error("上一版本已过期或不可用")
+        saveEdit(track, prior, "${track.title.take(190)}（历史副本）", overwrite = false)
+    }
+
+    suspend fun keepEditedCopy(track: TrackEntity): TrackEntity = withContext(Dispatchers.IO) {
+        check(track.hasPendingFileEdit()) { "这条没有待处理的本机剪辑" }
+        val file = track.localPath?.let(::File)?.takeIf { it.isFile } ?: error("找不到本机文件")
+        val copy = saveEdit(track, file, "${track.title.take(190)}（本机副本）", overwrite = false)
+        db.withTransaction {
+            val current = trackDao.byId(track.id)
+            if (current != null && current.localPath == track.localPath && current.archiveState == track.archiveState) {
+                trackDao.updateExisting(current.copy(archiveState = ArchiveState.NONE.name, archiveNote = null))
+            }
+        }
+        copy
+    }
+
     fun localFile(id: Long): File = File(audioDir, "$id.audio")
 
     /**
@@ -495,7 +566,7 @@ class TrackRepository(
                 val retained = try {
                     previousPath?.takeIf { it != edited.localPath }?.let { path ->
                         val previous = File(path)
-                        if (previous.isFile) history.preserve(previous, now) else null
+                        if (previous.isFile) history.preserve(previous, now, original.id) else null
                     }
                 } catch (e: Exception) {
                     target.delete()

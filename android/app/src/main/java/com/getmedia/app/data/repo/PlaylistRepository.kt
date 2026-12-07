@@ -10,6 +10,8 @@ import com.getmedia.app.data.local.PlaylistItemEntity
 import com.getmedia.app.data.local.PlaylistRemovalEntity
 import com.getmedia.app.data.cloud.cloudSync
 import com.getmedia.app.player.newQueueTracks
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.flatMapLatest
 
 class PlaylistRepository(context: Context) {
     private val db = AppDatabase.get(context)
@@ -17,7 +19,12 @@ class PlaylistRepository(context: Context) {
     private val categoryRepo = CategoryRepository(context)
     private val appContext = context.applicationContext
 
-    fun observeAll() = dao.observeAll()
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun observeAll() = SessionStore.current.flatMapLatest { dao.observeAccount(it?.loginName) }
+
+    private suspend fun mine(id: Long): PlaylistEntity? = dao.byId(id)?.takeIf { it.accountKey == account() }
+
+    private suspend fun names(): List<String> = dao.accountLists(account()).map { it.name }
 
     /**
      * 列表成员，**只取当前账号看得见的**（0.1.49）。
@@ -37,26 +44,28 @@ class PlaylistRepository(context: Context) {
     }
 
     suspend fun create(name: String): Long = db.withTransaction {
-        dao.insert(PlaylistEntity(name = playlistName(name, dao.names()), dirty = true))
+        dao.insert(PlaylistEntity(name = playlistName(name, names()), dirty = true, accountKey = account()))
     }.also { touched() }
 
     suspend fun ensureDefault(): Long = db.withTransaction {
-        dao.firstId() ?: dao.insert(
-            PlaylistEntity(name = playlistName("", dao.names()), isDefault = true, dirty = true),
+        defaultId() ?: dao.insert(
+            PlaylistEntity(name = playlistName("", names()), isDefault = true, dirty = true, accountKey = account()),
         )
     }
 
-    suspend fun resolve(id: Long?): Long = id?.takeIf { dao.byId(it) != null } ?: ensureDefault()
+    suspend fun resolve(id: Long?): Long = id?.takeIf { mine(it) != null } ?: ensureDefault()
 
-    suspend fun defaultId(): Long? = dao.firstId()
+    suspend fun defaultId(): Long? = dao.accountLists(account()).firstOrNull { it.isDefault }?.id
 
     suspend fun tracks(id: Long): List<com.getmedia.app.data.local.TrackEntity> {
         val mine = account()
+        if (mine(id) == null) return emptyList()
         return dao.itemsNow(id).mapNotNull { db.trackDao().byId(it.trackId) }
             .filter { it.accountKey == mine }
     }
 
     suspend fun replaceTracks(id: Long, trackIds: List<Long>) = db.withTransaction {
+        require(mine(id) != null)
         dao.clear(id)
         addTracks(id, trackIds)
         dao.markDirty(id)
@@ -64,7 +73,7 @@ class PlaylistRepository(context: Context) {
 
     /** Update references in one transaction; do not recreate them or accept a stale membership. */
     suspend fun reorder(id: Long, trackIds: List<Long>): Boolean = db.withTransaction {
-        if (dao.byId(id) == null) return@withTransaction false
+        if (mine(id) == null) return@withTransaction false
         val current = dao.itemsNow(id).map { it.trackId }
         if (com.getmedia.app.player.queueReorderMoves(current, trackIds) == null) return@withTransaction false
         trackIds.forEachIndexed { index, trackId -> dao.setOrder(id, trackId, index) }
@@ -73,6 +82,7 @@ class PlaylistRepository(context: Context) {
     }.also { if (it) touched() }
 
     suspend fun removeTrack(id: Long, trackId: Long) {
+        require(mine(id) != null)
         dao.removeItem(id, trackId)
         dao.markDirty(id)
         touched()
@@ -84,37 +94,38 @@ class PlaylistRepository(context: Context) {
      */
     suspend fun rename(id: Long, name: String) {
         require(name.isNotBlank()) { "列表名称不能为空" }
-        val current = dao.byId(id) ?: error("播放列表不存在")
+        val current = mine(id) ?: error("播放列表不存在")
         val clean = name.trim()
         dao.rename(id, clean)
         dao.markDirty(id)
         val account = account()
         if (account != null && current.name != clean) {
-            dao.addRemoval(PlaylistRemovalEntity(account, current.name))
+            dao.addRemoval(PlaylistRemovalEntity(account, current.name, expectedSeq = current.remoteSeq))
+            dao.recordRemoteSeq(id, 0)
         }
         touched()
     }
 
     suspend fun delete(id: Long) = db.withTransaction {
-        val removing = dao.byId(id)
-        val wasDefault = removing?.isDefault == true
+        val removing = mine(id) ?: return@withTransaction
+        val wasDefault = removing.isDefault
         dao.clear(id)
         dao.delete(id)
         val account = account()
-        if (account != null && removing != null) {
-            dao.addRemoval(PlaylistRemovalEntity(account, removing.name))
+        if (account != null) {
+            dao.addRemoval(PlaylistRemovalEntity(account, removing.name, expectedSeq = removing.remoteSeq))
         }
         if (wasDefault) {
-            val replacement = dao.oldestId() ?: dao.insert(
-                PlaylistEntity(name = playlistName("", dao.names()), isDefault = true, dirty = true),
+            val replacement = dao.accountLists(account()).firstOrNull()?.id ?: dao.insert(
+                PlaylistEntity(name = playlistName("", names()), isDefault = true, dirty = true, accountKey = account()),
             )
-            dao.markDefault(replacement)
+            dao.markAccountDefault(account(), replacement)
         }
     }.also { touched() }
 
     suspend fun addTracks(playlistId: Long, trackIds: List<Long>) = db.withTransaction {
-        require(dao.byId(playlistId) != null) { "播放列表不存在" }
-        val tracks = db.trackDao().allNow().associateBy { it.id }
+        require(mine(playlistId) != null) { "播放列表不存在" }
+        val tracks = db.trackDao().allOf(account()).associateBy { it.id }
         val existing = dao.itemsNow(playlistId).mapNotNull { tracks[it.trackId] }
         val additions = newQueueTracks(existing, trackIds.mapNotNull { tracks[it] })
         val start = dao.lastOrder(playlistId) + 1

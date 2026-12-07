@@ -13,6 +13,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -33,6 +35,17 @@ import com.getmedia.app.data.cloud.CloudRemovedAsk
  */
 @Composable
 internal fun CloudRemovedDialog(ask: CloudRemovedAsk, onKeep: () -> Unit, onRemove: () -> Unit) {
+    val confirmRemoval = remember(ask) { mutableStateOf(false) }
+    if (confirmRemoval.value) {
+        AlertDialog(
+            onDismissRequest = { confirmRemoval.value = false },
+            title = { Text("永久删除本机文件？") },
+            text = { Text("本机文件可能是唯一副本。确认后无法从此设备恢复。") },
+            confirmButton = { TextButton(onClick = onRemove) { Text("永久删除") } },
+            dismissButton = { TextButton(onClick = { confirmRemoval.value = false }) { Text("取消") } },
+        )
+        return
+    }
     AlertDialog(
         onDismissRequest = onKeep,
         title = { Text("云端已移除 ${ask.count} 项") },
@@ -63,7 +76,7 @@ internal fun CloudRemovedDialog(ask: CloudRemovedAsk, onKeep: () -> Unit, onRemo
         // 主操作必须看得出来：填充底色的胶囊 + 加粗，和右侧的纯文字「删除」一眼能分。
         // 之前两个都是 TextButton，源码里 confirm 在右、视觉上却完全对等，用户不知道该点哪个（0.1.14）。
         confirmButton = { CloudRemovedKeepButton(onKeep) },
-        dismissButton = { CloudRemovedDeleteButton(onRemove) },
+        dismissButton = { CloudRemovedDeleteButton { confirmRemoval.value = true } },
     )
 }
 

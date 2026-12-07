@@ -35,6 +35,9 @@ object LibrarySyncJson {
             nextSeq = root.optLong("next_seq", 0),
             // 服务端就是 `len(items) >= limit`：恰好一页满时会多打一次空请求，可接受
             hasMore = root.optBoolean("has_more"),
+            generation = root.text("generation"),
+            typedSources = root.optBoolean("typed_sources"),
+            reset = root.optBoolean("reset"),
         )
     }
 
@@ -97,6 +100,10 @@ object LibrarySyncJson {
             favorite = o.optBoolean("favorite", false),
             category = o.text("category").orEmpty().trim(),
             fileSha256 = o.text("sha256"),
+            entryUuid = o.text("entry_uuid"),
+            contentRev = o.optLong("content_rev").takeIf { it > 0 },
+            contentSha256 = o.text("content_sha256"),
+            metaRev = o.optLong("meta_rev").takeIf { it > 0 },
         )
     }
 

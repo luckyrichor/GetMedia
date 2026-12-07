@@ -44,6 +44,20 @@ class EditFileHistoryTest {
         assertNull(copy.archiveNote)
     }
 
+    @Test fun fullHistoryRejectsOverwriteWithoutDiscardingExistingVersions() {
+        val previous = temp.newFile("original.m4a").apply { writeText("original") }
+        val history = EditFileHistory(File(temp.root, "history"), capBytes = 8)
+        val saved = history.preserve(previous, 100, original.id)
+        val newer = temp.newFile("newer.m4a").apply { writeText("another") }
+
+        assertTrue(runCatching { history.preserve(newer, 101, original.id) }.isFailure)
+        assertEquals("original", saved.readText())
+        assertEquals("another", newer.readText())
+        val replaced = history.preserve(newer, 100 + EditFileHistory.KEEP_MS, original.id)
+        assertFalse(saved.exists())
+        assertEquals("another", replaced.readText())
+    }
+
     @Test fun overwriteFreezesBaseAndPreservesPreviousFileForSevenDays() {
         val replacement = editSyncState(original.copy(localPath = "new.m4a"), original, overwrite = true)
         assertEquals(original.id, replacement.id)

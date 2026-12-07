@@ -72,6 +72,11 @@ def _row_to_dict(row) -> dict:
     m = row._mapping
     return {
         "id": m["id"],
+        "entry_uuid": m["entry_uuid"],
+        "meta_rev": m["meta_rev"],
+        "content_rev": m["content_rev"],
+        "content_sha256": m["content_sha256"],
+        "availability": m["removed_state"] or m["storage"],
         "media_type": m["media_type"],
         "platform": m["platform"],
         "video_id": m["video_id"],
@@ -99,7 +104,8 @@ def _row_to_dict(row) -> dict:
 
 _COLS = ("id, user_id, media_type, platform, video_id, page, title, uploader, duration_sec, "
          "cover_url, source_url, storage, media_path, bytes, sha256, pinned, deleted, "
-         "updated_seq, created_at, updated_at, cache_expires_at, last_access_at, favorite, category")
+         "updated_seq, created_at, updated_at, cache_expires_at, last_access_at, favorite, category, "
+         "entry_uuid, meta_rev, content_rev, content_sha256, removed_state")
 
 
 class MediaStore:
@@ -138,9 +144,11 @@ class MediaStore:
             return int(c.execute(text("SELECT COALESCE(MAX(updated_seq),0) FROM tracks")).scalar_one())
 
     def list(self, user_id: str, *, media_type: str | None = None, since_seq: int = 0,
-             limit: int = 200, include_deleted: bool = False) -> list[dict]:
+             limit: int = 200, include_deleted: bool = False, legacy: bool = False) -> list[dict]:
         sql = f"SELECT {_COLS} FROM tracks WHERE user_id=:u AND updated_seq>:s"
         params: dict = {"u": user_id, "s": since_seq, "l": limit}
+        if legacy:
+            sql += " AND legacy_visible=1"
         if media_type:
             sql += " AND media_type=:m"
             params["m"] = media_type
@@ -150,6 +158,64 @@ class MediaStore:
         with self.engine.begin() as c:
             rows = c.execute(text(sql), params).all()
         return [_row_to_dict(r) for r in rows]
+
+    def sync_identity(self, user_id: str) -> tuple[int, str]:
+        with self.engine.begin() as c:
+            seq = c.execute(text("SELECT coalesce(max(updated_seq),0) FROM tracks WHERE user_id=:u"),
+                            {"u": user_id}).scalar_one()
+            generation = c.execute(text("SELECT generation FROM library_generation WHERE id=1")).scalar_one()
+        return int(seq), generation
+
+    def assert_legacy_track(self, user_id: str, track_id: int) -> None:
+        with self.engine.begin() as c:
+            visible = c.execute(text("SELECT legacy_visible FROM tracks WHERE user_id=:u AND id=:i"),
+                                {"u": user_id, "i": track_id}).scalar_one_or_none()
+        if visible == 0:
+            raise MediaError("sync_upgrade_required", "请升级应用以访问这条媒体", 409)
+
+    def _source_row(self, c, params: dict, *, legacy: bool):
+        key = "user_id=:u AND platform=:p AND video_id=:v AND page=:g"
+        alias = c.execute(text(f"SELECT media_type FROM tracks WHERE {key} AND legacy_visible=1"),
+                          params).scalar_one_or_none()
+        row = c.execute(text(f"SELECT {_COLS} FROM tracks WHERE {key} AND media_type=:mt"), params).first()
+        if alias is not None and alias != params["mt"] and (
+            legacy or (row is None and not self.s.typed_library_enabled)
+        ):
+            raise MediaError("sync_upgrade_required", "当前同步模式无法保存同源的另一媒体类型", 409)
+        return row, int(alias is None)
+
+    def report_device_files(self, user_id: str, session_id: str, items: list[dict]) -> int:
+        now = self.now()
+        with self.engine.begin() as c:
+            active = c.execute(text(
+                "SELECT 1 FROM sessions WHERE id=:s AND user_id=:u AND channel='android'"
+                " AND revoked_at IS NULL AND expires_at>:n"
+            ), {"s": session_id, "u": user_id, "n": now}).scalar_one_or_none()
+            if active is None:
+                raise MediaError("session_expired", "设备会话已失效", 401)
+            c.execute(text("DELETE FROM library_device_files WHERE session_id=:s"), {"s": session_id})
+            if items:
+                c.execute(text(
+                    "INSERT OR IGNORE INTO library_device_files(session_id,track_id,sha256,checked_at)"
+                    " SELECT :s,id,:h,:n FROM tracks WHERE id=:i AND user_id=:u"
+                ), [{"s": session_id, "h": item["sha256"], "n": now, "i": item["track_id"], "u": user_id}
+                    for item in items])
+            return int(c.execute(text("SELECT count(*) FROM library_device_files WHERE session_id=:s"),
+                                 {"s": session_id}).scalar_one())
+
+    def device_files(self, user_id: str, track_id: int) -> list[dict]:
+        now = self.now()
+        with self.engine.begin() as c:
+            rows = c.execute(text(
+                "SELECT s.device_name,f.checked_at,f.sha256,t.content_sha256"
+                " FROM library_device_files f JOIN sessions s ON s.id=f.session_id"
+                " JOIN tracks t ON t.id=f.track_id"
+                " WHERE t.id=:i AND t.user_id=:u AND s.user_id=:u AND s.channel='android'"
+                " AND s.revoked_at IS NULL AND s.expires_at>:n ORDER BY f.checked_at DESC,s.id"
+            ), {"i": track_id, "u": user_id, "n": now}).all()
+        return [{"device": r.device_name, "checked_at": r.checked_at,
+                 "content_matches": (r.sha256 == r.content_sha256) if r.content_sha256 else None}
+                for r in rows]
 
     def storage_used(self, storage: str, *, now: int | None = None) -> int:
         """当前占用：archive 全量（含 AI 素材与产物）；cache 只算未过期的。
@@ -174,6 +240,12 @@ class MediaStore:
         # 但按方案 §8.1 计入服务器库（archive）配额，所以这里要一起算。
         if storage == "archive":
             used += self.ai_stats()["bytes"]
+        elif storage == "cache":
+            for file in (self.s.cache_dir / "trim-recovery").glob("*/*/*"):
+                try:
+                    used += file.stat().st_size
+                except FileNotFoundError:
+                    continue
         return used
 
     @staticmethod
@@ -271,7 +343,7 @@ class MediaStore:
                               " AND (last_access_at IS NULL OR last_access_at<:k)")
                 item_sql += " AND (i.store_expires_at IS NULL OR i.store_expires_at>:n)"
         else:
-            track_sql = ("SELECT id, media_path, bytes, COALESCE(created_at, 0) AS at"
+            track_sql = ("SELECT id, media_path, bytes, COALESCE(created_at, 0) AS at, platform='local' AS original"
                          " FROM tracks WHERE storage='archive' AND media_path IS NOT NULL")
             item_sql = ("SELECT i.id, i.media_path, i.bytes, i.files_json, COALESCE(i.stored_at, 0) AS at"
                         " FROM creator_items i JOIN creator_jobs j ON j.id=i.job_id"
@@ -282,8 +354,9 @@ class MediaStore:
                 m = r._mapping
                 rows.append({"kind": kind, "id": int(m["id"]), "path": m["media_path"],
                              "files": _files_of(m.get("files_json")),
-                             "bytes": int(m["bytes"] or 0), "at": int(m["at"] or 0)})
-        rows.sort(key=lambda r: r["at"])
+                             "bytes": int(m["bytes"] or 0), "at": int(m["at"] or 0),
+                             "original": bool(m.get("original"))})
+        rows.sort(key=lambda r: (r["original"], r["at"]))
         return rows
 
     def evict_archive(self, free_bytes: int, *, now: int | None = None) -> dict:
@@ -346,7 +419,7 @@ class MediaStore:
                     pass
         return n
 
-    def _drop_one(self, c, row: dict, storage: str) -> None:
+    def _drop_one(self, c, row: dict, storage: str, *, expired: bool = False) -> None:
         """删掉一个落盘文件并清掉记录里的文件字段（条目本身保留）。"""
         base = self.dir_for(storage)
         paths = {row["path"]} if row["path"] else set()
@@ -361,9 +434,9 @@ class MediaStore:
         now = self.now()
         if row["kind"] == "track":
             seq = self._next_seq(c)
-            c.execute(text("UPDATE tracks SET media_path=NULL, bytes=0, storage='metadata',"
-                           " cache_expires_at=NULL, updated_seq=:s, updated_at=:n WHERE id=:i"),
-                      {"s": seq, "n": now, "i": row["id"]})
+            c.execute(text("UPDATE tracks SET media_path=NULL, bytes=0, storage='metadata', sha256=NULL,"
+                           " removed_state=:state, cache_expires_at=NULL, updated_seq=:s, updated_at=:n WHERE id=:i"),
+                      {"s": seq, "n": now, "i": row["id"], "state": "expired" if expired else "evicted"})
         else:
             c.execute(text("UPDATE creator_items SET media_path=NULL, files_json=NULL, bytes=0,"
                            " stored_at=NULL, store_expires_at=NULL, download_state='pending',"
@@ -374,7 +447,7 @@ class MediaStore:
     def upsert(self, user_id: str, *, media_type: str, platform: str, video_id: str, page: int,
                title: str, uploader: str | None = None, duration_sec: float | None = None,
                cover_url: str | None = None, source_url: str | None = None,
-               storage: str = "metadata", pinned: bool | None = None) -> dict:
+               storage: str = "metadata", pinned: bool | None = None, legacy: bool = False) -> dict:
         if media_type not in MEDIA_TYPES:
             raise MediaError("bad_media_type", "media_type 只能是 audio 或 video")
         if storage not in STORAGES:
@@ -382,30 +455,23 @@ class MediaStore:
         now = self.now()
         with self.engine.begin() as c:
             seq = self._next_seq(c)
-            row = c.execute(text(
-                "SELECT id, pinned, storage FROM tracks WHERE user_id=:u AND platform=:p AND video_id=:v AND page=:g"),
-                {"u": user_id, "p": platform, "v": video_id, "g": page}).first()
+            source = {"u": user_id, "p": platform, "v": video_id, "g": page, "mt": media_type}
+            row, visible = self._source_row(c, source, legacy=legacy)
             if row is None:
                 c.execute(text(
                     "INSERT INTO tracks(user_id, media_type, platform, video_id, page, title, uploader, duration_sec,"
-                    " cover_url, source_url, storage, pinned, updated_seq, created_at, updated_at)"
-                    " VALUES(:u,:mt,:p,:v,:g,:t,:up,:d,:cv,:su,:st,:pin,:seq,:n,:n)"),
+                    " cover_url, source_url, storage, pinned, updated_seq, created_at, updated_at, legacy_visible)"
+                    " VALUES(:u,:mt,:p,:v,:g,:t,:up,:d,:cv,:su,:st,:pin,:seq,:n,:n,:legacy)"),
                     {"u": user_id, "mt": media_type, "p": platform, "v": video_id, "g": page, "t": title[:200],
                      "up": uploader, "d": duration_sec, "cv": cover_url, "su": source_url, "st": storage,
-                     "pin": int(bool(pinned)) if pinned is not None else 0, "seq": seq, "n": now})
+                     "pin": int(bool(pinned)) if pinned is not None else 0, "seq": seq, "n": now, "legacy": visible})
                 track_id = int(c.execute(text("SELECT last_insert_rowid()")).scalar_one())
             else:
-                track_id = int(row._mapping["id"])
-                # 已存在的行只补非空字段；pinned 只有显式传入才改（避免把用户手动的置顶洗掉）
-                c.execute(text(
-                    "UPDATE tracks SET media_type=:mt, title=:t, uploader=COALESCE(:up,uploader),"
-                    " duration_sec=COALESCE(:d,duration_sec), cover_url=COALESCE(:cv,cover_url),"
-                    " source_url=COALESCE(:su,source_url), storage=:st,"
-                    " pinned=CASE WHEN :pin IS NULL THEN pinned ELSE :pin END, updated_seq=:seq, updated_at=:n"
-                    " WHERE id=:i"),
-                    {"mt": media_type, "t": title[:200], "up": uploader, "d": duration_sec, "cv": cover_url,
-                     "su": source_url, "st": storage, "pin": (int(bool(pinned)) if pinned is not None else None),
-                     "seq": seq, "n": now, "i": track_id})
+                if row._mapping["deleted"]:
+                    raise MediaError("track_deleted", "条目已删除，请先恢复或另存为新条目", 409)
+                # Re-extraction retains the user's title and current storage location.
+                # If it produces new bytes, the caller must attach them conditionally.
+                return _row_to_dict(row)
             row = c.execute(text(f"SELECT {_COLS} FROM tracks WHERE id=:i"), {"i": track_id}).first()
         return _row_to_dict(row)
 
@@ -426,7 +492,7 @@ class MediaStore:
     def create_metadata(self, user_id: str, *, media_type: str, platform: str, video_id: str,
                         page: int, title: str, uploader: str | None = None,
                         duration_sec: float | None = None,
-                        source_url: str | None = None) -> tuple[dict, bool]:
+                        source_url: str | None = None, legacy: bool = False) -> tuple[dict, bool]:
         """手机端"这条要进曲库"：新建一条仅元数据的行；**同键已存在就一个字都不改**。
 
         与 :meth:`upsert` 的差别只有一处，但很关键：服务器上的 ``title`` 是权威，手机上传只是
@@ -450,10 +516,9 @@ class MediaStore:
         if not clean_title:
             raise MediaError("bad_title", "标题不能为空")
 
-        params = {"u": user_id, "p": platform, "v": video_id, "g": page}
+        params = {"u": user_id, "p": platform, "v": video_id, "g": page, "mt": media_type}
         with self.engine.begin() as c:
-            row = c.execute(text(f"SELECT {_COLS} FROM tracks WHERE user_id=:u AND platform=:p "
-                                 "AND video_id=:v AND page=:g"), params).first()
+            row, visible = self._source_row(c, params, legacy=legacy)
             if row is not None:
                 track = _row_to_dict(row)
                 if track["deleted"]:
@@ -471,10 +536,10 @@ class MediaStore:
             now = self.now()
             c.execute(text(
                 "INSERT INTO tracks(user_id, media_type, platform, video_id, page, title, uploader,"
-                " duration_sec, source_url, storage, pinned, updated_seq, created_at, updated_at)"
-                " VALUES(:u,:mt,:p,:v,:g,:t,:up,:d,:su,'metadata',0,:seq,:n,:n)"),
+                " duration_sec, source_url, storage, pinned, updated_seq, created_at, updated_at, legacy_visible)"
+                " VALUES(:u,:mt,:p,:v,:g,:t,:up,:d,:su,'metadata',0,:seq,:n,:n,:legacy)"),
                 {**params, "mt": media_type, "t": clean_title, "up": uploader,
-                 "d": duration_sec, "su": source_url, "seq": seq, "n": now})
+                 "d": duration_sec, "su": source_url, "seq": seq, "n": now, "legacy": visible})
             track_id = int(c.execute(text("SELECT last_insert_rowid()")).scalar_one())
             row = c.execute(text(f"SELECT {_COLS} FROM tracks WHERE id=:i"), {"i": track_id}).first()
         return _row_to_dict(row), True
@@ -482,7 +547,8 @@ class MediaStore:
     def patch(self, user_id: str, track_id: int, *, title: str | None = None,
               uploader: str | None = None, pinned: bool | None = None,
               favorite: bool | None = None, category: str | None = None,
-              category_set: bool = False, expected_seq: int | None = None) -> dict:
+              category_set: bool = False, expected_seq: int | None = None,
+              expected_meta_rev: int | None = None) -> dict:
         """改条目自身字段。
 
         ``category_set`` 是"请求体里出现过 category"的标记：``None`` 与 ``""`` 都表示
@@ -507,9 +573,11 @@ class MediaStore:
         with self.engine.begin() as c:
             seq = self._next_seq(c)
             condition = " AND deleted=0 AND updated_seq=:expected" if expected_seq is not None else ""
-            n = c.execute(text(f"UPDATE tracks SET {', '.join(sets)}, updated_seq=:seq, updated_at=:n "
+            if expected_meta_rev is not None:
+                condition += " AND deleted=0 AND meta_rev=:meta"
+            n = c.execute(text(f"UPDATE tracks SET {', '.join(sets)}, meta_rev=meta_rev+1, updated_seq=:seq, updated_at=:n "
                                "WHERE id=:i AND user_id=:u" + condition),
-                          {**params, "seq": seq, "expected": expected_seq}).rowcount
+                          {**params, "seq": seq, "expected": expected_seq, "meta": expected_meta_rev}).rowcount
             if not n:
                 self._raise_changed(c, user_id, track_id)
         return self.get(user_id, track_id, include_deleted=True)
@@ -553,7 +621,7 @@ class MediaStore:
                                  412, extra={"track": current})
             seq = self._next_seq(c)
             n = c.execute(text(
-                "UPDATE tracks SET title=:t, updated_seq=:s, updated_at=:n"
+                "UPDATE tracks SET title=:t, meta_rev=meta_rev+1, updated_seq=:s, updated_at=:n"
                 " WHERE id=:i AND user_id=:u AND deleted=0 AND updated_seq=:e"),
                 {"t": clean, "s": seq, "n": self.now(), "i": track_id, "u": user_id,
                  "e": expected_seq}).rowcount
@@ -643,6 +711,9 @@ class MediaStore:
             seq = self._next_seq(c)
             condition = " AND deleted=0 AND updated_seq=:expected" if expected_seq is not None else ""
             updated = c.execute(text("UPDATE tracks SET storage=:st, media_path=:p, bytes=:b, sha256=:h,"
+                           " content_rev=content_rev+CASE WHEN content_sha256 IS :h THEN 0 ELSE 1 END,"
+                           " content_sha256=:h, removed_state=NULL,"
+                           " meta_rev=meta_rev+CASE WHEN :title IS NOT NULL AND title<>:title THEN 1 ELSE 0 END,"
                            " cache_expires_at=:e, updated_seq=:s, updated_at=:n, last_access_at=:n"
                            + extra +
                            " WHERE id=:i AND user_id=:u" + condition),
@@ -735,10 +806,59 @@ class MediaStore:
         saved.hardlink_to(old)
         return saved
 
+    def prune_trim_recovery(self) -> None:
+        for folder in (self.s.cache_dir / "trim-recovery").glob("*/*"):
+            try:
+                data = json.loads((folder / "files.json").read_text(encoding="utf-8"))
+                expired = int(data["expires"]) <= self.now()
+            except (OSError, ValueError, KeyError):
+                try:
+                    expired = folder.stat().st_mtime + 86400 <= self.now()
+                except FileNotFoundError:
+                    continue
+            if expired:
+                shutil.rmtree(folder, ignore_errors=True)
+
     def drop_edit_history(self, user_id: str) -> None:
+        shutil.rmtree(self.s.cache_dir / "trim-recovery" / user_id, ignore_errors=True)
         for storage in ("archive", "cache"):
             for path in self._history_dir(storage).glob(f"*-{user_id}-*"):
                 path.unlink(missing_ok=True)
+
+    def _track_history(self, user_id: str, track_id: int):
+        # Never accept a client path. The opaque history id is resolved in this owner's
+        # bounded candidates, and expired files are excluded even before the next cleanup.
+        for storage in ("archive", "cache"):
+            for path in self._history_dir(storage).glob(f"*-{user_id}-{track_id}-*"):
+                stamp, _, rest = path.name.partition("-")
+                token = rest.partition("-")[0]
+                if stamp.isdecimal() and len(token) == 32 and int(stamp) + EDIT_HISTORY_SECONDS > self.now():
+                    try:
+                        yield token, storage, path, int(stamp), path.stat().st_size
+                    except FileNotFoundError:
+                        continue
+
+    def track_history(self, user_id: str, track_id: int) -> list[dict]:
+        self.get(user_id, track_id)
+        rows = [{"id": token, "saved_at": stamp, "bytes": size}
+                for token, _, _, stamp, size in self._track_history(user_id, track_id)]
+        return sorted(rows, key=lambda row: row["saved_at"], reverse=True)
+
+    def restore_file_revision(self, user_id: str, track_id: int, history_id: str, expected_seq: int) -> dict:
+        self.get(user_id, track_id)
+        for token, storage, path, _, size in self._track_history(user_id, track_id):
+            if token != history_id:
+                continue
+            try:
+                with path.open("rb") as source:
+                    digest = hashlib.file_digest(source, "sha256").hexdigest()
+                return self.replace_track_file(
+                    user_id, track_id, path, storage=storage, extension=path.suffix.lstrip("."),
+                    size=size, digest=digest, expected_seq=expected_seq,
+                )
+            except FileNotFoundError:
+                break
+        raise MediaError("revision_not_found", "上一版本已过期或不可用", 404)
 
     def prune_edit_history(self) -> int:
         removed = 0
@@ -825,6 +945,7 @@ class MediaStore:
         removed = {"rows": 0, "bytes": 0, "tracks": 0, "items": 0}
         with self.engine.begin() as c:
             victims = self._file_rows(c, "cache", now=now, expired=True)
+            expired_ids = {(r["kind"], r["id"]) for r in victims}
             freed = sum(r["bytes"] for r in victims)
             if freed < force_bytes:
                 for r in self._file_rows(c, "cache", now=now, expired=False):
@@ -833,7 +954,7 @@ class MediaStore:
                     victims.append(r)
                     freed += r["bytes"]
             for r in victims:
-                self._drop_one(c, r, "cache")
+                self._drop_one(c, r, "cache", expired=(r["kind"], r["id"]) in expired_ids)
                 removed["bytes"] += r["bytes"]
                 removed["rows"] += 1
                 removed["tracks" if r["kind"] == "track" else "items"] += 1
@@ -849,7 +970,7 @@ class MediaStore:
             seq = self._next_seq(c)
             condition = " AND updated_seq=:expected" if expected_seq is not None else ""
             updated = c.execute(text(
-                "UPDATE tracks SET media_path=NULL, bytes=0, storage='metadata', sha256=NULL,"
+                "UPDATE tracks SET media_path=NULL, bytes=0, storage='metadata', sha256=NULL, removed_state='removed',"
                 " cache_expires_at=NULL, updated_seq=:s, updated_at=:n WHERE id=:i AND user_id=:u" + condition
             ), {"s": seq, "n": self.now(), "i": track_id, "u": user_id, "expected": expected_seq})
             if updated.rowcount != 1:

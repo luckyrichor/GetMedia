@@ -97,6 +97,7 @@ class PlaylistItemBody(BaseModel):
     platform: Literal["bilibili", "douyin", "local"]
     video_id: str = Field(min_length=1, max_length=128)
     page: int = Field(1, ge=1, le=10000)
+    media_type: Literal["audio", "video"] | None = None
 
 
 class PlaylistPutBody(BaseModel):
@@ -108,6 +109,15 @@ class PlaylistPutBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     name: str = Field(min_length=1, max_length=100)
     items: list[PlaylistItemBody] = Field(default_factory=list, max_length=2000)
+
+
+class DeviceFileBody(BaseModel):
+    track_id: int = Field(gt=0)
+    sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
+class DeviceFilesBody(BaseModel):
+    items: list[DeviceFileBody] = Field(max_length=5000)
 
 
 class SyncTitleBody(BaseModel):
@@ -297,7 +307,9 @@ def register(app, guard, engine, clock, *, resolver=None, store: MediaStore | No
                           duration_sec=m.duration_sec, uploader=m.uploader, cover_url=m.cover_url,
                           source_url=m.source_url, estimated_bytes=m.estimated_bytes)
 
-    def _run_target_job(job_id: int, user_id: str, body: ExtractBody, target: ExtractTarget) -> None:
+    def _run_target_job(job_id: int, user_id: str, body: ExtractBody, target: ExtractTarget, *, legacy: bool) -> None:
+        if legacy:
+            store.assert_legacy_track(user_id, target.track_id)
         track = store.get(user_id, target.track_id)
         expected = _media_key(target.platform, target.video_id, target.page)
         if (track["media_type"] != body.media_type
@@ -339,14 +351,14 @@ def register(app, guard, engine, clock, *, resolver=None, store: MediaStore | No
             return
         raise MediaError("download_failed", f"下载失败：{last_error}"[:200], 502)
 
-    def _run_job(job_id: int, user_id: str, body: ExtractBody) -> None:
+    def _run_job(job_id: int, user_id: str, body: ExtractBody, *, legacy: bool) -> None:
         input_, media_type, storage = body.input, body.media_type, body.storage
         # 一条媒体记录只存一份文件，所以输出格式只取第一个；不传就是原始格式
         target_fmt = (body.formats or ["source"])[0]
         store.job_update(job_id, status="running", started_at=store.now())
         try:
             if body.target is not None:
-                _run_target_job(job_id, user_id, body, body.target)
+                _run_target_job(job_id, user_id, body, body.target, legacy=legacy)
                 return
             m = resolver.resolve(input_, media_type=media_type, user_id=user_id)
         except (ResolveError, MediaError) as exc:
@@ -368,24 +380,26 @@ def register(app, guard, engine, clock, *, resolver=None, store: MediaStore | No
                          title=(m.title or "")[:300] or None,
                          uploader=(m.uploader or "")[:200] or None)
 
-        if storage == "metadata":
-            track = store.upsert(user_id, media_type=media_type, platform=m.platform, video_id=m.video_id,
-                                 page=m.page, title=m.title, uploader=m.uploader,
-                                 duration_sec=m.duration_sec, cover_url=m.cover_url, source_url=m.source_url,
-                                 storage="metadata")
-            store.job_update(job_id, status="done", track_id=track["id"], finished_at=store.now())
-            return
-
         try:
-            store.ensure_room(storage, m.estimated_bytes)
+            if storage != "metadata":
+                store.ensure_room(storage, m.estimated_bytes)
+            track = store.upsert(
+                user_id, media_type=media_type, platform=m.platform, video_id=m.video_id,
+                page=m.page, title=m.title, uploader=m.uploader, duration_sec=m.duration_sec,
+                cover_url=m.cover_url, source_url=m.source_url, legacy=legacy,
+            )
         except MediaError as exc:
             store.job_update(job_id, status="failed", error_code=exc.code, error_detail=exc.detail,
                              finished_at=store.now())
             return
+        if storage == "metadata":
+            store.job_update(job_id, status="done", track_id=track["id"], finished_at=store.now())
+            return
 
-        track = store.upsert(user_id, media_type=media_type, platform=m.platform, video_id=m.video_id,
-                             page=m.page, title=m.title, uploader=m.uploader, duration_sec=m.duration_sec,
-                             cover_url=m.cover_url, source_url=m.source_url, storage="metadata")
+        if track["storage"] == "archive" and track["has_file"]:
+            store.job_update(job_id, status="done", track_id=track["id"], bytes=track["bytes"],
+                             finished_at=store.now())
+            return
         base = store.dir_for(storage)
         last_error = "no_source"
         for source in m.sources:
@@ -401,8 +415,14 @@ def register(app, guard, engine, clock, *, resolver=None, store: MediaStore | No
             except Exception as exc:  # noqa: BLE001
                 last_error = type(exc).__name__
                 continue
-            store.attach_file(user_id, track["id"], storage=storage, filename=filename,
-                              nbytes=nbytes, sha256=sha)
+            try:
+                store.attach_file(user_id, track["id"], storage=storage, filename=filename,
+                                  nbytes=nbytes, sha256=sha, expected_seq=track["updated_seq"])
+            except MediaError as exc:
+                (base / filename).unlink(missing_ok=True)
+                store.job_update(job_id, status="failed", error_code=exc.code, error_detail=exc.detail,
+                                 finished_at=store.now())
+                return
             store.job_update(job_id, status="done", track_id=track["id"], bytes=nbytes,
                              finished_at=store.now())
             return
@@ -418,11 +438,12 @@ def register(app, guard, engine, clock, *, resolver=None, store: MediaStore | No
         再交给 ffmpeg 转到 ``.part``，成功后换上去。两个临时文件都会删掉——一条媒体只留最终那一份。
         """
         ext = m.ext if target_fmt == "source" else creator_formats.ext_of(target_fmt, m.ext)
-        filename = f"{track['id']}-{m.video_id}.{ext}"
+        stem = f"{track['id']}-{uuid4().hex}"
+        filename = f"{stem}.{ext}"
         if ext == m.ext:
             _path, nbytes, sha = store.write_atomic(base, filename, iter_source(resolver, source))
             return filename, nbytes, sha
-        src_path, _n, _s = store.write_atomic(base, f"{track['id']}-{m.video_id}.src",
+        src_path, _n, _s = store.write_atomic(base, f"{stem}.src",
                                               iter_source(resolver, source))
         # 先转到 .part，成功了再换上去：转失败时同名旧文件还在（库里还指着它）
         part = base / f"{Path(filename).stem}.part.{ext}"
@@ -442,7 +463,7 @@ def register(app, guard, engine, clock, *, resolver=None, store: MediaStore | No
             part.unlink(missing_ok=True)
 
     @app.post("/v2/extract", status_code=202)
-    def extract(body: ExtractBody, background: BackgroundTasks, ctx: AuthCtx = Depends(guard)):
+    def extract(body: ExtractBody, request: Request, background: BackgroundTasks, ctx: AuthCtx = Depends(guard)):
         if body.formats:
             try:
                 picked = creator_formats.normalize(body.media_type, body.formats)
@@ -453,7 +474,7 @@ def register(app, guard, engine, clock, *, resolver=None, store: MediaStore | No
             formats = ["source"]          # 不传就按老行为：原样保存，不转码
         job_id = store.job_create(ctx.user_id, media_type=body.media_type, storage=body.storage,
                                   input_=body.input, formats=formats)
-        background.add_task(_run_job, job_id, ctx.user_id, body)
+        background.add_task(_run_job, job_id, ctx.user_id, body, legacy=legacy_android(request, ctx))
         return {"id": job_id, "status": "queued"}
 
     @app.get("/v2/extraction-jobs")
@@ -467,32 +488,74 @@ def register(app, guard, engine, clock, *, resolver=None, store: MediaStore | No
         except MediaError as exc:
             _translate(exc)
 
+    def safe_sync_client(request: Request) -> bool:
+        return request.headers.get("X-GetMedia-Library") == "2"
+
+    def legacy_android(request: Request, ctx: AuthCtx) -> bool:
+        return ctx.channel == "android" and not safe_sync_client(request)
+
+    def track_for_request(request: Request, ctx: AuthCtx, track_id: str) -> int:
+        tid = _tid(track_id)
+        if legacy_android(request, ctx):
+            store.assert_legacy_track(ctx.user_id, tid)
+        return tid
+
     # ---------- 媒体库 ----------
     @app.get("/v2/tracks")
-    def list_tracks(media_type: Literal["audio", "video"] | None = None,
+    def list_tracks(request: Request, media_type: Literal["audio", "video"] | None = None,
                     since_seq: int = Query(0, ge=0), limit: int = Query(200, ge=1, le=500),
                     include_deleted: bool = False, ctx: AuthCtx = Depends(guard)):
         items = store.list(ctx.user_id, media_type=media_type, since_seq=since_seq,
-                           limit=limit, include_deleted=include_deleted)
+                           limit=limit, include_deleted=include_deleted, legacy=legacy_android(request, ctx))
         return {"items": items, "count": len(items)}
 
     @app.get("/v2/sync")
-    def sync(since_seq: int = Query(0, ge=0), limit: int = Query(200, ge=1, le=500),
-             ctx: AuthCtx = Depends(guard)):
-        # 计数器被重置（清库/硬删后 MAX 回落）时，设备手里的水位会永远高于全库最大序号，
-        # 增量拉取就再也拉不到新行。这种情况按全量重来一次，客户端水位随之回到真实位置。
-        highest = store.max_seq()
-        if since_seq > highest:
-            log.warning("同步水位 %s 高于全库最大序号 %s，按全量重来（账号 %s）",
-                        since_seq, highest, ctx.user_id)
+    def sync(request: Request, since_seq: int = Query(0, ge=0), limit: int = Query(200, ge=1, le=500),
+             generation: str | None = Query(None, max_length=64), ctx: AuthCtx = Depends(guard)):
+        capable = safe_sync_client(request)
+        legacy = not capable
+        if capable:
+            highest, current_generation = store.sync_identity(ctx.user_id)
+            reset = since_seq > highest or (generation is not None and generation != current_generation)
+        else:
+            current_generation = None
+            reset = since_seq > store.max_seq()
+        if reset:
             since_seq = 0
-        items = store.list(ctx.user_id, since_seq=since_seq, limit=limit, include_deleted=True)
+        items = store.list(ctx.user_id, since_seq=since_seq, limit=limit, include_deleted=True, legacy=legacy)
+        if legacy and ctx.channel == "android":
+            # Keep the identity present in full reconciliation and prevent old clients
+            # from removing a potentially unique local file. The tombstone stays in SQLite.
+            for item in items:
+                if item["platform"] == "local" and item["deleted"]:
+                    item.update(deleted=False, has_file=False, bytes=0, storage="metadata",
+                                availability="legacy_tombstone_held", content_sha256=None)
         next_seq = max((i["updated_seq"] for i in items), default=since_seq)
         return {"items": items, "next_seq": next_seq, "has_more": len(items) >= limit,
-                "server_time": store.now()}
+                "server_time": store.now(), "generation": current_generation,
+                "typed_sources": capable, "reset": reset}
+
+    @app.put("/v2/sync/device-files")
+    def report_device_files(body: DeviceFilesBody, request: Request, ctx: AuthCtx = Depends(guard)):
+        if ctx.channel != "android" or not safe_sync_client(request):
+            raise ApiError(403, "device_upload_required", "只能由已登录手机更新本机文件记录")
+        try:
+            return {"reported": store.report_device_files(ctx.user_id, ctx.session_id,
+                                                          [item.model_dump() for item in body.items])}
+        except MediaError as exc:
+            _translate(exc)
+
+    @app.get("/v2/tracks/{track_id}/devices")
+    def track_devices(track_id: str, request: Request, ctx: AuthCtx = Depends(guard)):
+        try:
+            tid = track_for_request(request, ctx, track_id)
+            store.get(ctx.user_id, tid, include_deleted=True)
+            return {"devices": store.device_files(ctx.user_id, tid)}
+        except MediaError as exc:
+            _translate(exc)
 
     @app.post("/v2/tracks")
-    def create_track(body: TrackCreateBody, ctx: AuthCtx = Depends(guard)):
+    def create_track(body: TrackCreateBody, request: Request, ctx: AuthCtx = Depends(guard)):
         """手机端上传"本机新增的条目"（只写元数据，不落盘）。
 
         - 同键已存在（且未删除）→ 200 ``created=false``，**既有行一个字段都不改**；
@@ -504,29 +567,31 @@ def register(app, guard, engine, clock, *, resolver=None, store: MediaStore | No
                 ctx.user_id, media_type=body.media_type, platform=body.platform,
                 video_id=body.video_id, page=body.page, title=body.title,
                 uploader=body.uploader, duration_sec=body.duration_sec,
-                source_url=body.source_url,
+                source_url=body.source_url, legacy=legacy_android(request, ctx),
             )
         except MediaError as exc:
             _translate(exc)
         return {"track": track, "created": created}
 
     @app.get("/v2/tracks/{track_id}")
-    def get_track(track_id: str, ctx: AuthCtx = Depends(guard)):
+    def get_track(track_id: str, request: Request, ctx: AuthCtx = Depends(guard)):
         try:
-            return store.get(ctx.user_id, _tid(track_id), include_deleted=True, include_file_hash=True)
+            return store.get(ctx.user_id, track_for_request(request, ctx, track_id), include_deleted=True, include_file_hash=True)
         except MediaError as exc:
             _translate(exc)
 
     @app.patch("/v2/tracks/{track_id}")
     def patch_track(track_id: str, body: TrackPatchBody, request: Request,
-                    expected_seq: int | None = Query(None, gt=0), ctx: AuthCtx = Depends(guard)):
+                    expected_seq: int | None = Query(None, gt=0), expected_meta_rev: int | None = Query(None, gt=0),
+                    ctx: AuthCtx = Depends(guard)):
         if expected_seq is None and request.headers.get("X-GetMedia-Via") == "agent":
             raise ApiError(428, "version_required", "请先读取条目并提供当前版本")
         try:
-            return store.patch(ctx.user_id, _tid(track_id), title=body.title,
+            return store.patch(ctx.user_id, track_for_request(request, ctx, track_id), title=body.title,
                                uploader=body.uploader, pinned=body.pinned,
                                favorite=body.favorite, category=body.category,
-                               category_set="category" in body.model_fields_set, expected_seq=expected_seq)
+                               category_set="category" in body.model_fields_set, expected_seq=expected_seq,
+                               expected_meta_rev=expected_meta_rev)
         except MediaError as exc:
             _translate(exc)
 
@@ -536,7 +601,7 @@ def register(app, guard, engine, clock, *, resolver=None, store: MediaStore | No
         if expected_seq is None and request.headers.get("X-GetMedia-Via") == "agent":
             raise ApiError(428, "version_required", "请先读取条目并提供当前版本")
         try:
-            t = store.delete(ctx.user_id, _tid(track_id), expected_seq=expected_seq)
+            t = store.delete(ctx.user_id, track_for_request(request, ctx, track_id), expected_seq=expected_seq)
         except MediaError as exc:
             _translate(exc)
         return {"ok": True, "id": t["id"], "deleted": t["deleted"], "updated_seq": t["updated_seq"]}
@@ -546,24 +611,24 @@ def register(app, guard, engine, clock, *, resolver=None, store: MediaStore | No
     # 单独两条路径，不改旧 PATCH/DELETE 的行为：网页端仍走上面的无条件接口，
     # 手机走带 If-Match 的条件写。边缘只按前缀转发，所以这里不需要改 nginx。
     @app.delete("/v2/sync/tracks/{track_id}")
-    def delete_track_for_sync(track_id: str, response: Response,
+    def delete_track_for_sync(track_id: str, response: Response, request: Request,
                               if_match: str | None = Header(default=None, alias="If-Match"),
                               ctx: AuthCtx = Depends(guard)):
         expected = _if_match_seq(if_match)
         try:
-            t = store.delete_for_sync(ctx.user_id, _tid(track_id), expected)
+            t = store.delete_for_sync(ctx.user_id, track_for_request(request, ctx, track_id), expected)
         except MediaError as exc:
             _translate(exc)
         response.headers["ETag"] = f'"{t["updated_seq"]}"'
         return {"ok": True, "id": t["id"], "deleted": t["deleted"], "updated_seq": t["updated_seq"]}
 
     @app.patch("/v2/sync/tracks/{track_id}")
-    def patch_track_for_sync(track_id: str, body: SyncTitleBody, response: Response,
+    def patch_track_for_sync(track_id: str, body: SyncTitleBody, response: Response, request: Request,
                              if_match: str | None = Header(default=None, alias="If-Match"),
                              ctx: AuthCtx = Depends(guard)):
         expected = _if_match_seq(if_match)
         try:
-            t = store.patch_title_for_sync(ctx.user_id, _tid(track_id), body.title, expected)
+            t = store.patch_title_for_sync(ctx.user_id, track_for_request(request, ctx, track_id), body.title, expected)
         except MediaError as exc:
             _translate(exc)
         response.headers["ETag"] = f'"{t["updated_seq"]}"'
@@ -575,29 +640,48 @@ def register(app, guard, engine, clock, *, resolver=None, store: MediaStore | No
     # 成员存平台三元组而不是 track id，条目还没被这台设备拉下来也能对上。
     # 走整体替换，不做逐条增删：一次拖动排序会改十几条序号，逐条同步既慢又容易半途中断。
     @app.get("/v2/sync/playlists")
-    def list_playlists(ctx: AuthCtx = Depends(guard)):
-        return {"playlists": collections.list_all(ctx.user_id)}
+    def list_playlists(request: Request, ctx: AuthCtx = Depends(guard)):
+        return {"playlists": collections.list_all(ctx.user_id, legacy=not safe_sync_client(request))}
 
     @app.put("/v2/sync/playlists")
-    def put_playlist(body: PlaylistPutBody, ctx: AuthCtx = Depends(guard)):
+    def put_playlist(body: PlaylistPutBody, request: Request, expected_seq: int | None = Query(None, ge=0),
+                     ctx: AuthCtx = Depends(guard)):
         try:
             return collections.replace(ctx.user_id, body.name,
-                                       [item.model_dump() for item in body.items])
+                                       [item.model_dump() for item in body.items], expected_seq=expected_seq,
+                                       legacy=not safe_sync_client(request))
         except MediaError as exc:
             _translate(exc)
 
     @app.delete("/v2/sync/playlists")
-    def delete_playlist(name: str = Query(min_length=1, max_length=100),
+    def delete_playlist(request: Request, name: str = Query(min_length=1, max_length=100),
+                        expected_seq: int | None = Query(None, ge=0),
                         ctx: AuthCtx = Depends(guard)):
         try:
-            return collections.remove(ctx.user_id, name)
+            return collections.remove(ctx.user_id, name, expected_seq=expected_seq, legacy=not safe_sync_client(request))
         except MediaError as exc:
             _translate(exc)
 
     @app.post("/v2/tracks/{track_id}/restore")
-    def restore_track(track_id: str, ctx: AuthCtx = Depends(guard)):
+    def restore_track(track_id: str, request: Request, ctx: AuthCtx = Depends(guard)):
         try:
-            return store.restore(ctx.user_id, _tid(track_id))
+            return store.restore(ctx.user_id, track_for_request(request, ctx, track_id))
+        except MediaError as exc:
+            _translate(exc)
+
+    @app.get("/v2/tracks/{track_id}/history")
+    def file_history(track_id: str, request: Request, ctx: AuthCtx = Depends(guard)):
+        try:
+            return {"versions": store.track_history(ctx.user_id, track_for_request(request, ctx, track_id))}
+        except MediaError as exc:
+            _translate(exc)
+
+    @app.post("/v2/tracks/{track_id}/history/{history_id}/restore")
+    def restore_file_history(track_id: str, history_id: str, request: Request,
+                             expected_seq: int = Query(gt=0), ctx: AuthCtx = Depends(guard)):
+        try:
+            return store.restore_file_revision(ctx.user_id, track_for_request(request, ctx, track_id),
+                                               history_id, expected_seq)
         except MediaError as exc:
             _translate(exc)
 
@@ -607,15 +691,15 @@ def register(app, guard, engine, clock, *, resolver=None, store: MediaStore | No
         if expected_seq is None and request.headers.get("X-GetMedia-Via") == "agent":
             raise ApiError(428, "version_required", "请先读取条目并提供当前版本")
         try:
-            return store.remove_file(ctx.user_id, _tid(track_id), expected_seq=expected_seq)
+            return store.remove_file(ctx.user_id, track_for_request(request, ctx, track_id), expected_seq=expected_seq)
         except MediaError as exc:
             _translate(exc)
 
-    def _upload_track_file(track_id: str, file: UploadFile, ctx: AuthCtx, *,
+    def _upload_track_file(track_id: str, file: UploadFile, request: Request, ctx: AuthCtx, *,
                            expected_seq: int | None = None, title: str | None = None,
                            duration_sec: float | None = None):
         try:
-            tid = _tid(track_id)
+            tid = track_for_request(request, ctx, track_id)
             track = store.get(ctx.user_id, tid)
             store.save_upload(ctx.user_id, tid,
                               ext=_upload_ext(file.filename, track["media_type"]),
@@ -631,21 +715,21 @@ def register(app, guard, engine, clock, *, resolver=None, store: MediaStore | No
             file.file.close()
 
     @app.post("/v2/tracks/{track_id}/file")
-    def upload_track_file(track_id: str, file: UploadFile = File(...), ctx: AuthCtx = Depends(guard)):
+    def upload_track_file(track_id: str, request: Request, file: UploadFile = File(...), ctx: AuthCtx = Depends(guard)):
         """先备份原件。旧客户端重复上传现有归档时仍返回原记录。"""
-        return _upload_track_file(track_id, file, ctx)
+        return _upload_track_file(track_id, file, request, ctx)
 
     @app.put("/v2/tracks/{track_id}/file")
-    def replace_track_file(track_id: str, expected_seq: int = Query(gt=0),
+    def replace_track_file(track_id: str, request: Request, expected_seq: int = Query(gt=0),
                            title: str | None = Query(None, min_length=1, max_length=200),
                            duration_sec: float | None = Query(None, gt=0),
                            file: UploadFile = File(...), ctx: AuthCtx = Depends(guard)):
         """覆盖同一曲目的归档内容。必须提供编辑前观察到的版本。"""
-        return _upload_track_file(track_id, file, ctx, expected_seq=expected_seq, title=title, duration_sec=duration_sec)
+        return _upload_track_file(track_id, file, request, ctx, expected_seq=expected_seq, title=title, duration_sec=duration_sec)
 
     # ---------- 媒体流 ----------
     @app.get("/v2/media/{track_id}")
-    def media(track_id: str, range_header: str | None = Header(default=None, alias="Range"),
+    def media(track_id: str, request: Request, range_header: str | None = Header(default=None, alias="Range"),
               download: bool = Query(default=False),
               stored_only: bool = Query(default=False),
               ctx: AuthCtx = Depends(guard)):
@@ -654,8 +738,8 @@ def register(app, guard, engine, clock, *, resolver=None, store: MediaStore | No
         两种来源都支持：服务器有文件就直读，没有就当场解析并中转——所以「仅元数据」的
         条目也能下载，代价是每次都要现解析、且拿不到总长度。
         """
-        tid = _tid(track_id)
         try:
+            tid = track_for_request(request, ctx, track_id)
             track = store.get(ctx.user_id, tid, include_deleted=not stored_only)
             tf = store.file_for(ctx.user_id, tid)
         except MediaError as exc:

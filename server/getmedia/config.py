@@ -108,6 +108,7 @@ class Settings:
     # 为空表示未配置，需要凭据的接口一律 503，不静默降级成明文。
     credential_key: bytes = b""
     # 服务端可选落盘的配额（0 = 禁用该模式）
+    typed_library_enabled: bool = False
     cache_ttl_seconds: int = 86400          # 单条提取的临时缓存保留 1 天
     cache_quota_bytes: int = 1 * 1024**3    # 服务器缓存 1 GiB
     archive_quota_bytes: int = 5 * 1024**3  # 服务器存储 5 GiB，满了按时间删最旧
@@ -294,6 +295,7 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
         cookie_path=env.get("GETMEDIA_COOKIE_PATH", "/getmedia/"),
         credential_key=decode_credential_key(env.get("GETMEDIA_CRED_KEY", "")),
         cache_ttl_seconds=_int_env(env, "GETMEDIA_CACHE_TTL_SECONDS", 86400, 60, 30 * 86400),
+        typed_library_enabled=_int_env(env, "GETMEDIA_TYPED_LIBRARY", 0, 0, 1) == 1,
         cache_quota_bytes=_int_env(env, "GETMEDIA_CACHE_QUOTA_MB", 1024, 0, 51200) * 1024**2,
         archive_quota_bytes=_int_env(env, "GETMEDIA_ARCHIVE_QUOTA_MB", 5120, 0, 51200) * 1024**2,
         creator_cache_ttl_seconds=_int_env(env, "GETMEDIA_CREATOR_CACHE_TTL_DAYS", 7, 1, 30) * 86400,

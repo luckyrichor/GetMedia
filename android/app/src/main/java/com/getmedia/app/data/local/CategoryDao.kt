@@ -8,6 +8,15 @@ import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface CategoryDao {
+    @Query("SELECT * FROM categories WHERE id=1 OR accountKey IS :account ORDER BY id")
+    fun observeAccount(account: String?): Flow<List<CategoryEntity>>
+
+    @Query("SELECT * FROM categories WHERE id=1 OR accountKey IS :account ORDER BY id")
+    suspend fun accountCategories(account: String?): List<CategoryEntity>
+
+    @Query("SELECT * FROM categories WHERE (id=1 OR accountKey IS :account) ORDER BY accessCount DESC, lastAccessedAt DESC")
+    fun frequentAccount(account: String?): Flow<List<CategoryEntity>>
+
     @Query("SELECT * FROM categories WHERE id != 1 ORDER BY name")
     fun observeAll(): Flow<List<CategoryEntity>>
 

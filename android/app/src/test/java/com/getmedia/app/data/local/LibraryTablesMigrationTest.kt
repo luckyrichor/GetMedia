@@ -64,11 +64,11 @@ class LibraryTablesMigrationTest {
                 "expectedSeq", "generation", "state", "attempts", "lastError"),
             removalColumns,
         )
-        assertEquals(listOf("account", "lastPos", "lastAt", "note"), cursorColumns)
+        assertEquals(listOf("account", "lastPos", "lastAt", "note", "generation"), cursorColumns)
         assertEquals(listOf("account", "remoteId", "platform", "videoKey", "title", "seq", "seenAt"), markColumns)
         removalColumns.take(5).forEach { assertTrue("迁移缺列：$it", sql[0].contains("`$it`")) }
         removalColumns.drop(5).forEach { assertTrue("迁移缺列：$it", removalV4.any { s -> s.contains("`$it`") }) }
-        cursorColumns.forEach { assertTrue("迁移缺列：$it", sql[1].contains("`$it`")) }
+        cursorColumns.filterNot { it == "generation" }.forEach { assertTrue("迁移缺列：$it", sql[1].contains("`$it`")) }
         markColumns.forEach { assertTrue("迁移缺列：$it", AppDatabase.REMOTE_MARKS_3_4_SQL.contains("`$it`")) }
         // tracks 的新列必须逐条出现在 v4 迁移里；这里只核对新增的 5 个，旧列由 1→2 负责
         listOf("serverStorage", "confirmedTitle", "pendingTitle", "pendingTitleBaseSeq", "pendingTitleGen")
@@ -117,7 +117,7 @@ class LibraryTablesMigrationTest {
             .build()
         try {
             val sqlite = db.openHelper.writableDatabase
-            assertEquals(7, sqlite.version)
+            assertEquals(8, sqlite.version)
             val tables = tableNames(sqlite)
             assertTrue("缺 track_removals：$tables", tables.contains("track_removals"))
             assertTrue("缺 library_cursor：$tables", tables.contains("library_cursor"))
@@ -200,17 +200,21 @@ class LibraryTablesMigrationTest {
             raw.execSQL("DROP TABLE IF EXISTS library_cursor")
             raw.execSQL("DROP TABLE IF EXISTS remote_marks")
             AppDatabase.LIBRARY_TABLES_2_3_SQL.forEach(raw::execSQL)
+            downgradeV8Tables(raw)
             raw.version = 3
         }
 
         db = Room.databaseBuilder(ctx, AppDatabase::class.java, name)
-            .addMigrations(AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3, AppDatabase.MIGRATION_3_4, AppDatabase.MIGRATION_4_5, AppDatabase.MIGRATION_5_6, AppDatabase.MIGRATION_6_7)
+            .addMigrations(AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3, AppDatabase.MIGRATION_3_4, AppDatabase.MIGRATION_4_5, AppDatabase.MIGRATION_5_6, AppDatabase.MIGRATION_6_7, AppDatabase.MIGRATION_7_8)
             .allowMainThreadQueries().build()
         try {
-            assertEquals("升级后必须是 v7", 7, db.openHelper.writableDatabase.version)
-            assertEquals("tracks 一行都不能少、一个字段都不能变", beforeTracks, db.trackDao().allNow())
-            assertEquals("播放列表归属与顺序不变", beforeItems, db.playlistDao().itemsAll())
-            assertEquals("类别不变", listOf("通勤"), db.categoryDao().allNow().map { it.name })
+            assertEquals("升级后必须是 v8", 8, db.openHelper.writableDatabase.version)
+            val category = db.categoryDao().accountCategories("boss").single { it.id != 1L }
+            val list = db.playlistDao().accountLists("boss").single()
+            assertEquals(beforeTracks.map { if (it.id == t1.id) it.copy(localCategoryId = category.id) else it },
+                db.trackDao().allNow())
+            assertEquals(beforeItems.map { it.copy(playlistId = list.id) }, db.playlistDao().itemsAll())
+            assertEquals("通勤", category.name)
             // 新表要能用（旧库里本来没有它们）
             db.libraryAuxDao().putCursor(LibraryCursorEntity(account = "boss", lastPos = 1, lastAt = 4))
             assertEquals(1L, db.libraryAuxDao().cursor("boss")?.lastPos)
@@ -297,27 +301,29 @@ class LibraryTablesMigrationTest {
             raw.execSQL("DROP TABLE IF EXISTS track_removals")
             raw.execSQL("DROP TABLE IF EXISTS library_cursor")
             raw.execSQL("DROP TABLE IF EXISTS remote_marks")
+            downgradeV8Tables(raw)
             raw.version = 2
         }
 
         db = Room.databaseBuilder(ctx, AppDatabase::class.java, name)
-            .addMigrations(AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3, AppDatabase.MIGRATION_3_4, AppDatabase.MIGRATION_4_5, AppDatabase.MIGRATION_5_6, AppDatabase.MIGRATION_6_7)
+            .addMigrations(AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3, AppDatabase.MIGRATION_3_4, AppDatabase.MIGRATION_4_5, AppDatabase.MIGRATION_5_6, AppDatabase.MIGRATION_6_7, AppDatabase.MIGRATION_7_8)
             .allowMainThreadQueries().build()
         try {
-            assertEquals("必须连续升到 v7", 7, db.openHelper.writableDatabase.version)
+            assertEquals("必须连续升到 v8", 8, db.openHelper.writableDatabase.version)
             val tables = tableNames(db.openHelper.writableDatabase)
             listOf("tracks", "categories", "playlists", "playlist_items",
                 "track_removals", "library_cursor", "remote_marks").forEach {
                 assertTrue("缺表 $it：$tables", tables.contains(it))
             }
-            assertEquals("tracks 逐字段不变", beforeTracks, db.trackDao().allNow())
-            assertEquals("categories 不变", beforeCategories, db.categoryDao().allNow())
-            // v5 的迁移会把已有列表标成"待推送"（不标就永远进不了云端），其余字段必须一字不差
-            val afterPlaylists = db.playlistDao().allNow()
-            assertEquals("列表内容不变，只多一个待推送标记",
-                beforePlaylists.map { it.copy(dirty = true) }, afterPlaylists)
-            assertEquals("首次对齐时间从 0 开始", 0L, afterPlaylists.first().syncedAt)
-            assertEquals("playlist_items 不变", beforeItems, db.playlistDao().itemsAll())
+            val scoped = db.categoryDao().accountCategories("boss")
+            val categoryMap = beforeCategories.associate { old -> old.id to scoped.firstOrNull { it.name == old.name }?.id }
+            assertEquals(beforeTracks.map {
+                val category = if (it.accountKey == "boss") categoryMap[it.localCategoryId] else null
+                it.copy(localCategoryId = category ?: it.localCategoryId)
+            }, db.trackDao().allNow())
+            val afterList = db.playlistDao().accountLists("boss").single()
+            assertEquals(beforePlaylists.single().name, afterList.name)
+            assertEquals(beforeItems.map { it.copy(playlistId = afterList.id) }, db.playlistDao().itemsAll())
             assertEquals("v2 没有删除队列，升级后应为空", 0, db.libraryAuxDao().removalCount("boss"))
             assertNull("v2 没有水位，升级后应为空", db.libraryAuxDao().cursor("boss"))
             assertEquals("v2 没有墓碑表，升级后应为空", 0, db.libraryAuxDao().markCount("boss"))
@@ -381,19 +387,37 @@ class LibraryTablesMigrationTest {
         raw.execSQL("ALTER TABLE `$tempName` RENAME TO `$table`")
     }
 
+    private val trackV8 = listOf("serverEntryUuid", "serverContentRev", "serverContentSha256", "serverMetaRev", "localContentRev", "metaBaseRev", "metaEditVersion", "metaEditFields")
+
     private fun downgradeTracks(raw: SQLiteDatabase, removedColumns: List<String>, tempName: String) =
         downgradeTable(
             raw, "tracks",
-            fieldsOf(TrackEntity::class.java).filterNot { it in removedColumns },
-            removedColumns, tempName,
+            fieldsOf(TrackEntity::class.java).filterNot { it in removedColumns + trackV8 },
+            removedColumns + trackV8, tempName,
         )
 
     /** 播放列表退回 v4：去掉跨设备同步那两列。 */
     private fun downgradePlaylists(raw: SQLiteDatabase, tempName: String) =
         downgradeTable(
             raw, "playlists", listOf("id", "name", "createdAt", "isDefault"),
-            listOf("dirty", "syncedAt"), tempName,
+            listOf("dirty", "syncedAt", "remoteSeq", "accountKey"), tempName,
         )
+
+    private fun downgradeV8Tables(raw: SQLiteDatabase, keepV5: Boolean = false) {
+        downgradeTable(raw, "categories", fieldsOf(CategoryEntity::class.java).filter { it != "accountKey" },
+            listOf("accountKey"), "categories_v7")
+        downgradeTable(raw, "playlist_removals", fieldsOf(PlaylistRemovalEntity::class.java).filter { it != "expectedSeq" },
+            listOf("expectedSeq"), "playlist_removals_v7")
+        if (keepV5) {
+            val removed = listOf("remoteSeq", "accountKey")
+            downgradeTable(raw, "playlists", fieldsOf(PlaylistEntity::class.java).filterNot { it in removed },
+                removed, "playlists_v7")
+            downgradeTable(raw, "library_cursor", fieldsOf(LibraryCursorEntity::class.java).filter { it != "generation" },
+                listOf("generation"), "library_cursor_v7")
+        } else {
+            raw.execSQL("DROP TABLE playlist_removals")
+        }
+    }
 
     /**
      * v5 → v6：早期拉取把服务器的 `null` 存成了字符串 `"null"`，升级时要一次性纠正。
@@ -430,11 +454,12 @@ class LibraryTablesMigrationTest {
         // 再把"写坏了的值"原样留在库里、版本号降回去。
         SQLiteDatabase.openDatabase(ctx.getDatabasePath(name).path, null, SQLiteDatabase.OPEN_READWRITE).use { raw ->
             downgradeTracks(raw, listOf("archiveState", "archiveTries", "archiveNextAt", "archiveNote"), "tracks_v5")
+            downgradeV8Tables(raw, keepV5 = true)
             raw.version = 5
         }
 
         db = Room.databaseBuilder(ctx, AppDatabase::class.java, name)
-            .addMigrations(AppDatabase.MIGRATION_4_5, AppDatabase.MIGRATION_5_6, AppDatabase.MIGRATION_6_7)
+            .addMigrations(AppDatabase.MIGRATION_4_5, AppDatabase.MIGRATION_5_6, AppDatabase.MIGRATION_6_7, AppDatabase.MIGRATION_7_8)
             .allowMainThreadQueries().build()
         try {
             val rows = db.trackDao().allNow().associateBy { it.id }

@@ -148,6 +148,11 @@ class LocalArchiveBackup(
                 archiveNextAt = 0,
                 archiveNote = null,
                 confirmedTitle = cloud.title,
+                serverEntryUuid = cloud.entryUuid ?: row.serverEntryUuid,
+                serverContentRev = cloud.contentRev ?: row.serverContentRev,
+                serverContentSha256 = cloud.contentSha256 ?: row.serverContentSha256,
+                serverMetaRev = cloud.metaRev ?: row.serverMetaRev,
+                localContentRev = cloud.contentRev ?: row.localContentRev,
                 // 服务器侧刚写完，存储类型与版本都以它回的为准
                 serverStorage = cloud.storage.ifBlank { "archive" },
                 serverSeq = cloud.updatedSeq.takeIf { it > 0 } ?: row.serverSeq,

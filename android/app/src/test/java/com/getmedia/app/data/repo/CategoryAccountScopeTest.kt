@@ -65,7 +65,7 @@ class CategoryAccountScopeTest {
             db.categoryDao().insert(CategoryEntity(1, "未分类", null, "LEAF", 0))
         }
         if (db.categoryDao().byId(77) == null) {
-            db.categoryDao().insert(CategoryEntity(77, "音乐", null, "LEAF", 1))
+            db.categoryDao().insert(CategoryEntity(77, "音乐", null, "LEAF", 1, accountKey = "owner1"))
         }
         SessionStore.setForTest(
             SessionStore.Session("owner1", "tok", 0, null, consentRequired = false),

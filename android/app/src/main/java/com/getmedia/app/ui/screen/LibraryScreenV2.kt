@@ -1002,6 +1002,34 @@ fun LibraryScreenV2(openCategories: Boolean = false, onGoExtract: () -> Unit = {
             audio?.let { row ->
                 val track = row.track
                 val repair = cloudSync.repairOptions(track)
+                if (trackRepo.hasPreviousEdit(track)) {
+                    SheetGroup("本机历史") {
+                        SheetRow("恢复上一版本为副本", Icons.Default.LibraryMusic,
+                            onClick = {
+                                target = null
+                                operate { trackRepo.recoverPreviousEdit(track); notice = "已恢复为新条目" }
+                            })
+                    }
+                }
+                if (track.hasCloudRevisionToDownload() || track.hasPendingFileEdit()) {
+                    SheetGroup("文件版本") {
+                        if (track.hasPendingFileEdit()) {
+                            SheetRow("另存本机副本", Icons.Default.LibraryMusic,
+                                subtitle = "本机剪辑保留在新的条目里",
+                                onClick = {
+                                    target = null
+                                    operate { trackRepo.keepEditedCopy(track); notice = "已另存本机副本" }
+                                })
+                        } else {
+                            SheetRow("下载云端新版", Icons.Default.CloudDownload,
+                                subtitle = "校验成功后替换，这之前仍可播放本机文件",
+                                onClick = {
+                                    target = null
+                                    operate { cloudSync.updateRevision(context, track); notice = "已更新本机文件" }
+                                })
+                        }
+                    }
+                }
                 if (repair.canDownload) {
                     SheetGroup("补齐文件") {
                         SheetRow(
@@ -1908,6 +1936,10 @@ internal fun LibraryAudioRow(track: TrackEntity, onPlay: () -> Unit, onMore: () 
             // 本机导入的文件没能备份 / 云端那份被清理：原因一直只写在 `archive_note` 里，
             // 任何界面都不显示，用户只能看到"同步过"却不知道换手机时取不回这个文件。
             // 现在直接把原因说在这一行上（完整清单在「设置 → 曲库同步」）。
+            if (track.hasCloudRevisionToDownload()) {
+                Text("云端有新版", style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary)
+            }
             val archive = ArchiveState.of(track.archiveState)
             val archiveIssue = archive == ArchiveState.UNABLE || archive == ArchiveState.EVICTED
             val archiveText = if (archiveIssue) {

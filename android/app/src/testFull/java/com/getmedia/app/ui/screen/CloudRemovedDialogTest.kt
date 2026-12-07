@@ -157,6 +157,10 @@ class CloudRemovedDialogTest {
         assertTrue("点主按钮不该触发删除", removed.isEmpty())
 
         rule.onNodeWithText("删除").performClick()
+        assertTrue(removed.isEmpty())
+        rule.onNodeWithText("取消").performClick()
+        rule.onNodeWithText("删除").performClick()
+        rule.onNodeWithText("永久删除").performClick()
         assertEquals(listOf("remove"), removed)
         assertEquals(1, kept.size)
     }

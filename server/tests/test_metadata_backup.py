@@ -2,7 +2,7 @@
 
 重点覆盖三件容易出错的事：
 - 校验顺序：格式错的请求不能占掉 10 分钟配额；
-- 限频与保留：每账号每 10 分钟 1 次、只留最近 3 份；
+- 限频与保留：每账号每 10 分钟 1 次、有效设备最新一份外加最近 3 份；
 - 隐私边界：备份按账号隔离，注销即刻删除。
 """
 from __future__ import annotations
@@ -14,7 +14,7 @@ import json
 import pytest
 from sqlalchemy import text
 
-from conftest import hdr, register
+from conftest import hdr, login, register
 
 from getmedia import metadata_backup as mb
 
@@ -217,10 +217,10 @@ def test_rejected_request_does_not_extend_window(user):
     assert upload(env, token, gz(snapshot(tracks=[track(title="新内容")]))).status_code == 201
 
 
-def test_keeps_latest_three(user):
+def test_keeps_latest_device_backup_plus_three_ordinary(user):
     env, token = user
     ids = []
-    for i in range(4):
+    for i in range(5):
         # 每次内容都不一样：内容相同的快照会按 sha256 去重（见 test_identical_payload_is_deduped），
         # 那样这条就测不到"挤掉最旧"了
         r = upload(env, token, gz(snapshot(tracks=[track(title=f"标题{i}")])))
@@ -230,7 +230,7 @@ def test_keeps_latest_three(user):
 
     listed = env.client.get(URL, headers=hdr(token)).json()
     assert [b["id"] for b in listed["backups"]] == list(reversed(ids[1:]))
-    # 第 4 次上传时应把最旧的那份挤掉
+    # 有效会话最新一份受到保护，额外空间只保留三份。
     last = upload(env, token, gz(snapshot(tracks=[track(title="标题9")])))
     assert last.status_code == 201
     assert last.json()["pruned"] == [ids[1]]
@@ -398,3 +398,23 @@ def test_login_after_delete_still_works_for_new_account(user):
     env.client.request("DELETE", "/account/me", json={"password": "correct horse 1"}, headers=hdr(token))
     fresh = register(env, name="alice2").json()["session"]["token"]
     assert env.client.get(URL, headers=hdr(fresh)).json()["backups"] == []
+
+
+def test_two_phones_keep_independent_latest_snapshots(user):
+    env, first = user
+    second = login(env, device="Second phone").json()["session"]["token"]
+    initial = gz(snapshot())
+    first_id = upload(env, first, initial).json()["id"]
+    env.clock.advance(601)
+    second_id = upload(env, second, initial).json()["id"]
+    assert second_id != first_id
+
+    for i in range(5):
+        env.clock.advance(601)
+        response = upload(env, second, gz(snapshot(tracks=[track(title=f"edit {i}")])))
+        assert response.status_code == 201
+
+    backups = env.client.get(URL, headers=hdr(first)).json()["backups"]
+    assert len(backups) == 5
+    assert first_id in {b["id"] for b in backups}
+    assert second_id not in {b["id"] for b in backups}

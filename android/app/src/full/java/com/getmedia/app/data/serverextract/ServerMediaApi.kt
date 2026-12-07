@@ -80,6 +80,7 @@ class ServerMediaApi(
         val builder = Request.Builder()
             .url(url.build())
             .header("X-GetMedia-Session", session())
+            .header("X-GetMedia-Library", "2")
             .header("Accept-Encoding", "identity")
         if (offset > 0) builder.header("Range", "bytes=$offset-")
         val request = builder.get().build()
@@ -101,6 +102,7 @@ class ServerMediaApi(
         .url((base + path).toHttpUrl())
         .header("Accept", "application/json")
         .header("X-GetMedia-Session", session())
+            .header("X-GetMedia-Library", "2")
         .post(payload.toRequestBody(json))
         .build()
 
@@ -108,6 +110,7 @@ class ServerMediaApi(
         .url((base + path).toHttpUrl())
         .header("Accept", "application/json")
         .header("X-GetMedia-Session", session())
+            .header("X-GetMedia-Library", "2")
         .get()
         .build()
 

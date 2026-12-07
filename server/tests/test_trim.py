@@ -693,6 +693,15 @@ def test_track_trim_rejects_a_write_during_encoding_and_keeps_old_file(env, vide
     job = wait(env, submitted.json()["id"])
     assert job["status"] == "failed" and job["error_code"] == "track_version_conflict", job
     assert job["result_track_id"] is None and job["results"] == []
+    assert job["recovery_available"]
+    assert env.client.get("/v2/trim", headers=headers).json()["items"][0]["recovery_available"]
+    recovered = env.client.post(f"/v2/trim/{job['id']}/save-copy", headers=headers)
+    assert recovered.status_code == 200, recovered.text
+    output = recovered.json()
+    assert output["mode"] == "copy" and output["status"] == "done"
+    assert output["result_track_id"] not in (tid, None)
+    retried = env.client.post(f"/v2/trim/{job['id']}/save-copy", headers=headers)
+    assert retried.json()["result_track_id"] == output["result_track_id"]
     assert list((Path(env.settings.cache_dir) / "trim-tmp").glob("*")) == []
     assert submit(env, payload).status_code == 412
     assert env.client.get(path, headers=headers).json()["title"] == "并发修改"

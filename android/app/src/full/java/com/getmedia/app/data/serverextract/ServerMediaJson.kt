@@ -71,6 +71,7 @@ object ServerMediaJson {
             mediaType = root.text("media_type").orEmpty(),
             deleted = root.optBoolean("deleted"),
             sha256 = root.optString("sha256").takeIf { !root.isNull("sha256") && it.isNotBlank() },
+            contentRev = root.optLong("content_rev").takeIf { it > 0 },
         )
     }
 

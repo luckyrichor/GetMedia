@@ -12,6 +12,8 @@ import com.getmedia.app.data.local.CategoryEntity
 import com.getmedia.app.data.local.TrackEntity
 import java.io.File
 import com.getmedia.app.player.PlayerHolder
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
@@ -22,37 +24,45 @@ class CategoryRepository(private val context: Context) {
     private val tracks = db.trackDao()
     private val playlists = db.playlistDao()
 
-    fun observeAll() = categories.observeAll()
-    fun frequent() = categories.frequent()
-    suspend fun allNow() = categories.allNow()
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun observeAll() = SessionStore.current.flatMapLatest { categories.observeAccount(it?.loginName) }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun frequent() = SessionStore.current.flatMapLatest { categories.frequentAccount(it?.loginName) }
+
+    suspend fun allNow() = categories.accountCategories(AccountScope.current())
+
+    private suspend fun byId(id: Long) = categories.byId(id)?.takeIf {
+        it.id == 1L || it.accountKey == AccountScope.current()
+    }
 
     suspend fun create(name: String, parentId: Long? = null): Long = db.withTransaction {
         require(name.isNotBlank()) { "类别名称不能为空" }
         if (parentId != null) {
-            val parent = categories.byId(parentId) ?: error("上级类别不存在")
+            val parent = byId(parentId) ?: error("上级类别不存在")
             require(parent.kind != "LEAF") { "该类别已装有音频，不能再建子类别" }
             if (parent.kind == null) categories.update(parent.copy(kind = "CONTAINER"))
         }
-        categories.insert(CategoryEntity(name = name.trim(), parentId = parentId))
+        categories.insert(CategoryEntity(name = name.trim(), parentId = parentId, accountKey = AccountScope.current()))
     }.also { BackupManager.noteWrite() }
 
     suspend fun rename(id: Long, name: String) = db.withTransaction {
         require(id != 1L) { "不能重命名系统类别" }
         require(name.isNotBlank()) { "类别名称不能为空" }
-        val category = categories.byId(id) ?: error("类别不存在")
+        val category = byId(id) ?: error("类别不存在")
         categories.update(category.copy(name = name.trim()))
     }.also { BackupManager.noteWrite() }
 
     suspend fun moveCategory(id: Long, parentId: Long?) = db.withTransaction {
         require(id != 1L) { "不能移动系统类别" }
-        val category = categories.byId(id) ?: error("类别不存在")
+        val category = byId(id) ?: error("类别不存在")
         if (parentId != null) {
             var current: Long? = parentId
             while (current != null) {
                 require(current != id) { "不能把类别移到自身或子类别下" }
-                current = (categories.byId(current) ?: error("上级类别不存在")).parentId
+                current = (byId(current) ?: error("上级类别不存在")).parentId
             }
-            val parent = categories.byId(parentId) ?: error("上级类别不存在")
+            val parent = byId(parentId) ?: error("上级类别不存在")
             require(parent.kind != "LEAF") { "目标类别已装有音频" }
             if (parent.kind == null) categories.update(parent.copy(kind = "CONTAINER"))
         }
@@ -60,8 +70,8 @@ class CategoryRepository(private val context: Context) {
     }.also { BackupManager.noteWrite() }
 
     suspend fun moveTrack(trackId: Long, categoryId: Long) = db.withTransaction {
-        require(tracks.byId(trackId) != null) { "音频不存在" }
-        val target = categories.byId(categoryId) ?: error("目标类别不存在")
+        require(tracks.byId(trackId)?.let { it.accountKey == AccountScope.current() } == true) { "音频不存在" }
+        val target = byId(categoryId) ?: error("目标类别不存在")
         require(target.kind != "CONTAINER") { "目标类别装有子类别，不能放音频" }
         if (target.kind == null) categories.update(target.copy(kind = "LEAF"))
         // 标脏：这个条目的类别还没推上去，拉取时不能被云端的旧类别顶回来
@@ -74,7 +84,7 @@ class CategoryRepository(private val context: Context) {
     suspend fun recordAccess(id: Long) = categories.recordAccess(id, System.currentTimeMillis())
 
     suspend fun recursiveTracks(id: Long): List<TrackEntity> {
-        val ids = descendants(id, categories.allNow())
+        val ids = descendants(id, allNow())
         // 类别是整台设备共用的（没有账号列），但"这个类别里有哪些条目"必须按账号回答：
         // 不然在 A 账号里点"播放整个类别"会把 B 的条目一起播了。
         return tracks.allOf(AccountScope.current()).filter { it.localCategoryId in ids }
@@ -85,7 +95,7 @@ class CategoryRepository(private val context: Context) {
         val files = mutableListOf<File>()
         val deletedIds = mutableSetOf<Long>()
         val count = db.withTransaction {
-            val all = categories.allNow()
+            val all = allNow()
             require(all.any { it.id == id }) { "类别不存在" }
             val ids = descendants(id, all)
             val mine = AccountScope.current()

@@ -44,7 +44,7 @@ export interface TrimTarget {
 
 interface Seg { start: number; end: number }
 /** 进度表的一行：一个文件一条，各自成败。 */
-interface Row { key: string; id: number | null; status: string; error: string }
+interface Row { key: string; id: number | null; status: string; error: string; recovery?: boolean }
 
 /** 缩放档位：手机端是「缩小 / 放大」两键，网页沿用同一套 1→64 的档。 */
 const ZOOMS = [1, 2, 4, 8, 16, 32, 64];
@@ -642,6 +642,19 @@ function TrimBody({ targets, first, onClose, onDone }: {
     if (namePreset === 'orig') applyNamePreset('clip');
   }
 
+  async function saveConflict(row: Row) {
+    if (row.id === null) return;
+    setRows((current) => current.map((item) => item.id === row.id ? { ...item, recovery: false } : item));
+    try {
+      await ownerApi.saveTrimCopy(row.id);
+      setRows((current) => current.map((item) => item.id === row.id
+        ? { ...item, status: '完成', error: '', recovery: false } : item));
+    } catch (error) {
+      setRows((current) => current.map((item) => item.id === row.id
+        ? { ...item, error: messageFor(error), recovery: true } : item));
+    }
+  }
+
   async function start() {
     setErr('');
     const clean = segments
@@ -703,6 +716,7 @@ function TrimBody({ targets, first, onClose, onDone }: {
             ? (STAGE_LABEL[job.stage] ?? '处理中')
             : ({ queued: '排队中', done: '完成', failed: '失败', cancelled: '已取消' } as Record<string, string>)[job.status] ?? job.status;
           row.error = job.error_detail ?? '';
+          row.recovery = job.recovery_available;
           if (job.status === 'done' || job.status === 'failed' || job.status === 'cancelled') {
             pending.delete(id);
           }
@@ -1089,6 +1103,8 @@ function TrimBody({ targets, first, onClose, onDone }: {
                   {r.status}
                 </span>
                 {r.error && <span class="small bad-text trim-progress-err">{r.error}</span>}
+                {phase === 'done' && r.recovery && <button type="button" class="btn btn-ghost small"
+                                       onClick={() => void saveConflict(r)}>另存为副本</button>}
               </li>
             ))}
           </ul>

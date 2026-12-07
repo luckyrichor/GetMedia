@@ -70,7 +70,9 @@ class LibrarySyncEngine(
      */
     suspend fun pull(account: String, full: Boolean = false, reconcile: Boolean = full): Result {
         require(account.isNotBlank()) { "账号不能为空" }
-        var cursor = if (full) 0L else db.libraryAuxDao().cursor(account)?.lastPos ?: 0L
+        val storedCursor = db.libraryAuxDao().cursor(account)
+        var cursor = if (full) 0L else storedCursor?.lastPos ?: 0L
+        var generation = storedCursor?.generation
         // 一次性回填：旧版本只在"新建云端行"时写 serverStorage，恢复匹配与老绑定行可能一直是空。
         // 增量水位不会再把那些行送回来，所以只要发现"有 serverId 但没 storage"，就退到全量拉一次。
         // 拉取幂等；全量之后仍是空的（服务器没给这个字段）就写 "unknown" 占位，避免每轮都全量。
@@ -91,15 +93,27 @@ class LibrarySyncEngine(
         var bound = 0
         // 对账用：这一轮从 0 开始拉，且把每一页都拉完了，才算"拿到了完整的云端 id 全集"。
         // 只有全集在手，才能断言"本机有 serverId 的行在云端不存在"。
-        val fromZero = cursor == 0L
+        var fromZero = cursor == 0L
         val seen = HashSet<Long>()
         var complete = false
         while (true) {
-            val page = transport.pull(cursor, pageSize)
+            val page = transport.pull(cursor, pageSize, generation)
+            if (page.reset) {
+                check(pages == 0) { "同步期间云端曲库已变化，请重新同步" }
+                cursor = 0
+                fromZero = true
+            } else if (cursor > 0 && generation == null && page.generation != null && pages == 0) {
+                // First contact with the new API: replay held legacy tombstones.
+                cursor = 0
+                fromZero = true
+                generation = page.generation
+                continue
+            }
+            generation = page.generation
             pages++
             // 墓碑（deleted=true）也要收：它证明云端"知道"这条曾经存在，不能算孤儿。
             page.items.mapTo(seen) { it.id }
-            val applied = applyPage(account, page.items, cursor)
+            val applied = applyPage(account, page.items, cursor, generation, page.typedSources)
             // 文件删除放在事务外：DB 回滚时文件不该已经没了
             added += applied.added
             skipped += applied.skipped
@@ -175,9 +189,17 @@ class LibrarySyncEngine(
                                val marks: Int = 0, val removedRows: Int = 0, val bound: Int = 0)
 
     /** 一页一个事务：写行与写水位要么一起生效，要么一起不生效。 */
-    private suspend fun applyPage(account: String, items: List<CloudTrack>, since: Long): Applied =
+    private suspend fun applyPage(
+        account: String, items: List<CloudTrack>, since: Long,
+        generation: String?, typedSources: Boolean,
+    ): Applied =
         db.withTransaction {
-            if (items.isEmpty()) return@withTransaction Applied(0, 0, 0, since)
+            if (items.isEmpty()) {
+                if (generation != null) db.libraryAuxDao().putCursor(
+                    LibraryCursorEntity(account, since, nowMs(), generation = generation),
+                )
+                return@withTransaction Applied(0, 0, 0, since)
+            }
 
             // 整表读一次建索引：同步只补缺失，靠 id 与 (platform, videoId, page) 双保险判重。
             // 双保险不是多余的——历史行可能用旧规则算过 id，键相同但 id 不同，只查 id 会插出重复。
@@ -197,6 +219,7 @@ class LibrarySyncEngine(
             var removedRows = 0
             var bound = 0
             val fresh = ArrayList<TrackEntity>(items.size)
+            val boundIds = HashSet<Long>()
             val now = nowMs()
             val aux = db.libraryAuxDao()
 
@@ -230,7 +253,10 @@ class LibrarySyncEngine(
                     if (row.accountKey != account) continue
                     if (row.syncState == LibraryMark.DETACHED) continue
                     // 身份必须一致；不一致就只报告，不碰这一行
-                    if (row.serverId != item.id || row.restoredKey() != item.restoredKey()) continue
+                    if (row.serverId != item.id || row.restoredKey() != item.restoredKey() ||
+                        (row.serverEntryUuid != null && item.entryUuid != null && row.serverEntryUuid != item.entryUuid) ||
+                        !row.mediaType.equals(item.mediaType, true)
+                    ) continue
                     // A cloud tombstone does not establish that the local file has another copy.
                     // Local imports use the same confirmation queue as platform entries.
                     // 先清掉待推送草稿：墓碑上再 PATCH 只会 409，草稿留着也没意义
@@ -262,10 +288,13 @@ class LibrarySyncEngine(
                     continue
                 }
 
-                val id = LocalIds.localId(account, item.platform, item.videoId, item.page)
+                val legacyId = LocalIds.localId(account, item.platform, item.videoId, item.page)
+                val id = if (typedSources) LocalIds.typedId(account, item.platform,
+                    LocalIds.key(item.platform, item.videoId, item.page), MediaKind.of(item.mediaType)) else legacyId
                 val identity = item.restoredKey()
                 val existing = byServerId[item.id]?.takeIf {
-                    it.accountKey == account && it.restoredKey() == identity
+                    it.accountKey == account && it.restoredKey() == identity &&
+                        (it.serverEntryUuid == null || item.entryUuid == null || it.serverEntryUuid == item.entryUuid)
                 }
                 if (existing != null) {
                     // 已有的绑定行：只更新服务器权威字段，绝不碰收藏/类别/排序/文件。
@@ -280,27 +309,25 @@ class LibrarySyncEngine(
                     val storage = item.storage.ifBlank { existing.serverStorage }
                     val titleMoved = existing.confirmedTitle != null && item.title != existing.confirmedTitle
                     if (item.updatedSeq > existing.serverSeq.orZero() ||
-                        storage != existing.serverStorage || titleMoved
+                        storage != existing.serverStorage || titleMoved || item.contentRev != existing.serverContentRev ||
+                        item.entryUuid != existing.serverEntryUuid
                     ) {
                         db.trackDao().updateExisting(mergeServer(existing, item, now))
                     }
                     skipped++
                     continue
                 }
-                if (key in queuedKeys || id in knownIds || serverKey in knownKeys || identity in normalized) {
-                    // 同键已存在：如果那条本机行还没有 serverId，就把"对应服务器哪一行"补上。
-                    // 刚发起删除的键不补（否则又会被算成"云端有、本机删过"的冲突）。
-                    if (key !in queuedKeys) {
-                        val sameKey = unboundByKey[serverKey].orEmpty()
-                        // 先按类型相等找；找不到再放行占位行——占位行的类型标的是"未知"
-                        // （云端播放列表不带类型），按相等去筛会让视频占位行永远绑不上。
-                        val candidate = sameKey.singleOrNull {
-                            it.mediaType.equals(item.mediaType, ignoreCase = true)
-                        } ?: sameKey.singleOrNull { it.isPlaylistPlaceholder() }
-                        if (candidate != null) {
-                            db.trackDao().updateExisting(bindSameKey(candidate, item, account, now))
-                            bound++
-                        }
+                val candidates = unboundByKey[serverKey].orEmpty()
+                val candidate = candidates.singleOrNull {
+                    it.mediaType.equals(item.mediaType, ignoreCase = true)
+                } ?: candidates.singleOrNull { it.isPlaylistPlaceholder() }
+                if (key in queuedKeys || id in knownIds || identity in normalized ||
+                    (!typedSources && serverKey in knownKeys) || candidate != null
+                ) {
+                    if (key !in queuedKeys && candidate != null && candidate.id !in boundIds) {
+                        db.trackDao().updateExisting(bindSameKey(candidate, item, account, now))
+                        boundIds += candidate.id
+                        bound++
                     }
                     skipped++
                     continue
@@ -326,7 +353,7 @@ class LibrarySyncEngine(
             // 改名和新增条目（视频）在另一台手机上永远收不到。服务端 11-28 已加兜底（since 超过
             // 全库最大序号时按全量重来），客户端不跟着降水位等于白做。
             val next = items.maxOfOrNull { it.updatedSeq } ?: since
-            aux.putCursor(LibraryCursorEntity(account = account, lastPos = next, lastAt = now))
+            aux.putCursor(LibraryCursorEntity(account = account, lastPos = next, lastAt = now, generation = generation))
             Applied(added = added, skipped = skipped, tombstones = tombstones, cursor = next,
                 marks = marks, removedRows = removedRows, bound = bound)
         }
@@ -356,6 +383,10 @@ class LibrarySyncEngine(
             serverId = item.id,
             serverSeq = item.updatedSeq,
             serverPage = item.page,
+            serverEntryUuid = item.entryUuid,
+            serverContentRev = item.contentRev,
+            serverContentSha256 = item.contentSha256,
+            serverMetaRev = item.metaRev,
             serverUpdatedAtMs = (item.updatedAtSec * 1000).takeIf { it > 0 },
             serverStorage = item.storage.ifBlank { "unknown" },
             accountKey = account,
@@ -422,7 +453,7 @@ class LibrarySyncEngine(
             categoryId = if (item.category.isBlank()) {
                 MetadataSnapshot.DEFAULT_CATEGORY_ID
             } else {
-                CategoryPaths.ensurePath(db.categoryDao(), item.category, now)
+                CategoryPaths.ensurePath(db.categoryDao(), item.category, now, existing.accountKey)
             }
         }
         return existing.copy(
@@ -439,6 +470,10 @@ class LibrarySyncEngine(
             sourceUrl = item.sourceUrl.ifBlank { existing.sourceUrl },
             serverSeq = item.updatedSeq,
             serverPage = item.page,
+            serverEntryUuid = item.entryUuid,
+            serverContentRev = item.contentRev,
+            serverContentSha256 = item.contentSha256,
+            serverMetaRev = item.metaRev,
             serverUpdatedAtMs = (item.updatedAtSec * 1000).takeIf { it > 0 },
             serverStorage = item.storage.ifBlank { existing.serverStorage },
             syncState = state,
@@ -456,7 +491,7 @@ class LibrarySyncEngine(
         val categoryId = if (item.category.isBlank()) {
             MetadataSnapshot.DEFAULT_CATEGORY_ID
         } else {
-            CategoryPaths.ensurePath(db.categoryDao(), item.category, now)
+            CategoryPaths.ensurePath(db.categoryDao(), item.category, now, account)
         }
         return TrackEntity(
             id = id,
@@ -482,6 +517,10 @@ class LibrarySyncEngine(
             serverId = item.id,
             serverSeq = item.updatedSeq,
             serverPage = item.page,
+            serverEntryUuid = item.entryUuid,
+            serverContentRev = item.contentRev,
+            serverContentSha256 = item.contentSha256,
+            serverMetaRev = item.metaRev,
             serverUpdatedAtMs = (item.updatedAtSec * 1000).takeIf { it > 0 },
             syncState = LibraryMark.CLOUD_ONLY,
             accountKey = account,

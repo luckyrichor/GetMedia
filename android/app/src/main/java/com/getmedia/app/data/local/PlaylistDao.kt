@@ -8,6 +8,18 @@ import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface PlaylistDao {
+    @Query("SELECT * FROM playlists WHERE accountKey IS :account ORDER BY createdAt DESC")
+    fun observeAccount(account: String?): Flow<List<PlaylistEntity>>
+
+    @Query("SELECT * FROM playlists WHERE accountKey IS :account ORDER BY createdAt, id")
+    suspend fun accountLists(account: String?): List<PlaylistEntity>
+
+    @Query("SELECT * FROM playlists WHERE accountKey IS :account AND name=:name LIMIT 1")
+    suspend fun accountByName(account: String?, name: String): PlaylistEntity?
+
+    @Query("UPDATE playlists SET isDefault=CASE WHEN id=:id THEN 1 ELSE 0 END WHERE accountKey IS :account")
+    suspend fun markAccountDefault(account: String?, id: Long)
+
     @Query("SELECT * FROM playlists ORDER BY createdAt DESC")
     fun observeAll(): Flow<List<PlaylistEntity>>
 
@@ -111,6 +123,9 @@ interface PlaylistDao {
     /** 推送成功：清脏位并记下对齐时间。 */
     @Query("UPDATE playlists SET dirty = 0, syncedAt = :now WHERE id = :id")
     suspend fun markSynced(id: Long, now: Long)
+
+    @Query("UPDATE playlists SET remoteSeq=:seq WHERE id=:id")
+    suspend fun recordRemoteSeq(id: Long, seq: Long)
 
     /** 拉取时按名称找本地列表：名称就是跨设备身份。 */
     @Query("SELECT * FROM playlists WHERE name = :name LIMIT 1")

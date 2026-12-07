@@ -67,6 +67,12 @@ python3 tools/scan_forbidden.py heavy android/app/src/main android/app/src/free 
 - `deploy/`：生产部署模板；`tools/`：扫描、签名工具及测试。
 - `docs/reports/`：工作包报告；`docs/provenance.md` 与 `docs/reports/wp5-merge-map.md`：上游移植来源。
 
+## 多端曲库同步
+
+- Phase 0 已提交条件写和本机文件保护。Phase 1–3 代码新增 SQLite v34、Room v8、同源音视频身份、版本与设备快照；入口为 `media_api.py`、`LibrarySyncEngine.kt` 与管理台媒体库。
+- 更新数据和发布的分界以 [HANDOVER §6.12](docs/HANDOVER.md) 为准，查看 [同步审查与迁移方案](docs/multi-device-sync-review.md) 及 [接口契约](docs/contracts/api.md)。
+- 2026-12-07 留档：CodeBuddy 国内站 Kimi K3.1 Pro 编写设备备份保留的初稿。Codex 实施其余代码并独立完成备份逻辑复核与验证。
+
 ## 语音合成目标流水线
 
 - 目标流水线已合入 `main`（合并提交 `40a4ace`）。阶段 1 翻唱框架提交 `724e681`，阶段 2 训练与检查点提交 `05e3249`。原任务仍保留旧作业、日志、历史产物。TTS 接口和预览只接受管理员 `luckyrichor`，Worker 传输仍由独立 Token 和 Tailscale 源地址约束。

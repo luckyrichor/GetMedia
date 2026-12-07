@@ -338,6 +338,8 @@ export interface Track {
   updated_at: number;
   cache_expires_at: number | null;
   has_file: boolean;
+  availability?: 'metadata' | 'cache' | 'archive' | 'evicted' | 'expired' | 'removed';
+  content_rev?: number;
 }
 
 /** 裁剪：另存为新条目（copy）还是覆盖源文件（overwrite）。 */
@@ -358,6 +360,7 @@ export interface TrimJob {
   result_track_id: number | null;
   /** 这次产出的全部文件（一次可以勾多个格式）。覆盖批量条目时 track_id 为 null。 */
   results: TrimResult[];
+  recovery_available?: boolean;
   error_code: string | null;
   error_detail: string | null;
   created_at: number;
@@ -1189,6 +1192,15 @@ export const ownerApi = {
   track: (id: number) => api.request<Track>('GET', `/v2/tracks/${id}`),
   renameTrack: (id: number, title: string, seq: number) =>
     api.request<Track>('PATCH', `/v2/tracks/${id}?expected_seq=${seq}`, { title }),
+  trackHistory: (id: number) => api.request<{ versions: { id: string; saved_at: number; bytes: number }[] }>(
+    'GET', `/v2/tracks/${id}/history`,
+  ),
+  restoreTrackFile: (id: number, version: string, seq: number) => api.request<Track>(
+    'POST', `/v2/tracks/${id}/history/${encodeURIComponent(version)}/restore?expected_seq=${seq}`,
+  ),
+  trackDevices: (id: number) => api.request<{ devices: {
+    device: string; checked_at: number; content_matches: boolean | null;
+  }[] }>('GET', `/v2/tracks/${id}/devices`),
   dropFile: (id: number, seq: number) => api.request<Track>('DELETE', `/v2/tracks/${id}/file?expected_seq=${seq}`),
   deleteTrack: (id: number, seq: number) =>
     api.request<{ ok: boolean; id: number; deleted: boolean }>('DELETE', `/v2/tracks/${id}?expected_seq=${seq}`),
@@ -1211,6 +1223,8 @@ export const ownerApi = {
               mode: TrimMode; title: string; formats: string[];
               expected_seq?: number; expected_file_revision?: string }) =>
     api.request<TrimJob>('POST', '/v2/trim', b),
+  trimJobs: () => api.request<{ items: TrimJob[] }>('GET', '/v2/trim?limit=100'),
+  saveTrimCopy: (id: number) => api.request<TrimJob>('POST', `/v2/trim/${id}/save-copy`),
   trimJob: (id: number) => api.request<TrimJob>('GET', `/v2/trim/${id}`),
   trims: (limit = 20) => api.request<{ items: TrimJob[] }>('GET', `/v2/trim?limit=${limit}`),
   cancelTrim: (id: number) =>

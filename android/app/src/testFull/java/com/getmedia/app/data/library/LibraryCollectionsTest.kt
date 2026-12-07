@@ -119,8 +119,8 @@ class LibraryCollectionsTest {
     @Test fun pathIsBuiltFromCategoryTree() = runBlocking {
         seedDefaultCategory()
         val dao = db.categoryDao()
-        val root = dao.insert(com.getmedia.app.data.local.CategoryEntity(name = "音乐", parentId = null, kind = "CONTAINER"))
-        val leaf = dao.insert(com.getmedia.app.data.local.CategoryEntity(name = "古风", parentId = root, kind = "LEAF"))
+        val root = dao.insert(com.getmedia.app.data.local.CategoryEntity(name = "音乐", accountKey = account, parentId = null, kind = "CONTAINER"))
+        val leaf = dao.insert(com.getmedia.app.data.local.CategoryEntity(name = "古风", accountKey = account, parentId = root, kind = "LEAF"))
 
         assertEquals("音乐/古风", CategoryPaths.pathOf(dao, leaf))
         assertEquals("", CategoryPaths.pathOf(dao, CategoryPaths.DEFAULT_ID))
@@ -175,8 +175,8 @@ class LibraryCollectionsTest {
     @Test fun metaPushSendsCategoryPath() = runBlocking {
         seedDefaultCategory()
         val dao = db.categoryDao()
-        val root = dao.insert(com.getmedia.app.data.local.CategoryEntity(name = "音乐", parentId = null, kind = "CONTAINER"))
-        val leaf = dao.insert(com.getmedia.app.data.local.CategoryEntity(name = "古风", parentId = root, kind = "LEAF"))
+        val root = dao.insert(com.getmedia.app.data.local.CategoryEntity(name = "音乐", accountKey = account, parentId = null, kind = "CONTAINER"))
+        val leaf = dao.insert(com.getmedia.app.data.local.CategoryEntity(name = "古风", accountKey = account, parentId = root, kind = "LEAF"))
         db.trackDao().upsertAll(listOf(track("a", metaDirty = true).copy(localCategoryId = leaf)))
         val transport = FakeMeta { cloudTrack(it) }
 
@@ -223,7 +223,7 @@ class LibraryCollectionsTest {
 
     @Test fun localDirtyListIsNotOverwrittenByPull() = runBlocking {
         db.trackDao().upsertAll(listOf(track("a"), track("b")))
-        val id = db.playlistDao().insert(PlaylistEntity(name = "跑步", dirty = true, syncedAt = 5))
+        val id = db.playlistDao().insert(PlaylistEntity(accountKey = account, name = "跑步", dirty = true, syncedAt = 5))
         db.playlistDao().add(listOf(PlaylistItemEntity(id, db.trackDao().allNow().first { it.videoId == "a" }.id, orderIndex = 0)))
         val remote = mutableListOf(
             CloudPlaylist("跑步", deleted = false, seq = 9, items = listOf(CloudPlaylistItem("douyin", "b", 1))),
@@ -239,7 +239,7 @@ class LibraryCollectionsTest {
 
     @Test fun firstAlignmentFollowsCloudEvenIfLocalIsDirty() = runBlocking {
         db.trackDao().upsertAll(listOf(track("a"), track("b")))
-        val id = db.playlistDao().insert(PlaylistEntity(name = "跑步", dirty = true, syncedAt = 0))
+        val id = db.playlistDao().insert(PlaylistEntity(accountKey = account, name = "跑步", dirty = true, syncedAt = 0))
         db.playlistDao().add(listOf(PlaylistItemEntity(id, db.trackDao().allNow().first { it.videoId == "a" }.id, orderIndex = 0)))
         val remote = mutableListOf(
             CloudPlaylist("跑步", deleted = false, seq = 9, items = listOf(CloudPlaylistItem("douyin", "b", 1))),
@@ -256,7 +256,7 @@ class LibraryCollectionsTest {
 
     @Test fun dirtyListIsPushedWithPlatformKeys() = runBlocking {
         db.trackDao().upsertAll(listOf(track("a")))
-        val id = db.playlistDao().insert(PlaylistEntity(name = "跑步", dirty = true, syncedAt = 5))
+        val id = db.playlistDao().insert(PlaylistEntity(accountKey = account, name = "跑步", dirty = true, syncedAt = 5))
         db.playlistDao().add(listOf(PlaylistItemEntity(id, db.trackDao().allNow().single().id, orderIndex = 0)))
         val transport = FakeLists()
 
@@ -266,7 +266,7 @@ class LibraryCollectionsTest {
         assertEquals("跑步", transport.puts.single().first)
         assertEquals(
             "成员要按平台三元组发出去",
-            listOf(CloudPlaylistItem("douyin", "a", 1)),
+            listOf(CloudPlaylistItem("douyin", "a", 1, "audio")),
             transport.puts.single().second,
         )
         assertFalse(db.playlistDao().byId(id)!!.dirty)
@@ -275,7 +275,7 @@ class LibraryCollectionsTest {
 
     @Test fun tombstoneRemovesLocalListButKeepsTracks() = runBlocking {
         db.trackDao().upsertAll(listOf(track("a")))
-        val id = db.playlistDao().insert(PlaylistEntity(name = "跑步", syncedAt = 5))
+        val id = db.playlistDao().insert(PlaylistEntity(accountKey = account, name = "跑步", syncedAt = 5))
         db.playlistDao().add(listOf(PlaylistItemEntity(id, db.trackDao().allNow().single().id, orderIndex = 0)))
         val transport = FakeLists(mutableListOf(CloudPlaylist("跑步", deleted = true, seq = 9, items = emptyList())))
 
@@ -298,7 +298,7 @@ class LibraryCollectionsTest {
 
     @Test fun listEndpointUnavailableStopsTheRoundSilently() = runBlocking {
         db.trackDao().upsertAll(listOf(track("a")))
-        val id = db.playlistDao().insert(PlaylistEntity(name = "跑步", dirty = true, syncedAt = 5))
+        val id = db.playlistDao().insert(PlaylistEntity(accountKey = account, name = "跑步", dirty = true, syncedAt = 5))
         db.playlistDao().add(listOf(PlaylistItemEntity(id, db.trackDao().allNow().single().id, orderIndex = 0)))
         val transport = FakeLists(failListWith = LibrarySyncProblem.NOT_AVAILABLE)
 

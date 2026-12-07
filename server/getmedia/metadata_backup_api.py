@@ -53,6 +53,7 @@ def register(app, guard, engine, clock) -> MetadataBackupService:
             body,
             app_version=_header(request, "X-GetMedia-App", 32),
             device=_header(request, "X-GetMedia-Device", 64),
+            session_id=ctx.session_id if ctx.channel == "android" else None,
         )
 
     @app.get("/account/metadata-backups/{backup_id}")

@@ -199,7 +199,7 @@ fun BackupSection(injected: BackupManager.UiState? = null) {
         AlertDialog(
             onDismissRequest = { confirmDelete = false },
             title = { Text("删除云端备份？") },
-            text = { Text("会删掉这个账号在服务器上的全部备份（最多 3 份）。本机媒体库和文件不受影响；下次改动后若自动备份仍开启，会重新生成一份。") },
+            text = { Text("会删掉这个账号在服务器上的全部备份（含各设备的快照）。本机媒体库和文件不受影响；下次改动后若自动备份仍开启，会重新生成一份。") },
             confirmButton = {
                 TextButton(onClick = {
                     confirmDelete = false

@@ -35,7 +35,14 @@ class RestoreService(private val db: AppDatabase) {
 
     suspend fun preview(snapshot: ParsedSnapshot, account: String? = AccountScope.current()): Preview = db.withTransaction {
         val existing = db.trackDao().allOf(account).mapTo(HashSet()) { it.id }
-        val new = snapshot.tracks.filter { existing.add(LocalIds.localId(account, it.platform, it.videoId, it.page)) }
+        val seen = HashSet<Pair<Long, String>>()
+        val new = snapshot.tracks.filter { item ->
+            val original = LocalIds.localId(account, item.platform, item.videoId, item.page)
+            val typed = LocalIds.typedId(account, item.platform, LocalIds.key(item.platform, item.videoId, item.page),
+                MediaKind.of(item.mediaType))
+            val occupied = db.trackDao().byId(original)?.mediaType.equals(item.mediaType, true)
+            !occupied && typed !in existing && seen.add(original to item.mediaType.uppercase())
+        }
         Preview(
             newIds = new.size,
             verifiablePlatformIds = new.count {
@@ -52,18 +59,23 @@ class RestoreService(private val db: AppDatabase) {
     ): Result =
         db.withTransaction {
             check(valid()) { "账号已变化，请重新打开备份" }
-            val categoryMap = mergeCategories(snapshot.categories, nowMs)
-            val playlistMap = mergePlaylists(snapshot.playlists)
+            val categoryMap = mergeCategories(snapshot.categories, nowMs, account)
+            val playlistMap = mergePlaylists(snapshot.playlists, account)
             val existingIds = db.trackDao().allOf(account).mapTo(HashSet()) { it.id }
             val existingItems = db.playlistDao().itemsAll().mapTo(HashSet()) { it.playlistId to it.trackId }
 
             val toInsert = ArrayList<TrackEntity>(snapshot.tracks.size)
             val newItems = ArrayList<PlaylistItemEntity>()
             var skipped = 0
+            val seen = HashSet<Pair<Long, String>>()
 
             for (t in snapshot.tracks) {
-                val id = LocalIds.localId(account, t.platform, t.videoId, t.page)
-                if (!existingIds.add(id)) {
+                val legacyId = LocalIds.localId(account, t.platform, t.videoId, t.page)
+                val typedId = LocalIds.typedId(account, t.platform, LocalIds.key(t.platform, t.videoId, t.page),
+                    MediaKind.of(t.mediaType))
+                val matchingLegacy = db.trackDao().byId(legacyId)?.mediaType.equals(t.mediaType, true)
+                val id = if (legacyId !in existingIds) legacyId else typedId
+                if (!seen.add(legacyId to t.mediaType.uppercase()) || matchingLegacy || typedId in existingIds || !existingIds.add(id)) {
                     skipped++
                     continue
                 }
@@ -118,8 +130,8 @@ class RestoreService(private val db: AppDatabase) {
         }
 
     /** 快照 id → 本地 id。默认类别（id=1，"未分类"）直接复用本地那条。 */
-    private suspend fun mergeCategories(snapshot: List<BackupCategory>, nowMs: Long): CategoryMap {
-        val local = db.categoryDao().allNow()
+    private suspend fun mergeCategories(snapshot: List<BackupCategory>, nowMs: Long, account: String?): CategoryMap {
+        val local = db.categoryDao().accountCategories(account)
         val byName = local.associateBy { it.name }.toMutableMap()
         val map = HashMap<Long, Long>()
         var added = 0
@@ -129,7 +141,8 @@ class RestoreService(private val db: AppDatabase) {
             if (hit != null) { map[c.id] = hit.id; continue }
             val id = db.categoryDao().insert(
                 CategoryEntity(
-                    name = c.name, parentId = null, kind = c.kind,
+                    name = c.name,
+                    accountKey = account, parentId = null, kind = c.kind,
                     createdAt = c.createdAt.takeIf { it > 0 } ?: nowMs,
                 )
             )
@@ -148,15 +161,15 @@ class RestoreService(private val db: AppDatabase) {
     }
 
     /** 按 name 查重复用：恢复两次不该出现两个"默认"。 */
-    private suspend fun mergePlaylists(snapshot: List<BackupPlaylist>): PlaylistMap {
-        val local = db.playlistDao().allNow()
+    private suspend fun mergePlaylists(snapshot: List<BackupPlaylist>, account: String?): PlaylistMap {
+        val local = db.playlistDao().accountLists(account)
         val byName = local.associateBy { it.name }.toMutableMap()
         var added = 0
         val map = HashMap<Long, Long>()
         for (p in snapshot) {
             val hit = byName[p.name]
             if (hit != null) { map[p.id] = hit.id; continue }
-            val id = db.playlistDao().insert(PlaylistEntity(name = p.name, createdAt = p.createdAt))
+            val id = db.playlistDao().insert(PlaylistEntity(name = p.name, accountKey = account, createdAt = p.createdAt))
             byName[p.name] = PlaylistEntity(id, p.name, p.createdAt)
             map[p.id] = id
             added++

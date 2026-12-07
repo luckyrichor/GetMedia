@@ -66,6 +66,63 @@ def snapshot_file(src: Path, dest: Path) -> None:
 
 
 # 版本 → 语句列表。迁移脚本必须幂等（IF NOT EXISTS）。
+
+
+# The old source key was a table constraint. Copy the table without reallocating IDs.
+_TRACKS_V33 = [
+    """CREATE TABLE tracks_v33(
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            media_type TEXT NOT NULL,
+            platform TEXT NOT NULL,
+            video_id TEXT NOT NULL,
+            page INTEGER NOT NULL DEFAULT 1,
+            title TEXT NOT NULL DEFAULT '',
+            uploader TEXT,
+            duration_sec REAL,
+            cover_url TEXT,
+            source_url TEXT,
+            storage TEXT NOT NULL DEFAULT 'metadata',
+            media_path TEXT,
+            bytes INTEGER NOT NULL DEFAULT 0,
+            sha256 TEXT,
+            pinned INTEGER NOT NULL DEFAULT 0,
+            deleted INTEGER NOT NULL DEFAULT 0,
+            updated_seq INTEGER NOT NULL,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL,
+            cache_expires_at INTEGER,
+            last_access_at INTEGER,
+            favorite INTEGER NOT NULL DEFAULT 0,
+            category TEXT,
+            entry_uuid TEXT NOT NULL DEFAULT (lower(hex(randomblob(16)))),
+            legacy_visible INTEGER NOT NULL DEFAULT 1,
+            meta_rev INTEGER NOT NULL DEFAULT 1,
+            content_rev INTEGER NOT NULL DEFAULT 0,
+            content_sha256 TEXT,
+            removed_state TEXT,
+            UNIQUE(user_id, platform, video_id, page, media_type))""",
+    """INSERT INTO tracks_v33(id,user_id,media_type,platform,video_id,page,title,uploader,duration_sec,cover_url,source_url,storage,media_path,bytes,sha256,pinned,deleted,updated_seq,created_at,updated_at,cache_expires_at,last_access_at,favorite,category,content_rev,content_sha256)
+       SELECT id,user_id,media_type,platform,video_id,page,title,uploader,duration_sec,cover_url,source_url,storage,media_path,bytes,sha256,pinned,deleted,updated_seq,created_at,updated_at,cache_expires_at,last_access_at,favorite,category,
+       CASE WHEN sha256 IS NOT NULL THEN 1 ELSE 0 END,sha256 FROM tracks""",
+    """INSERT INTO sqlite_sequence(name,seq)
+       SELECT 'tracks_v33',seq FROM sqlite_sequence WHERE name='tracks'
+       AND NOT EXISTS(SELECT 1 FROM sqlite_sequence WHERE name='tracks_v33')""",
+    """UPDATE sqlite_sequence SET seq=max(seq,coalesce(
+       (SELECT seq FROM sqlite_sequence WHERE name='tracks'),0)) WHERE name='tracks_v33'""",
+    "DROP TABLE tracks",
+    "ALTER TABLE tracks_v33 RENAME TO tracks",
+    "CREATE INDEX idx_tracks_user_seq ON tracks(user_id, updated_seq)",
+    "CREATE INDEX idx_tracks_cache ON tracks(storage, cache_expires_at)",
+    "CREATE UNIQUE INDEX idx_tracks_entry_uuid ON tracks(entry_uuid)",
+    """CREATE UNIQUE INDEX idx_tracks_legacy ON tracks(user_id, platform, video_id, page)
+       WHERE legacy_visible=1""",
+    """CREATE TABLE library_generation(id INTEGER PRIMARY KEY CHECK(id=1),
+       generation TEXT NOT NULL)""",
+    "INSERT INTO library_generation(id,generation) VALUES(1,lower(hex(randomblob(16))))",
+    "ALTER TABLE metadata_backups ADD COLUMN device_session_id TEXT",
+    """CREATE INDEX idx_metadata_backup_device ON metadata_backups(user_id,device_session_id,created_at)""",
+]
 MIGRATIONS: list[tuple[int, list[str]]] = [
     (1, [
         """CREATE TABLE IF NOT EXISTS users(
@@ -674,6 +731,36 @@ MIGRATIONS: list[tuple[int, list[str]]] = [
             updated_at INTEGER NOT NULL)""",
     ]),
     (32, AGENT_RUN_SCHEMA),
+    (33, _TRACKS_V33),
+    (34, [
+        """CREATE TABLE playlist_items_v34(
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            playlist_id INTEGER NOT NULL,
+            platform TEXT NOT NULL,
+            video_id TEXT NOT NULL,
+            page INTEGER NOT NULL DEFAULT 1,
+            order_index INTEGER NOT NULL DEFAULT 0,
+            added_at INTEGER NOT NULL,
+            media_type TEXT NOT NULL DEFAULT '',
+            UNIQUE(user_id, playlist_id, platform, video_id, page, media_type))""",
+        """INSERT INTO playlist_items_v34(id,user_id,playlist_id,platform,video_id,page,order_index,added_at,media_type)
+           SELECT p.id,p.user_id,p.playlist_id,p.platform,p.video_id,p.page,p.order_index,p.added_at,
+                  coalesce((SELECT t.media_type FROM tracks t WHERE t.user_id=p.user_id
+                    AND t.platform=p.platform AND t.video_id=p.video_id AND t.page=p.page
+                    AND t.legacy_visible=1),'')
+           FROM playlist_items p""",
+        "DROP TABLE playlist_items",
+        "ALTER TABLE playlist_items_v34 RENAME TO playlist_items",
+        "CREATE INDEX idx_playlist_items_list ON playlist_items(playlist_id, order_index)",
+        """CREATE TABLE library_device_files(
+            session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+            track_id INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
+            sha256 TEXT NOT NULL,
+            checked_at INTEGER NOT NULL,
+            PRIMARY KEY(session_id,track_id))""",
+        "CREATE INDEX idx_library_device_track ON library_device_files(track_id)",
+    ]),
 ]
 
 

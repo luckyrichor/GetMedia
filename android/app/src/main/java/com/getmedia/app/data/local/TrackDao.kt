@@ -129,15 +129,19 @@ interface TrackDao {
     @Query("SELECT * FROM tracks WHERE metaDirty = 1 AND serverId IS NOT NULL AND accountKey = :account ORDER BY id")
     suspend fun metaDirty(account: String): List<TrackEntity>
 
-    @Query("UPDATE tracks SET favorite = :fav, metaDirty = 1 WHERE id = :id")
+    @Query("UPDATE tracks SET favorite=:fav, metaDirty=1, metaEditFields=metaEditFields|1, metaEditVersion=metaEditVersion+1, metaBaseRev=CASE WHEN metaDirty=1 THEN metaBaseRev ELSE serverMetaRev END WHERE id=:id")
     suspend fun setFavoriteDirty(id: Long, fav: Boolean)
 
-    @Query("UPDATE tracks SET localCategoryId = :categoryId, metaDirty = 1, updatedAtMs = :now WHERE id = :id")
+    @Query("UPDATE tracks SET localCategoryId=:categoryId, metaDirty=1, updatedAtMs=:now, metaEditFields=metaEditFields|2, metaEditVersion=metaEditVersion+1, metaBaseRev=CASE WHEN metaDirty=1 THEN metaBaseRev ELSE serverMetaRev END WHERE id=:id")
     suspend fun moveDirty(id: Long, categoryId: Long, now: Long)
 
     /** 推送成功：清脏位，同时把服务器回来的一行记下来（版本号要跟上，否则下一轮又白推）。 */
     @Query("UPDATE tracks SET metaDirty = 0, serverSeq = :seq, serverUpdatedAtMs = :updatedAtMs WHERE id = :id")
     suspend fun markMetaClean(id: Long, seq: Long, updatedAtMs: Long)
+
+    @Query("UPDATE tracks SET metaDirty=0, metaBaseRev=NULL, metaEditFields=0, serverSeq=:seq, " +
+        "serverMetaRev=:metaRev, serverUpdatedAtMs=:at WHERE id=:id AND metaEditVersion=:version")
+    suspend fun confirmMeta(id: Long, version: Long, seq: Long, metaRev: Long?, at: Long): Int
 
     @Query("UPDATE tracks SET metaDirty = 0 WHERE id = :id")
     suspend fun clearMetaDirty(id: Long)

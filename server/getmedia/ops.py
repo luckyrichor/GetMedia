@@ -125,6 +125,7 @@ class Ops:
         out["snapshots"] = self.prune_snapshots()
         if self.media is not None:
             out["edit_history"] = self.media.prune_edit_history()
+            self.media.prune_trim_recovery()
         # 失败上报的日志全文是按天目录存的独立文件，跟库里那份记录同一个保留期（默认 7 天）
         out["diagnostic_logs"] = prune_diagnostic_logs(
             self.s, now - self.s.diagnostics_retention_days * 86400)
@@ -201,10 +202,12 @@ class Ops:
         shutil.copy2(snapshot, target)
         target.chmod(0o600)
         n = 0
-        if replay_ledger:
-            c = sqlite3.connect(target)
-            try:
-                c.execute("PRAGMA foreign_keys=ON")
+        c = sqlite3.connect(target)
+        try:
+            c.execute("PRAGMA foreign_keys=ON")
+            if c.execute("SELECT 1 FROM sqlite_master WHERE name='library_generation'").fetchone():
+                c.execute("UPDATE library_generation SET generation=lower(hex(randomblob(16))) WHERE id=1")
+            if replay_ledger:
                 for uid in self.ledger_ids():
                     admin = c.execute("SELECT 1 FROM users WHERE id=? AND tier='admin'", (uid,)).fetchone()
                     if admin:
@@ -218,9 +221,9 @@ class Ops:
                     c.execute("DELETE FROM audit WHERE user_id=?", (uid,))
                     c.execute("DELETE FROM deletion_requests WHERE user_id=?", (uid,))
                     c.execute("INSERT OR IGNORE INTO deletion_ledger(user_id,deleted_at) VALUES(?,?)", (uid, self.now()))
-                c.commit()
-            finally:
-                c.close()
+            c.commit()
+        finally:
+            c.close()
         return n
 
     # ---------- 健康检查 / 告警 ----------

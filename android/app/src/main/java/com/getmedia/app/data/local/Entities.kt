@@ -102,7 +102,22 @@ data class TrackEntity(
     @ColumnInfo(defaultValue = "0") val archiveNextAt: Long = 0,
     /** 一句话原因，只用于界面展示；成功或重新排队时清空。 */
     val archiveNote: String? = null,
-)
+    val serverEntryUuid: String? = null,
+    val serverContentRev: Long? = null,
+    val serverContentSha256: String? = null,
+    val serverMetaRev: Long? = null,
+    val localContentRev: Long? = null,
+    val metaBaseRev: Long? = null,
+    @ColumnInfo(defaultValue = "0") val metaEditVersion: Long = 0,
+    @ColumnInfo(defaultValue = "0") val metaEditFields: Int = 0,
+) {
+    fun hasCloudRevisionToDownload(): Boolean =
+        localPath != null && serverId != null && serverContentRev != null && serverContentSha256 != null &&
+            serverStorage in listOf("archive", "cache") && audioSha256 != serverContentSha256 &&
+            (localContentRev == null || localContentRev < serverContentRev)
+
+    fun hasPendingFileEdit(): Boolean = ArchiveState.replacementSeq(archiveState) != null
+}
 
 @Entity(tableName = "categories")
 data class CategoryEntity(
@@ -114,6 +129,7 @@ data class CategoryEntity(
     val createdAt: Long = System.currentTimeMillis(),
     val accessCount: Int = 0,
     val lastAccessedAt: Long = 0,
+    val accountKey: String? = null,
 )
 
 @Entity(tableName = "playlists")
@@ -136,6 +152,8 @@ data class PlaylistEntity(
      * 自己的内容盖到云端上——先看看云端有没有，有就听云端的，没有才把自己这份传上去。
      */
     @ColumnInfo(defaultValue = "0") val syncedAt: Long = 0,
+    val remoteSeq: Long? = null,
+    val accountKey: String? = null,
 )
 
 /**
@@ -150,6 +168,7 @@ data class PlaylistRemovalEntity(
     val account: String,
     val name: String,
     val requestedAt: Long = System.currentTimeMillis(),
+    val expectedSeq: Long? = null,
 )
 
 @Entity(tableName = "playlist_items", primaryKeys = ["playlistId", "trackId"])
@@ -219,4 +238,5 @@ data class LibraryCursorEntity(
     val lastAt: Long = 0,
     /** 上次失败的一句话摘要，只用于设置页展示，不含标题与账号。 */
     val note: String? = null,
+    val generation: String? = null,
 )

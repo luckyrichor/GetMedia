@@ -83,6 +83,20 @@ class LibrarySyncEngineTest {
 
     private suspend fun cursor() = db.libraryAuxDao().cursor(account)?.lastPos
 
+    @Test fun typedPagePreservesBothMediaKindsOfOneSource() = runBlocking {
+        val tracks = listOf(
+            cloud(1, videoId = "BV-shared", mediaType = "audio"),
+            cloud(2, videoId = "BV-shared", mediaType = "video"),
+        )
+        val typed = page(tracks, hasMore = false).copy(typedSources = true, generation = "typed")
+        val (sync, _) = engine(listOf(typed))
+        sync.pull(account)
+        val local = rows()
+        assertEquals(setOf(1L, 2L), local.mapNotNull { it.serverId }.toSet())
+        assertEquals(setOf("AUDIO", "VIDEO"), local.map { it.mediaType }.toSet())
+        assertEquals(2, local.map { it.id }.toSet().size)
+    }
+
     // ---------- 建行 ----------
 
     @Test fun playlistPlaceholderIsBoundAndTitledWhenCloudRowArrives() = runBlocking {

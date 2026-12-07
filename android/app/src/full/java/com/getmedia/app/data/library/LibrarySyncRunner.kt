@@ -289,7 +289,16 @@ object LibrarySyncRunner {
                                     serverId = null,
                                     serverSeq = null,
                                     serverUpdatedAtMs = null,
-                                    accountKey = null,
+                                    serverEntryUuid = null,
+                                    serverContentRev = null,
+                                    serverContentSha256 = null,
+                                    serverMetaRev = null,
+                                    serverStorage = null,
+                                    localContentRev = null,
+                                    metaBaseRev = null,
+                                    metaEditFields = 0,
+                                    archiveState = ArchiveState.NONE.name,
+                                    archiveNote = null,
                                     pendingTitle = null,
                                     pendingTitleBaseSeq = null,
                                     pendingTitleGen = null,
@@ -522,7 +531,27 @@ object LibrarySyncRunner {
             }
             // ⑧ 本机导入的文件补传到归档：必须放在元数据上传之后（要 serverId 才能挂文件），
             // 所以独立一轮，不塞进 round 里。失败按各自的退避/冷却自己重试，不拖累这一轮。
-            if (token() != null) backupLocalFiles(db, client, account)
+            if (token() != null) {
+                backupLocalFiles(db, client, account)
+                val device = session.deviceId
+                val now = System.currentTimeMillis()
+                if (device != null && now - prefs.lastDeviceFileReport(device) >= 60 * 60 * 1000L) {
+                    val files = db.trackDao().allOf(account).asSequence()
+                        .filter { it.localPath?.let { name -> java.io.File(name).isFile } == true }
+                        .mapNotNull { row ->
+                            val id = row.serverId ?: return@mapNotNull null
+                            val digest = row.audioSha256?.lowercase()?.takeIf { it.matches(Regex("[a-f0-9]{64}")) }
+                                ?: return@mapNotNull null
+                            id to digest
+                        }.take(5000).toList()
+                    try {
+                        client.reportDeviceFiles(files)
+                        prefs.markDeviceFileReport(device, now)
+                    } catch (_: LibrarySyncException) {
+                        // Older servers and temporary network failures cannot invalidate local sync.
+                    }
+                }
+            }
         } finally {
             mutex.unlock()
         }

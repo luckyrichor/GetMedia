@@ -65,13 +65,13 @@ object CategoryPaths {
      * 与 [com.getmedia.app.data.repo.CategoryRepository.create] 的规则一致，
      * 免得界面上出现"能装音频又能装子类别"的怪节点。
      */
-    suspend fun ensurePath(dao: CategoryDao, path: String, now: Long = System.currentTimeMillis()): Long {
+    suspend fun ensurePath(dao: CategoryDao, path: String, now: Long = System.currentTimeMillis(), account: String? = null): Long {
         val parts = path.split("/").map { it.trim() }.filter { it.isNotEmpty() }
         if (parts.isEmpty()) return DEFAULT_ID
         var parentId: Long? = null
         var current = DEFAULT_ID
         for ((index, part) in parts.withIndex()) {
-            val all = dao.allNow()
+            val all = dao.accountCategories(account)
             val found = all.firstOrNull { it.parentId == parentId && it.name == part }
             current = found?.id ?: dao.insert(
                 CategoryEntity(
@@ -79,6 +79,7 @@ object CategoryPaths {
                     parentId = parentId,
                     kind = if (index < parts.lastIndex) "CONTAINER" else "LEAF",
                     createdAt = now,
+                    accountKey = account,
                 ),
             )
             parentId = current
@@ -88,7 +89,7 @@ object CategoryPaths {
 }
 
 /** 云端列表成员：平台三元组，与曲库判重用的是同一套键。 */
-data class CloudPlaylistItem(val platform: String, val videoId: String, val page: Int)
+data class CloudPlaylistItem(val platform: String, val videoId: String, val page: Int, val mediaType: String? = null)
 
 /** 云端一个播放列表（`deleted` 是墓碑，靠它让别的设备知道这个列表被删了）。 */
 data class CloudPlaylist(
@@ -110,11 +111,15 @@ interface PlaylistWriteTransport {
     /** 整体替换；名称不存在则创建，墓碑则复活。 */
     suspend fun put(name: String, items: List<CloudPlaylistItem>): CloudPlaylist
     suspend fun delete(name: String)
+    suspend fun delete(name: String, expectedSeq: Long?): Unit = delete(name)
+    suspend fun put(name: String, items: List<CloudPlaylistItem>, expectedSeq: Long): CloudPlaylist = put(name, items)
 }
 
 /** 整理信息（收藏/类别）的单条写入。 */
 interface MetaWriteTransport {
     suspend fun patchMeta(trackId: Long, favorite: Boolean, category: String): CloudTrack
+    suspend fun patchMeta(trackId: Long, favorite: Boolean, category: String, fields: Int, base: Long?): CloudTrack =
+        patchMeta(trackId, favorite, category)
 }
 
 /**
@@ -139,6 +144,7 @@ class PlaylistSyncClient(
             .url((base + PATH).toHttpUrl())
             .header("Accept", "application/json")
             .header("X-GetMedia-Session", session())
+            .header("X-GetMedia-Library", "2")
             .get()
             .build()
         call(request) { text ->
@@ -150,34 +156,48 @@ class PlaylistSyncClient(
         }
     }
 
-    override suspend fun put(name: String, items: List<CloudPlaylistItem>): CloudPlaylist =
+    override suspend fun put(name: String, items: List<CloudPlaylistItem>): CloudPlaylist = write(name, items, null)
+
+    override suspend fun put(name: String, items: List<CloudPlaylistItem>, expectedSeq: Long): CloudPlaylist =
+        write(name, items, expectedSeq)
+
+    private suspend fun write(name: String, items: List<CloudPlaylistItem>, expectedSeq: Long?): CloudPlaylist =
         withContext(Dispatchers.IO) {
             val body = JSONObject()
                 .put("name", name)
                 .put("items", JSONArray().apply {
                     items.forEach { item ->
                         put(JSONObject().put("platform", item.platform)
-                            .put("video_id", item.videoId).put("page", item.page))
+                            .put("video_id", item.videoId).put("page", item.page)
+                            .apply { item.mediaType?.let { put("media_type", it) } })
                     }
                 })
                 .toString()
+            val url = (base + PATH).toHttpUrl().newBuilder().apply {
+                expectedSeq?.let { addQueryParameter("expected_seq", it.toString()) }
+            }.build()
             val request = Request.Builder()
-                .url((base + PATH).toHttpUrl())
+                .url(url)
                 .header("Accept", "application/json")
                 .header("X-GetMedia-Session", session())
+            .header("X-GetMedia-Library", "2")
                 .put(body.toRequestBody(json))
                 .build()
             call(request) { text -> parsePlaylist(JSONObject(text)) }
         }
 
-    override suspend fun delete(name: String) = withContext(Dispatchers.IO) {
+    override suspend fun delete(name: String) = delete(name, null)
+
+    override suspend fun delete(name: String, expectedSeq: Long?) = withContext(Dispatchers.IO) {
         val url = (base + PATH).toHttpUrl().newBuilder()
             .addQueryParameter("name", name)
+            .apply { expectedSeq?.let { addQueryParameter("expected_seq", it.toString()) } }
             .build()
         val request = Request.Builder()
             .url(url)
             .header("Accept", "application/json")
             .header("X-GetMedia-Session", session())
+            .header("X-GetMedia-Library", "2")
             .delete()
             .build()
         call(request) { /* 响应体只有确认字段，不需要参与任何判断 */ }
@@ -193,7 +213,7 @@ class PlaylistSyncClient(
                 val platform = it.text("platform").orEmpty().trim()
                 val videoId = it.text("video_id").orEmpty().trim()
                 if (platform.isEmpty() || videoId.isEmpty()) continue
-                parsed += CloudPlaylistItem(platform, videoId, it.optInt("page", 1).coerceIn(1, 9999))
+                parsed += CloudPlaylistItem(platform, videoId, it.optInt("page", 1).coerceIn(1, 9999), it.text("media_type"))
             }
         }
         return CloudPlaylist(
@@ -247,14 +267,15 @@ class LibraryMetaPush(
 
     suspend fun push(): Result {
         var pushed = 0
-        val categories = db.categoryDao().allNow()
+        val categories = db.categoryDao().accountCategories(account)
         for (row in db.trackDao().metaDirty(account)) {
             val categoryPath = CategoryPaths.pathOf(db.categoryDao(), row.localCategoryId, categories)
             val serverId = row.serverId ?: continue
             try {
-                val cloud = transport.patchMeta(serverId, row.favorite, categoryPath)
-                db.trackDao().markMetaClean(
-                    row.id, cloud.updatedSeq,
+                val cloud = transport.patchMeta(serverId, row.favorite, categoryPath, row.metaEditFields,
+                    row.metaBaseRev ?: if (row.metaEditFields == 0) row.serverMetaRev else null)
+                db.trackDao().confirmMeta(
+                    row.id, row.metaEditVersion, cloud.updatedSeq, cloud.metaRev,
                     (cloud.updatedAtSec * 1000).takeIf { it > 0 } ?: row.serverUpdatedAtMs ?: 0L,
                 )
                 pushed++
@@ -262,7 +283,7 @@ class LibraryMetaPush(
                 when (e.problem) {
                     LibrarySyncProblem.NETWORK, LibrarySyncProblem.RATE_LIMITED,
                     LibrarySyncProblem.SERVER, LibrarySyncProblem.NOT_AVAILABLE,
-                    LibrarySyncProblem.LOGIN_REQUIRED ->
+                    LibrarySyncProblem.LOGIN_REQUIRED, LibrarySyncProblem.VERSION_CONFLICT ->
                         return Result(pushed, e.problem, e.message)
                     else -> db.trackDao().clearMetaDirty(row.id)
                 }
@@ -302,13 +323,13 @@ class LibraryPlaylistSync(
         if (push) {
             for (removal in dao.removals(account)) {
                 try {
-                    writer.delete(removal.name)
+                    writer.delete(removal.name, removal.expectedSeq)
                     dao.dropRemoval(account, removal.name)
                 } catch (e: LibrarySyncException) {
                     when (e.problem) {
                         LibrarySyncProblem.NETWORK, LibrarySyncProblem.RATE_LIMITED,
                         LibrarySyncProblem.SERVER, LibrarySyncProblem.NOT_AVAILABLE,
-                        LibrarySyncProblem.LOGIN_REQUIRED ->
+                        LibrarySyncProblem.LOGIN_REQUIRED, LibrarySyncProblem.VERSION_CONFLICT ->
                             return Result(stopped = e.problem, reason = e.message)
                         // 名称不合法之类：这条永远推不上去，丢掉，否则每次都卡在队首
                         else -> dao.dropRemoval(account, removal.name)
@@ -337,9 +358,11 @@ class LibraryPlaylistSync(
             val rows = db.trackDao().allOf(account)
             for (remote in cloud) {
                 if (remote.name.isBlank()) continue
-                val local = dao.byName(remote.name)
+                val local = dao.accountByName(account, remote.name)
                 if (remote.deleted) {
-                    if (local != null) {
+                    if (local?.dirty == true && local.syncedAt > 0) {
+                        blocked++
+                    } else if (local != null) {
                         dao.clear(local.id)
                         dao.delete(local.id)
                         removed++
@@ -347,7 +370,7 @@ class LibraryPlaylistSync(
                     continue
                 }
                 if (local == null) {
-                    val id = dao.insert(PlaylistEntity(name = remote.name, dirty = false, syncedAt = now))
+                    val id = dao.insert(PlaylistEntity(name = remote.name, dirty = false, syncedAt = now, remoteSeq = remote.seq, accountKey = account))
                     writeItems(id, remote.items, rows, account, queuedKeys, now)
                     created++
                 } else if (local.syncedAt == 0L) {
@@ -356,10 +379,12 @@ class LibraryPlaylistSync(
                     dao.clear(local.id)
                     writeItems(local.id, remote.items, rows, account, queuedKeys, now)
                     dao.markSynced(local.id, now)
+                    dao.recordRemoteSeq(local.id, remote.seq)
                     pulled++
                 } else if (!local.dirty) {
                     dao.clear(local.id)
                     writeItems(local.id, remote.items, rows, account, queuedKeys, now)
+                    dao.recordRemoteSeq(local.id, remote.seq)
                     pulled++
                 } else {
                     // 本地有未推送的改动：不覆盖，交给 ③
@@ -376,26 +401,35 @@ class LibraryPlaylistSync(
         var pushed = 0
         if (push) {
             val rowsById = db.trackDao().allOf(account).associateBy { it.id }
-            for (local in dao.dirtyNow()) {
+            for (local in dao.accountLists(account).filter { it.dirty }) {
                 // 首次对齐已经在 ② 里按云端内容重写过，还标着脏就是"云端没有这个列表"——
                 // 这时把本地这份传上去才对（比如刚升级、云端还是空的）。
-                val items = dao.itemsNow(local.id).sortedBy { it.orderIndex }.mapNotNull { item ->
-                    val track = rowsById[item.trackId] ?: return@mapNotNull null
+                val originalIds = dao.itemsNow(local.id).sortedBy { it.orderIndex }.map { it.trackId }
+                val items = originalIds.mapNotNull { id ->
+                    val track = rowsById[id] ?: return@mapNotNull null
                     CloudPlaylistItem(
                         platform = track.platform.lowercase(),
                         videoId = MetadataSnapshot.videoIdOf(track),
                         page = MetadataSnapshot.pageOf(track),
+                        mediaType = track.mediaType.lowercase().takeIf { it in setOf("audio", "video") },
                     )
                 }
                 try {
-                    writer.put(local.name, items)
-                    dao.markSynced(local.id, System.currentTimeMillis())
+                    val saved = writer.put(local.name, items, local.remoteSeq ?: 0)
+                    db.withTransaction {
+                        dao.recordRemoteSeq(local.id, saved.seq)
+                        val currentItems = dao.itemsNow(local.id).sortedBy { it.orderIndex }
+                        val latest = currentItems.map { it.trackId }
+                        if (dao.byId(local.id)?.name == local.name && latest == originalIds) {
+                            dao.markSynced(local.id, System.currentTimeMillis())
+                        }
+                    }
                     pushed++
                 } catch (e: LibrarySyncException) {
                     when (e.problem) {
                         LibrarySyncProblem.NETWORK, LibrarySyncProblem.RATE_LIMITED,
                         LibrarySyncProblem.SERVER, LibrarySyncProblem.NOT_AVAILABLE,
-                        LibrarySyncProblem.LOGIN_REQUIRED ->
+                        LibrarySyncProblem.LOGIN_REQUIRED, LibrarySyncProblem.VERSION_CONFLICT ->
                             return Result(pulled, created, removed, pushed, blocked, e.problem, e.message)
                         else -> dao.markClean(local.id)   // 这一条推不上去，别卡住别的列表
                     }
@@ -442,7 +476,7 @@ class LibraryPlaylistSync(
             }
             val key = LocalIds.key(item.platform, item.videoId, item.page)
             if ((item.platform.lowercase() to key) in queuedKeys) return@forEachIndexed
-            val id = LocalIds.localId(account, item.platform, item.videoId, item.page)
+            val id = playlistTrackId(account, item)
             missing.getOrPut(id) { placeholder(id, item, account, now) }
             additions += PlaylistItemEntity(playlistId, id, orderIndex = index)
         }
@@ -479,7 +513,7 @@ class LibraryPlaylistSync(
         for (remote in cloud) {
             if (remote.deleted) continue
             for (item in remote.items) {
-                val id = LocalIds.localId(account, item.platform, item.videoId, item.page)
+                val id = playlistTrackId(account, item)
                 if (id !in present || id in rows) continue
                 val key = LocalIds.key(item.platform, item.videoId, item.page)
                 if ((item.platform.lowercase() to key) in queuedKeys) continue
@@ -524,11 +558,17 @@ class LibraryPlaylistSync(
         updatedAtMs = now,
         addedAtMs = now,
         sortIndex = 0,
-        mediaType = MediaKind.UNKNOWN_NAME,
+        mediaType = item.mediaType?.uppercase() ?: MediaKind.UNKNOWN_NAME,
         serverId = null,
         syncState = LibraryMark.CLOUD_ONLY,
         accountKey = account,
     )
+
+    private fun playlistTrackId(account: String, item: CloudPlaylistItem): Long {
+        val key = LocalIds.key(item.platform, item.videoId, item.page)
+        return item.mediaType?.let { LocalIds.typedId(account, item.platform, key, MediaKind.of(it)) }
+            ?: LocalIds.localId(account, item.platform, key)
+    }
 
     /** 先用确定性 id 直接命中；历史上按旧规则写入的行再用键比对兜底。 */
     private fun localIdOf(
@@ -537,12 +577,13 @@ class LibraryPlaylistSync(
         byId: Map<Long, TrackEntity>,
         account: String,
     ): Long? {
-        val direct = LocalIds.localId(account, item.platform, item.videoId, item.page)
+        val direct = playlistTrackId(account, item)
         if (byId.containsKey(direct)) return direct
         return rows.firstOrNull { row ->
             row.platform.equals(item.platform, ignoreCase = true) &&
                 MetadataSnapshot.videoIdOf(row) == item.videoId &&
-                MetadataSnapshot.pageOf(row) == item.page
+                MetadataSnapshot.pageOf(row) == item.page &&
+                (item.mediaType == null || row.mediaType.equals(item.mediaType, true))
         }?.id
     }
 }

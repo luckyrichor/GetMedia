@@ -87,10 +87,17 @@ data class CloudTrack(
     /** 类别路径（`音乐/古风`）；空串表示未分类。 */
     val category: String = "",
     val fileSha256: String? = null,
+    val entryUuid: String? = null,
+    val contentRev: Long? = null,
+    val contentSha256: String? = null,
+    val metaRev: Long? = null,
 )
 
 /** 一页拉取结果。[nextSeq] 是本页最大 `updated_seq`，**不能**当水位直接用（见引擎）。 */
-data class PullPage(val items: List<CloudTrack>, val nextSeq: Long, val hasMore: Boolean)
+data class PullPage(
+    val items: List<CloudTrack>, val nextSeq: Long, val hasMore: Boolean,
+    val generation: String? = null, val typedSources: Boolean = false, val reset: Boolean = false,
+)
 
 /**
  * 上传一条"本机新增"要带的东西：**只有这 8 个字段**。

@@ -51,7 +51,10 @@ class DirectExtractor(
         report("开始解析分享内容")
         val link = resolve(text)
         report("已识别平台：${if (link.platform == "douyin") "抖音" else "B 站"}")
-        val id = LocalIds.localId(account, link.platform, link.key)
+        val id = LocalIds.preferredId(
+            com.getmedia.app.data.local.AppDatabase.get(context).trackDao(),
+            account, link.platform, link.key, kind,
+        )
         val video = kind == MediaKind.VIDEO
         val audioDir = destination?.parentFile ?: AccountScope.mediaDir(context, account, video)
         val dest = destination ?: File(audioDir, if (video) "$id.mp4" else "$id.audio")

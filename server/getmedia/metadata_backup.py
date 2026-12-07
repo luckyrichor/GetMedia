@@ -34,7 +34,7 @@ TITLE_MAX = 300
 UPLOADER_MAX = 120
 URL_MAX = 2048
 
-KEEP = 3                        # 每账号保留最近 3 份
+KEEP = 3                        # 每个有效 Android 会话的最新一份之外，再保留最近 3 份
 UPLOAD_LIMIT = (1, 600)         # 每账号每 10 分钟 1 次
 
 _COUNT_KEYS = ("tracks", "categories", "playlists", "playlist_items")
@@ -198,36 +198,36 @@ class MetadataBackupService:
         return bytes(row[0]), row[1]
 
     # ---------- 上传 ----------
-    def create(self, user_id: str, body: bytes, app_version: str = "", device: str = "") -> dict:
+    def create(self, user_id: str, body: bytes, app_version: str = "", device: str = "",
+               session_id: str | None = None) -> dict:
         data, counts, raw = parse(body)   # 先校验
         self._hit(user_id)             # 全部通过后才计限频
         backup_id, created_at = new_id(), int(self.now())
         digest = hashlib.sha256(body).hexdigest()
         chash = content_hash(data)
         with self.engine.begin() as c:
-            # 同一个账号里内容完全一样的快照只留一份。
-            #
-            # 两台设备各有各的"上次指纹"，同一份清单会被各传一次；以前一律插新行，
-            # 用户点开「管理云端备份」就看到两份内容一模一样、只有机型不同的备份，
-            # 还会把 3 份配额占掉两份。内容相同就直接返回已有的那一行（客户端照常
-            # 记下 id 与时间，不会再传）。
+            # Android 按已认证会话独立去重；网页、手动调用及迁移前的老行共用 NULL 桶。
+            # 不同设备即使清单相同也各留一份，不能用另一台设备的行作为本机的备份回执。
             #
             # 0.1.65 起按 `content_hash` 而不是 `sha256(body)` 比：后者含秒级时间戳，
             # 永远不可能命中，这条去重实际一直是死的。
             self._backfill_hashes(c, user_id)
+            scope = "device_session_id IS NULL" if session_id is None else "device_session_id=:s"
+            args = {"u": user_id, "h": chash}
+            if session_id is not None:
+                args["s"] = session_id
             same = c.execute(text(
                 "SELECT id,created_at FROM metadata_backups WHERE user_id=:u AND content_hash=:h "
-                "ORDER BY created_at DESC, rowid DESC LIMIT 1"),
-                {"u": user_id, "h": chash}).first()
+                f"AND {scope} ORDER BY created_at DESC, rowid DESC LIMIT 1"), args).first()
             if same is not None:
                 return {"id": same[0], "created_at": same[1], "pruned": [], "duplicate": True}
             c.execute(text(
                 "INSERT INTO metadata_backups(id,user_id,bytes,raw_bytes,sha256,counts_json,"
-                "app_version,device,payload,created_at,content_hash) "
-                "VALUES(:i,:u,:b,:r,:h,:c,:v,:d,:p,:t,:ch)"),
+                "app_version,device,payload,created_at,content_hash,device_session_id) "
+                "VALUES(:i,:u,:b,:r,:h,:c,:v,:d,:p,:t,:ch,:s)"),
                 {"i": backup_id, "u": user_id, "b": len(body), "r": len(raw), "h": digest,
                  "c": json.dumps(counts, sort_keys=True), "v": app_version[:32], "d": device[:64],
-                 "p": body, "t": created_at, "ch": chash})
+                 "p": body, "t": created_at, "ch": chash, "s": session_id})
             pruned = self._prune(c, user_id)
         return {"id": backup_id, "created_at": created_at, "pruned": pruned, "duplicate": False}
 
@@ -253,11 +253,26 @@ class MetadataBackupService:
 
 
     def _prune(self, conn, user_id: str) -> list[str]:
-        """按 created_at 倒序保留最近 KEEP 份，返回被删掉的 id。"""
-        ids = [r[0] for r in conn.execute(text(
-            "SELECT id FROM metadata_backups WHERE user_id=:u ORDER BY created_at DESC, rowid DESC"),
-            {"u": user_id})]
-        stale = ids[KEEP:]
+        """保留每个有效 Android 会话的最新一份，再保留其他快照中最近 KEEP 份。
+
+        NULL 桶、已吊销或已过期会话的快照都参加普通轮转。created_at 相同时用 rowid
+        决定先后，保证同一批数据每次剪掉的行一致。
+        """
+        rows = conn.execute(text(
+            "SELECT id,device_session_id FROM metadata_backups WHERE user_id=:u "
+            "ORDER BY created_at DESC, rowid DESC"), {"u": user_id}).all()
+        active = {r[0] for r in conn.execute(text(
+            "SELECT id FROM sessions WHERE user_id=:u AND channel='android' "
+            "AND revoked_at IS NULL AND expires_at>:n"),
+            {"u": user_id, "n": int(self.now())})}
+        protected_sessions: set[str] = set()
+        ordinary: list[str] = []
+        for backup_id, session_id in rows:
+            if session_id in active and session_id not in protected_sessions:
+                protected_sessions.add(session_id)
+            else:
+                ordinary.append(backup_id)
+        stale = ordinary[KEEP:]
         for backup_id in stale:
             conn.execute(text("DELETE FROM metadata_backups WHERE id=:i"), {"i": backup_id})
         return stale

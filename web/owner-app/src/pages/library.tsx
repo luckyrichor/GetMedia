@@ -20,12 +20,12 @@
  */
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { messageFor } from '@shared/errors';
-import { downloadUrl, mediaUrl, ownerApi, type MediaType, type Track } from '../api';
+import { downloadUrl, mediaUrl, ownerApi, type MediaType, type Track, type TrimJob } from '../api';
 import { Select } from '../select';
 import { TrimHost, prefetchTrim } from '../trim-host';
 import type { TrimTarget } from '../trim';
 import { KEYS, loadOnce, peek } from '../swr';
-import { Chips, ConfirmDialog, DateInput, Empty, ErrorBox, fmtBytes, fmtDuration, fmtTime, Loading, PageHead, Pager, useToast } from '../ui';
+import { Chips, ConfirmDialog, DateInput, Empty, ErrorBox, fmtBytes, fmtDuration, fmtTime, Loading, Modal, PageHead, Pager, useToast } from '../ui';
 
 /** 每页条数：默认 5 条，用户可在 5 / 10 / 20 之间自选。
  *  5 条在 1080p 下正好不用滚动就能看全；要快速扫一大段就切 20 条。
@@ -118,7 +118,10 @@ function localId(): string {
  *  有没有文件看的是 `has_file`（= `media_path IS NOT NULL`），不是 `storage` 本身，
  *  所以这里以 `has_file` 为准，`storage` 只决定用「已存储」还是「已缓存」。 */
 function fileState(t: Track): string {
-  if (!t.has_file) return '仅元数据';
+  if (!t.has_file) {
+    return t.availability === 'evicted' ? '已清理'
+      : t.availability === 'expired' ? '缓存已过期' : t.availability === 'removed' ? '已移除文件' : '仅元数据';
+  }
   return `${t.storage === 'cache' ? '已缓存' : '已存储'} ${fmtBytes(t.bytes)}`;
 }
 
@@ -172,6 +175,76 @@ export function LibraryPage() {
   /** 第几页（1 起）。筛选/排序一变就回第 1 页，否则会停在一个已经不存在的页码上。 */
   const [page, setPage] = useState(1);
   /** 每页条数：初值取上次选过的（读不到就是 5）。 */
+  const [conflicts, setConflicts] = useState<TrimJob[] | null>(null);
+  const [savingConflict, setSavingConflict] = useState(false);
+
+  async function showTrimConflicts() {
+    try {
+      const result = await ownerApi.trimJobs();
+      setConflicts(result.items.filter((job) => job.recovery_available));
+    } catch (error) {
+      setErr(messageFor(error));
+    }
+  }
+
+  async function saveClipConflict(id: number) {
+    setSavingConflict(true);
+    try {
+      await ownerApi.saveTrimCopy(id);
+      setConflicts((old) => old?.filter((job) => job.id !== id) ?? null);
+      await load(true);
+    } catch (error) {
+      setConflicts(null);
+      setErr(messageFor(error));
+    } finally {
+      setSavingConflict(false);
+    }
+  }
+
+  const [history, setHistory] = useState<{
+    track: Track; versions: { id: string; saved_at: number; bytes: number }[];
+  } | null>(null);
+  const [restoreVersion, setRestoreVersion] = useState<string | null>(null);
+  const [historyError, setHistoryError] = useState('');
+
+  async function showHistory(track: Track) {
+    try {
+      const { versions } = await ownerApi.trackHistory(track.id);
+      setRestoreVersion(null);
+      setHistoryError('');
+      setHistory({ track, versions });
+    } catch (error) {
+      setErr(messageFor(error));
+    }
+  }
+
+  async function restoreHistory() {
+    if (!history || !restoreVersion || busy) return;
+    setBusy(true);
+    setHistoryError('');
+    try {
+      replace(await ownerApi.restoreTrackFile(history.track.id, restoreVersion, history.track.updated_seq));
+      setHistory(null);
+    } catch (error) {
+      setHistoryError(messageFor(error));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const [fileDevices, setFileDevices] = useState<{ title: string; lines: string[] } | null>(null);
+
+  async function showFileDevices(track: Track) {
+    try {
+      const { devices } = await ownerApi.trackDevices(track.id);
+      setFileDevices({ title: track.title, lines: devices.map((device) =>
+        `${device.device || '手机'} · ${device.content_matches === false ? '其他版本' : '持有副本'} · 上次核验 ${fmtTime(device.checked_at)}`
+      ) });
+    } catch (error) {
+      setErr(messageFor(error));
+    }
+  }
+
   const [pageSize, setPageSize] = useState(readPageSize);
   const [playing, setPlaying] = useState<number | null>(null);
   /** 展开着的那个播放器是否处于暂停：跟着媒体元素自己的 play/pause 事件走。 */
@@ -527,6 +600,8 @@ export function LibraryPage() {
 
       {/* 上传本地文件：建一条 platform=local 的条目再传原件，和手机端"本机导入"是同一条路径 */}
       <div class="toolbar">
+        <button type="button" class="btn btn-ghost small"
+                onClick={() => void showTrimConflicts()}>剪辑冲突记录</button>
         <button type="button" class="btn" disabled={busy || up !== null} onClick={() => fileRef.current?.click()}>
           上传本地文件
         </button>
@@ -801,6 +876,14 @@ export function LibraryPage() {
                               onClick={() => askRemove(t)}>
                         删除
                       </button>
+                      {(t.content_rev ?? 0) > 1 && (
+                        <button type="button" class="btn btn-ghost small" disabled={busy}
+                                onClick={() => void showHistory(t)}>历史版本</button>
+                      )}
+                      {!t.has_file && t.platform === 'local' && t.availability && (
+                        <button type="button" class="btn btn-ghost small"
+                                onClick={() => void showFileDevices(t)}>找回位置</button>
+                      )}
                     </div>
                   </div>
 
@@ -871,6 +954,45 @@ export function LibraryPage() {
         </ConfirmDialog>
       )}
 
+      {conflicts && (
+        <Modal title="剪辑冲突记录" onClose={() => { if (!savingConflict) setConflicts(null); }}>
+          {conflicts.length === 0 ? <p>没有可恢复的剪辑结果。</p> : (
+            <ul>{conflicts.map((job) => (
+              <li key={job.id}>
+                {job.title || '剪辑'} · {fmtTime(job.finished_at ?? job.created_at)}
+                <button type="button" class="btn btn-ghost small" disabled={savingConflict}
+                        onClick={() => void saveClipConflict(job.id)}>另存为副本</button>
+              </li>
+            ))}</ul>
+          )}
+        </Modal>
+      )}
+      {history && (
+        <Modal title={`历史版本 · ${history.track.title}`} onClose={() => { if (!busy) setHistory(null); }}>
+          {history.versions.length === 0 ? <p>没有仍在保留期内的版本。</p> : (
+            <ul>{history.versions.map((version) => (
+              <li key={version.id}>
+                <label><input type="radio" name="track-version" disabled={busy}
+                              checked={restoreVersion === version.id} onChange={() => setRestoreVersion(version.id)} />
+                  {fmtTime(version.saved_at)} · {fmtBytes(version.bytes)}
+                </label>
+              </li>
+            ))}</ul>
+          )}
+          {historyError && <p role="alert">{historyError}</p>}
+          {history.versions.length > 0 && (
+            <button type="button" class="btn" disabled={!restoreVersion || busy}
+                    onClick={() => void restoreHistory()}>恢复为当前版本</button>
+          )}
+        </Modal>
+      )}
+      {fileDevices && (
+        <Modal title={`找回位置 · ${fileDevices.title}`} onClose={() => setFileDevices(null)}>
+          {fileDevices.lines.length === 0 ? <p>暂无设备报告持有这份文件。</p> : (
+            <ul>{fileDevices.lines.map((line, i) => <li key={i}>{line}</li>)}</ul>
+          )}
+        </Modal>
+      )}
       {trimTargets && (
         <TrimHost
           targets={trimTargets}

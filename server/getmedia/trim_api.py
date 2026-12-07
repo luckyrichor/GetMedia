@@ -108,6 +108,7 @@ class TrimOut(BaseModel):
     duration_sec: float | None = None
     result_track_id: int | None = None
     results: list[TrimResult] = Field(default_factory=list)
+    recovery_available: bool = False
     error_code: str | None = None
     error_detail: str | None = None
     created_at: int
@@ -235,6 +236,40 @@ def register(app, guard, engine, clock, *, store: MediaStore, items=None, resolv
     settings = store.s
     derived_root = Path(getattr(settings, "derived_dir", None) or (settings.data_dir / _DERIVED))
     tmp_root = Path(settings.cache_dir) / "trim-tmp"
+    recovery_root = Path(settings.cache_dir) / "trim-recovery"
+    recovery_lock = threading.RLock()
+
+    def recovery_dir(user_id: str, job_id: int) -> Path:
+        return recovery_root / user_id / str(job_id)
+
+    def public_job(user_id: str, job: dict) -> TrimOut:
+        directory = recovery_dir(user_id, job["id"])
+        available = (
+            job["error_code"] == "track_version_conflict"
+            and int(clock()) < (job["finished_at"] or 0) + 7 * 86400
+            and (directory / "files.json").is_file()
+        )
+        return TrimOut(**job, recovery_available=available)
+
+    def retain_conflict(user_id: str, job_id: int, outputs: list[dict], duration: float) -> bool:
+        with recovery_lock:
+            target = recovery_dir(user_id, job_id)
+            try:
+                size = sum(out["path"].stat().st_size for out in outputs)
+                store.replacement_room("cache", size)
+                target.mkdir(parents=True, exist_ok=False, mode=0o700)
+                staged = []
+                for index, out in enumerate(outputs):
+                    name = f"{index}.{out['ext']}"
+                    shutil.move(str(out["path"]), str(target / name))
+                    staged.append({**out, "path": name})
+                (target / "files.json").write_text(json.dumps(
+                    {"items": staged, "duration": duration, "expires": int(clock()) + 7 * 86400}
+                ), encoding="utf-8")
+                return True
+            except (OSError, MediaError):
+                shutil.rmtree(target, ignore_errors=True)
+                return False
 
     # ------------------------------------------------------------ 来源解析
 
@@ -386,23 +421,31 @@ def register(app, guard, engine, clock, *, store: MediaStore, items=None, resolv
     # ------------------------------------------------------------ 保存
 
     def _store_track(user_id: str, info: dict, out: dict, title: str,
-                     duration: float) -> dict:
+                     duration: float, *, video_id: str | None = None) -> dict:
         """把一份产出落成一条新条目（archive）。"""
         size = out["path"].stat().st_size
-        store.ensure_room("archive", size)
-        video_id = f"local-{int(clock() * 1000)}-{uuid.uuid4().hex[:8]}"
+        video_id = video_id or f"local-{int(clock() * 1000)}-{uuid.uuid4().hex[:8]}"
         try:
             track, _created = store.create_metadata(
                 user_id, media_type=out["media_type"], platform="local", video_id=video_id,
                 page=1, title=title[:200], duration_sec=duration)
         except MediaError as exc:
             raise ApiError(exc.status, exc.code, exc.detail) from None
+        if track["has_file"]:
+            return {"track_id": track["id"], "format": out["format"],
+                    "media_type": out["media_type"], "bytes": track["bytes"]}
+        store.ensure_room("archive", size)
         filename = f"{track['id']}-{uuid.uuid4().hex}.{out['ext']}"
         dest_dir = store.dir_for("archive")
         dest_dir.mkdir(parents=True, exist_ok=True)
-        shutil.move(str(out["path"]), str(dest_dir / filename))
-        store.attach_file(user_id, track["id"], storage="archive", filename=filename,
-                          nbytes=size, sha256=_sha256(dest_dir / filename))
+        target = dest_dir / filename
+        store.stage_edit_file(out["path"], target)
+        try:
+            store.attach_file(user_id, track["id"], storage="archive", filename=filename,
+                              nbytes=size, sha256=_sha256(target), expected_seq=track["updated_seq"])
+        except Exception:
+            target.unlink(missing_ok=True)
+            raise
         return {"track_id": track["id"], "format": out["format"],
                 "media_type": out["media_type"], "bytes": size}
 
@@ -522,6 +565,8 @@ def register(app, guard, engine, clock, *, store: MediaStore, items=None, resolv
     def _run_job(job_id: int, user_id: str, body: TrimBody) -> None:
         ts.update(job_id, status="running", started_at=int(clock()), stage="fetch")
         tmpdir = tmp_root / uuid.uuid4().hex
+        outputs = []
+        out_duration = 0.0
         try:
             info = _resolve_source(user_id, body.source)
             _check_overwrite(body, info)
@@ -566,8 +611,14 @@ def register(app, guard, engine, clock, *, store: MediaStore, items=None, resolv
             ts.update(job_id, status="failed", stage="", error_code=exc.code,
                       error_detail=exc.detail, finished_at=int(clock()))
         except MediaError as exc:
+            detail = exc.detail
+            if exc.code == "track_version_conflict" and outputs:
+                if retain_conflict(user_id, job_id, outputs, out_duration):
+                    detail += "。剪辑结果已暂存，可另存为副本"
+                else:
+                    detail += "。暂存空间不足，需重新剪辑"
             ts.update(job_id, status="failed", stage="", error_code=exc.code,
-                      error_detail=exc.detail, finished_at=int(clock()))
+                      error_detail=detail, finished_at=int(clock()))
         except Exception as exc:  # noqa: BLE001 - 任务失败不能把线程带崩
             log.warning("裁剪任务 %s 异常：%s", job_id, type(exc).__name__)
             ts.update(job_id, status="failed", stage="", error_code="trim_failed",
@@ -614,7 +665,7 @@ def register(app, guard, engine, clock, *, store: MediaStore, items=None, resolv
 
     @app.get("/v2/trim")
     def list_trims(limit: int = Query(20, ge=1, le=100), ctx: AuthCtx = Depends(guard)):
-        return {"items": [TrimOut(**j) for j in ts.list(ctx.user_id, limit)]}
+        return {"items": [public_job(ctx.user_id, j) for j in ts.list(ctx.user_id, limit)]}
 
     # ---- 时间轴派生数据：波形与缩略图 -------------------------------------
     #
@@ -688,7 +739,35 @@ def register(app, guard, engine, clock, *, store: MediaStore, items=None, resolv
 
     @app.get("/v2/trim/{job_id}", response_model=TrimOut)
     def get_trim(job_id: int, ctx: AuthCtx = Depends(guard)):
-        return TrimOut(**ts.get(ctx.user_id, job_id))
+        return public_job(ctx.user_id, ts.get(ctx.user_id, job_id))
+
+    @app.post("/v2/trim/{job_id}/save-copy", response_model=TrimOut)
+    def save_conflict_copy(job_id: int, ctx: AuthCtx = Depends(guard)):
+        with recovery_lock:
+            job = ts.get(ctx.user_id, job_id)
+            if job["status"] == "done" and job["error_code"] is None:
+                return public_job(ctx.user_id, job)
+            directory = recovery_dir(ctx.user_id, job_id)
+            if not public_job(ctx.user_id, job).recovery_available:
+                raise ApiError(404, "trim_copy_expired", "暂存的剪辑结果已过期或不可用")
+            try:
+                info = json.loads((directory / "files.json").read_text(encoding="utf-8"))
+                results = []
+                title = (job["title"] or "剪辑").strip()
+                for index, item in enumerate(info["items"]):
+                    output = {**item, "path": directory / item["path"]}
+                    name = f"{title}（副本）" if index == 0 else f"{title}（副本 {item['ext']}）"
+                    results.append(_store_track(ctx.user_id, {}, output, name, info["duration"],
+                                                video_id=f"local-trim-{job_id}-{index}"))
+            except FileNotFoundError:
+                raise ApiError(404, "trim_copy_expired", "暂存的剪辑结果已过期或不可用") from None
+            except MediaError as exc:
+                raise ApiError(exc.status, exc.code, exc.detail) from None
+            ts.update(job_id, mode="copy", status="done", error_code=None, error_detail=None,
+                      results_json=json.dumps(results), result_track_id=results[0]["track_id"],
+                      bytes=sum(r["bytes"] for r in results), duration_sec=info["duration"])
+            shutil.rmtree(directory, ignore_errors=True)
+            return public_job(ctx.user_id, ts.get(ctx.user_id, job_id))
 
     @app.post("/v2/trim/{job_id}/cancel")
     def cancel_trim(job_id: int, ctx: AuthCtx = Depends(guard)):
