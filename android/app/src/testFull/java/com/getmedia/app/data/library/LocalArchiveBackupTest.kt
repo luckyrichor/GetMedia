@@ -4,19 +4,25 @@ import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.getmedia.app.account.AccountApi
 import com.getmedia.app.data.download.UploadProgress
 import com.getmedia.app.data.local.AppDatabase
 import com.getmedia.app.data.local.ArchiveState
 import com.getmedia.app.data.local.TrackEntity
 import kotlinx.coroutines.runBlocking
+import okio.ByteString.Companion.toByteString
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
+import java.util.concurrent.TimeUnit
 
 /**
  * 本机导入文件 → 服务器归档的备份队列（v7）。
@@ -39,12 +45,14 @@ class LocalArchiveBackupTest {
     private var now = 1_700_000_000_000L
 
     @Before fun setUp() {
+        AccountApi.ALLOW_TEST_HTTP = true
         db = Room.inMemoryDatabaseBuilder(
             ApplicationProvider.getApplicationContext<Context>(), AppDatabase::class.java,
         ).allowMainThreadQueries().build()
     }
 
     @After fun tearDown() {
+        AccountApi.ALLOW_TEST_HTTP = false
         db.close()
         files.forEach { it.delete() }
     }
@@ -120,6 +128,53 @@ class LocalArchiveBackupTest {
 
     private fun backup(transport: LocalFileUploadTransport) =
         LocalArchiveBackup(db, transport, account, nowMs = { now })
+
+    @Test fun firstEditUploadUsesVersionZeroAndSendsFileAfterRegisteringMetadata() = runBlocking {
+        val file = audioFile()
+        val bytes = file.readBytes().toByteString()
+        val sha = bytes.sha256().hex()
+        val copy = local(path = file.absolutePath, serverId = null).copy(
+            locallyEdited = true, videoId = "edit-copy", audioSha256 = sha,
+        )
+        val empty = LibrarySyncJson.singleTrack(
+            """{"id":42,"platform":"local","video_id":"edit-copy","updated_seq":9,"content_rev":0,
+                "storage":"metadata","has_file":false}""",
+        )
+        assertEquals(0L, empty.contentRev)
+        assertTrue(canSendEditedFile(copy, copy, empty, overwrite = false))
+
+        db.trackDao().upsertAll(listOf(copy.copy(
+            serverId = empty.id, archiveState = bindEditedArchive(copy, empty),
+        )))
+
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().setBody(
+                """{"id":42,"platform":"local","video_id":"edit-copy","updated_seq":10,"content_rev":1,
+                    "storage":"archive","has_file":true,"sha256":"$sha","content_sha256":"$sha"}""",
+            ))
+            val client = LibrarySyncClient(baseUrl = server.url("/").toString(), token = { "test-session" })
+            assertEquals(1, backup(client).run().uploaded)
+            val request = checkNotNull(server.takeRequest(2, TimeUnit.SECONDS))
+            assertEquals("PUT", request.method)
+            val url = checkNotNull(request.requestUrl)
+            assertEquals("/v2/tracks/42/file", url.encodedPath)
+            assertEquals("9", url.queryParameter("expected_seq"))
+            assertEquals("0", url.queryParameter("expected_content_rev"))
+            assertTrue(request.body.indexOf(bytes) >= 0)
+            val archived = db.trackDao().byId(copy.id)
+            assertEquals(ArchiveState.DONE.name, archived?.archiveState)
+            assertEquals(1L, archived?.localContentRev)
+        }
+    }
+
+    @Test fun confirmedOverwriteRequiresTheCloudVersionSeenByTheUser() {
+        val original = local().copy(locallyEdited = true, audioSha256 = "local", serverContentRev = 2)
+        val remote = cloud(42).copy(contentRev = 2, contentSha256 = "different")
+        assertFalse(canSendEditedFile(original, original, remote, overwrite = false))
+        assertTrue(canSendEditedFile(original, original, remote, overwrite = true))
+        assertFalse(canSendEditedFile(original, original, remote.copy(contentRev = 3), overwrite = true))
+        assertFalse(canSendEditedFile(original, original.copy(serverId = 11), remote, overwrite = true))
+    }
 
     @Test fun replacementUsesPersistedBaseAndRejectsMismatchedBytes() = runBlocking {
         val file = audioFile()
@@ -367,10 +422,16 @@ class LocalArchiveBackupTest {
         val evicted = local(path = file.absolutePath, state = ArchiveState.EVICTED)
         val platformRow = local(path = file.absolutePath, state = ArchiveState.PENDING, platform = "bilibili", tries = 40, nextAt = now + 999_999)
         val otherAccount = local(path = file.absolutePath, state = ArchiveState.PENDING, accountKey = "someone-else", tries = 40, nextAt = now + 999_999)
-        db.trackDao().upsertAll(listOf(unable, cooling, done, evicted, platformRow, otherAccount))
+        val falseConflict = local(path = file.absolutePath, state = ArchiveState.UNABLE, platform = "bilibili")
+            .copy(locallyEdited = true, archiveNote = "云端已存在不同文件，请另存或确认覆盖")
+        val actualConflict = local(path = file.absolutePath, state = ArchiveState.UNABLE, serverStorage = "archive")
+            .copy(locallyEdited = true, serverContentRev = 3, archiveNote = falseConflict.archiveNote)
+        db.trackDao().upsertAll(listOf(unable, cooling, done, evicted, platformRow, otherAccount, falseConflict, actualConflict))
 
         val prefs = LibrarySyncPrefs(context)
         LibrarySyncRunner.retryBackupsOnce(db, prefs, account)
+        assertEquals(ArchiveState.replacing(9, 0), db.trackDao().byId(falseConflict.id)!!.archiveState)
+        assertEquals(ArchiveState.UNABLE.name, db.trackDao().byId(actualConflict.id)!!.archiveState)
 
         for (row in listOf(unable, cooling)) {
             val back = db.trackDao().byId(row.id)!!

@@ -101,7 +101,7 @@ object LibrarySyncJson {
             category = o.text("category").orEmpty().trim(),
             fileSha256 = o.text("sha256"),
             entryUuid = o.text("entry_uuid"),
-            contentRev = o.optLong("content_rev").takeIf { it > 0 },
+            contentRev = o.optLong("content_rev", -1).takeIf { it >= 0 },
             contentSha256 = o.text("content_sha256"),
             metaRev = o.optLong("meta_rev").takeIf { it > 0 },
         )

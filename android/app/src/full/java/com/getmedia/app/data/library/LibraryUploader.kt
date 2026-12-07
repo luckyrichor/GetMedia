@@ -230,9 +230,24 @@ internal fun bindEditedArchive(row: TrackEntity, server: CloudTrack): String {
     if (!row.locallyEdited || row.serverId != null || ArchiveState.of(row.archiveState) != ArchiveState.PENDING) {
         return row.archiveState
     }
-    if ((server.contentRev == 0L && !server.hasFile) ||
+    if (server.waitsForFirstFile() ||
         (row.audioSha256 != null && row.audioSha256 == server.contentSha256)) {
         return ArchiveState.replacing(server.updatedSeq, server.contentRev)
     }
     return ArchiveState.UNABLE.name
+}
+
+internal fun CloudTrack.waitsForFirstFile(): Boolean = contentRev == 0L && !hasFile
+
+internal fun canSendEditedFile(row: TrackEntity, observed: TrackEntity, remote: CloudTrack, overwrite: Boolean): Boolean {
+    val same = row.audioSha256 != null && row.audioSha256 == remote.contentSha256
+    val recordedRev = ArchiveState.replacementContentRev(row.archiveState)
+    val unchanged = recordedRev != null && recordedRev == remote.contentRev
+    val observedVersionIsCurrent = if (observed.serverContentRev != null) {
+        observed.serverContentRev == remote.contentRev
+    } else {
+        observed.serverSeq == remote.updatedSeq
+    }
+    val confirmed = overwrite && observed.serverId == remote.id && observedVersionIsCurrent
+    return !remote.deleted && (same || unchanged || remote.waitsForFirstFile() || confirmed)
 }

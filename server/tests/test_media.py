@@ -781,6 +781,25 @@ def test_upload_local_file_lands_in_archive_and_is_idempotent(menv):
     assert got.status_code == 200 and got.content == payload
 
 
+def test_first_edited_file_archives_at_revision_zero_and_rejects_stale_overwrite(menv):
+    track = _local_track(menv, video_id="edit-regression")
+    assert track["content_rev"] == 0 and not track["has_file"]
+    url = f"/v2/tracks/{track['id']}/file"
+    auth = hdr(menv.token)
+    baseline = {"expected_seq": track["updated_seq"], "expected_content_rev": 0}
+    edited = b"first edited file"
+    r = menv.client.put(url, headers=auth, params=baseline,
+                        files={"file": ("edit.m4a", edited, "application/octet-stream")})
+    assert r.status_code == 200, r.text
+    archived = r.json()
+    assert archived["storage"] == "archive" and archived["content_rev"] == 1
+    stale = menv.client.put(url, headers=auth, params=baseline,
+                            files={"file": ("edit.m4a", b"stale edit", "application/octet-stream")})
+    assert stale.status_code == 412, stale.text
+    r = menv.client.get(f"/v2/media/{track['id']}", headers=auth)
+    assert r.status_code == 200 and r.content == edited
+
+
 def test_delete_local_removes_bytes_and_keeps_tombstone(menv):
     t = _local_track(menv)
     payload = b"to-be-deleted" * 300

@@ -647,7 +647,7 @@ object LibrarySyncRunner {
     ) {
         if (prefs.archiveRetryVersion(account) >= BuildConfig.VERSION_CODE) return
         val waiting = db.trackDao().allVisible(account).filter {
-            it.platform.equals("local", ignoreCase = true) &&
+            ((!it.locallyEdited && it.platform.equals("local", ignoreCase = true)) || it.needsFirstEditUploadRetry()) &&
                 it.serverId != null && it.serverId > 0 &&
                 ArchiveState.replacementSeq(it.archiveState) == null &&
                 ArchiveState.of(it.archiveState).let { s ->
@@ -659,7 +659,11 @@ object LibrarySyncRunner {
                 waiting.forEach {
                     db.trackDao().updateExisting(
                         it.copy(
-                            archiveState = ArchiveState.PENDING.name,
+                            archiveState = if (it.needsFirstEditUploadRetry()) {
+                                ArchiveState.replacing(checkNotNull(it.serverSeq), 0)
+                            } else {
+                                ArchiveState.PENDING.name
+                            },
                             archiveTries = 0,
                             archiveNextAt = 0,
                             archiveNote = null,
@@ -670,6 +674,11 @@ object LibrarySyncRunner {
         }
         prefs.markArchiveRetryVersion(account, BuildConfig.VERSION_CODE)
     }
+
+    private fun com.getmedia.app.data.local.TrackEntity.needsFirstEditUploadRetry(): Boolean =
+        locallyEdited && localPath != null && serverStorage == "metadata" &&
+            (serverSeq ?: 0) > 0 && (serverContentRev == null || serverContentRev == 0L) &&
+            archiveNote == "云端已存在不同文件，请另存或确认覆盖"
 
     /**
      * 存量标题对齐：`confirmedTitle` 已经是服务器确认过的名字，`title` 却还停在旧名。
@@ -723,17 +732,13 @@ object LibrarySyncRunner {
             }
             val remote = client.detail(row.serverId ?: error("云端条目尚未登记，请稍后重试"))
             check(!remote.deleted) { "云端条目已删除，请另存为新文件" }
-            val same = row.audioSha256 != null && row.audioSha256 == remote.contentSha256
-            val recordedRev = ArchiveState.replacementContentRev(row.archiveState)
-            val unchanged = recordedRev != null && recordedRev == remote.contentRev
-            check(same || unchanged || (remote.contentRev == 0L && !remote.hasFile) ||
-                (overwrite && (track.serverContentRev == remote.contentRev) &&
-                    (track.serverSeq == remote.updatedSeq || track.serverContentRev != null))) {
+            check(canSendEditedFile(row, track, remote, overwrite)) {
                 "云端已有不同文件，请另存或刷新后确认覆盖"
             }
             db.withTransaction {
                 val latest = dao.byId(row.id) ?: error("本机条目已删除")
-                check(latest.localPath == row.localPath && latest.accountKey == account) { "本机文件已变化" }
+                check(latest.localPath == row.localPath && latest.accountKey == account &&
+                    latest.serverId == remote.id) { "本机条目已变化，请重新打开" }
                 dao.updateExisting(latest.copy(
                     archiveState = ArchiveState.replacing(remote.updatedSeq, remote.contentRev),
                     archiveTries = 0, archiveNextAt = 0, archiveNote = null,

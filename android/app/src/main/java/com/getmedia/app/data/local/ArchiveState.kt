@@ -30,7 +30,7 @@ enum class ArchiveState {
         fun of(name: String?): ArchiveState = entries.firstOrNull { it.name == name?.substringBefore(':') } ?: NONE
 
         fun replacementSeq(state: String): Long? =
-            state.substringAfter(':', "").toLongOrNull()?.takeIf { it > 0 }
+            state.substringAfter(':', "").substringBefore(':').toLongOrNull()?.takeIf { it > 0 }
 
         fun replacementContentRev(state: String): Long? =
             state.split(':').getOrNull(2)?.toLongOrNull()

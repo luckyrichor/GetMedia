@@ -1025,8 +1025,9 @@ fun LibraryScreenV2(openCategories: Boolean = false, onGoExtract: () -> Unit = {
                             target = null
                             operate { trackRepo.keepEditedCopy(track); notice = "已另存本机副本" }
                         })
-                        if (canUploadEdited && track.serverId != null && !track.serverContentSha256.isNullOrBlank() &&
-                            track.audioSha256 != track.serverContentSha256) {
+                        if (canUploadEdited && track.serverId != null && track.serverSeq != null &&
+                            ((track.serverContentRev ?: 0) > 0 || track.serverStorage in listOf("archive", "cache")) &&
+                            (track.serverContentSha256 == null || track.audioSha256 != track.serverContentSha256)) {
                             SheetDivider()
                             SheetRow("覆盖云端文件…", Icons.Default.CloudUpload, onClick = { dialog = "replaceCloudEdit" })
                         }
