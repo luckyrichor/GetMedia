@@ -205,10 +205,14 @@ export function AgentPage() {
   const [showLatest, setShowLatest] = useState(false);
   const followLatest = useRef(true);
 
-  // 删除会话的确认框
+  // 会话命名与删除
   const [rename, setRename] = useState<{ id: string; title: string } | null>(null);
   const [renameBusy, setRenameBusy] = useState(false);
   const [renameError, setRenameError] = useState('');
+  const [inlineRename, setInlineRename] = useState<{ conversation: Conversation; drawer: boolean } | null>(null);
+  const [inlineSaving, setInlineSaving] = useState(false);
+  const inlineTitle = useRef<HTMLInputElement>(null);
+  const pickTimer = useRef<number | undefined>(undefined);
   const [dropConv, setDropConv] = useState<Conversation | null>(null);
 
   // 密钥两弹窗：我的密钥 / 添加 API Key
@@ -330,15 +334,25 @@ export function AgentPage() {
     if (el.scrollHeight > 0) el.style.height = `${el.scrollHeight + 2}px`;
   }, [draft]);
 
-  // 窄屏抽屉：点外面关掉（按钮和面板在同一个 ref 里，点按钮不会被这里抢先关掉）
+  // 点击时才关闭抽屉，让标题输入框先收到 blur 并保存。
   useEffect(() => {
     if (!convsOpen) return;
-    const onDown = (e: MouseEvent) => {
-      if (!pop.current?.contains(e.target as Node)) setConvsOpen(false);
+    const onOutsideClick = (e: MouseEvent) => {
+      if (!pop.current?.contains(e.target as Node)) {
+        if (inlineTitle.current && pop.current?.contains(inlineTitle.current)) inlineTitle.current.blur();
+        setConvsOpen(false);
+      }
     };
-    document.addEventListener('mousedown', onDown);
-    return () => document.removeEventListener('mousedown', onDown);
+    document.addEventListener('click', onOutsideClick);
+    return () => document.removeEventListener('click', onOutsideClick);
   }, [convsOpen]);
+
+  useLayoutEffect(() => {
+    inlineTitle.current?.focus();
+    inlineTitle.current?.select();
+  }, [inlineRename]);
+
+  useEffect(() => () => window.clearTimeout(pickTimer.current), [convsOpen, convsCollapsed]);
 
   /** 在光标处插一个换行。
    *
@@ -475,6 +489,7 @@ export function AgentPage() {
   }
 
   async function newConv() {
+    window.clearTimeout(pickTimer.current);
     setBusy(true);
     setPageErr('');
     setConvsOpen(false);
@@ -490,8 +505,35 @@ export function AgentPage() {
   }
 
   function startRename(conversation: Conversation) {
+    window.clearTimeout(pickTimer.current);
     setRenameError('');
     setRename({ id: conversation.id, title: conversation.title });
+  }
+
+  function pickConversation(id: string, clicks: number) {
+    window.clearTimeout(pickTimer.current);
+    if (clicks === 0) void open(id);
+    if (clicks === 1) pickTimer.current = window.setTimeout(() => void open(id), 350);
+  }
+
+  async function updateTitle(id: string, title: string) {
+    const saved = await ownerApi.renameConversation(id, title);
+    setConvs((current) => current.map((item) => item.id === saved.id ? { ...item, title: saved.title } : item));
+    setDetail((current) => current?.id === saved.id ? { ...current, title: saved.title } : current);
+  }
+
+  async function saveInlineTitle(conversation: Conversation, value: string) {
+    setInlineRename(null);
+    const title = value.trim();
+    if (!title || title === conversation.title) return;
+    setInlineSaving(true);
+    try {
+      await updateTitle(conversation.id, title);
+    } catch (e) {
+      toast.show(`重命名失败：${messageFor(e)}`, 'warn');
+    } finally {
+      setInlineSaving(false);
+    }
   }
 
   async function saveTitle() {
@@ -499,9 +541,7 @@ export function AgentPage() {
     setRenameBusy(true);
     setRenameError('');
     try {
-      const saved = await ownerApi.renameConversation(rename.id, rename.title.trim());
-      setConvs((current) => current.map((item) => item.id === saved.id ? { ...item, title: saved.title } : item));
-      setDetail((current) => current?.id === saved.id ? { ...current, title: saved.title } : current);
+      await updateTitle(rename.id, rename.title.trim());
       setRename(null);
     } catch (e) {
       setRenameError(messageFor(e));
@@ -733,7 +773,7 @@ export function AgentPage() {
   };
 
   /** 会话列表：左栏和窄屏抽屉共用同一份，避免两处各写一遍。 */
-  const convList = (
+  const convList = (drawer: boolean) => (
     <>
       <div class="agent-conv-head">
         <strong>会话</strong>
@@ -750,11 +790,29 @@ export function AgentPage() {
             </button>
           </div>
         ) : convs.map((c) => (
-          <div class={curId === c.id ? 'agent-conv-item on' : 'agent-conv-item'}>
-            <button type="button" class="agent-conv-main" disabled={busy} onClick={() => void open(c.id)}>
-              <span class="agent-conv-title" title={c.title || undefined}>{c.title || '未命名'}</span>
-              <span class="agent-conv-time">{relTime(c.updated_at)}</span>
-            </button>
+          <div key={c.id} class={curId === c.id ? 'agent-conv-item on' : 'agent-conv-item'}>
+            {inlineRename?.conversation.id === c.id && inlineRename.drawer === drawer ? (
+              <input ref={inlineTitle} class="agent-conv-title-input" type="text" aria-label="编辑会话标题"
+                     defaultValue={inlineRename.conversation.title} maxLength={80}
+                     onBlur={(e) => void saveInlineTitle(inlineRename.conversation, e.currentTarget.value)}
+                     onKeyDown={(e) => {
+                       if (e.isComposing) return;
+                       if (e.key === 'Enter') e.currentTarget.blur();
+                       if (e.key === 'Escape') {
+                         e.currentTarget.value = inlineRename.conversation.title;
+                         e.currentTarget.blur();
+                       }
+                     }} />
+            ) : (
+              <button type="button" class="agent-conv-main" disabled={busy}
+                      onClick={(e) => pickConversation(c.id, e.detail)}
+                      onDblClick={() => {
+                        window.clearTimeout(pickTimer.current);
+                        if (!inlineSaving) setInlineRename({ conversation: c, drawer });
+                      }}>
+                <span class="agent-conv-title" title={c.title || undefined}>{c.title || '未命名'}</span>
+              </button>
+            )}
             <button type="button" class="agent-conv-del agent-conv-rename" disabled={busy}
                     aria-label={`重命名会话「${c.title || '未命名'}」`}
                     title="重命名会话" onClick={() => startRename(c)}>
@@ -763,7 +821,7 @@ export function AgentPage() {
             <button type="button" class="agent-conv-del" disabled={busy}
                     aria-label={`删除会话「${c.title || '未命名'}」`}
                     title="删除会话"
-                    onClick={() => setDropConv(c)}>
+                    onClick={() => { window.clearTimeout(pickTimer.current); setDropConv(c); }}>
               <IconTrash />
             </button>
           </div>
@@ -841,7 +899,7 @@ export function AgentPage() {
                     onClick={() => setConvsCollapsed(true)}>
               收起会话
             </button>
-            {convList}
+            {convList(false)}
           </aside>
           <ConvsResizer width={convsWidth} onWidth={setConvsWidth} />
         </>}
@@ -857,7 +915,7 @@ export function AgentPage() {
                       aria-expanded={convsOpen} onClick={() => setConvsOpen((v) => !v)}>
                 {convsOpen ? '收起会话' : '展开会话'}
               </button>
-              {convsOpen && <div class="agent-conv-pop">{convList}</div>}
+              {convsOpen && <div class="agent-conv-pop">{convList(true)}</div>}
             </div>
             <div class="agent-chat-title">
               <strong title={detail?.title}>{detail?.title || (curId ? '会话' : '新对话')}</strong>

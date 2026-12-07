@@ -67,6 +67,11 @@ python3 tools/scan_forbidden.py heavy android/app/src/main android/app/src/free 
 - `deploy/`：生产部署模板；`tools/`：扫描、签名工具及测试。
 - `docs/reports/`：工作包报告；`docs/provenance.md` 与 `docs/reports/wp5-merge-map.md`：上游移植来源。
 
+## 网页 Agent 会话列表（2026-12-07）
+
+- `web/owner-app/src/pages/agent.tsx` 的桌面侧栏和窄屏抽屉复用会话列表。列表只展示标题和操作，双击标题原地编辑，失焦或 Enter 通过原有会话改名接口保存，Esc 放弃。铅笔仍打开重命名弹窗。
+- 交互回归在 `web/owner-app/tests/agent.test.tsx`。本次由 Codex 直接实现，网页 414 项测试通过，管理台首包 gzip 87.9 KB。部署为管理台静态更新，发布记录与回退点见本机 `docs/STATUS.local.md`。
+
 ## 多端曲库同步
 
 - Phase 0 已提交条件写和本机文件保护。Phase 1–3 代码新增 SQLite v34、Room v8、同源音视频身份、版本与设备快照；入口为 `media_api.py`、`LibrarySyncEngine.kt` 与管理台媒体库。

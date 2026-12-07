@@ -3121,12 +3121,16 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
 /* 当前项：左侧 3px 主色条 + 浅色底（inset 阴影画条，不占布局宽度） */
 .agent-conv-item.on { background: var(--info-bg); box-shadow: inset 3px 0 0 var(--accent); }
 .agent-conv-main {
-  flex: 1 1 auto; min-width: 0; display: flex; align-items: baseline; gap: 8px; justify-content: space-between;
+  flex: 1 1 auto; min-width: 0; display: flex; align-items: baseline;
   background: none; border: 0; color: inherit; font: inherit; text-align: left;
   padding: 8px 4px 8px 10px; border-radius: 8px; cursor: pointer;
 }
 .agent-conv-title { font-size: 0.92rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.agent-conv-time { flex: none; font-size: 0.75rem; color: var(--muted); }
+.agent-conv-title-input {
+  flex: 1 1 auto; min-width: 0; margin: 2px 4px 2px 5px; padding: 5px 4px;
+  border: 1px solid var(--accent); border-radius: 6px; background: var(--surface);
+  color: inherit; font: inherit; font-size: 0.92rem; outline-offset: 1px;
+}
 /* 垃圾桶：平时藏着，移上这一项 / 是当前项 / 键盘聚焦时才出现 */
 .agent-conv-del {
   flex: none; display: inline-flex; align-items: center; justify-content: center;

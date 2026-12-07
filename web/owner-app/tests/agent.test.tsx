@@ -653,6 +653,50 @@ test('rename updates the open conversation and reloads the persisted title', asy
   await until(() => document.querySelector('.agent-chat-title strong')?.textContent === '提取音频');
 });
 
+test.each([false, true])('conversation title saves in place on blur (drawer: %s)', async (drawer) => {
+  const original = CONV.title;
+  const next = '最新会话标题';
+  server(ownerRoutes({
+    [STATUS]: { json: statusOf({ streaming: true }) },
+    [CONVS]: { json: { conversations: [CONV] } },
+    'GET /v2/agent/sessions/c_1': { json: detail() },
+    'PATCH /v2/agent/conversations/c_1': { json: { ...CONV, title: next } },
+  }));
+  mount('/agent');
+  await until(() => document.querySelector('.agent-chat-title strong')?.textContent === original);
+  if (drawer) await click(document.querySelector('.agent-conv-toggle')!);
+  const list = document.querySelector(drawer ? '.agent-conv-pop' : '#agent-conversations')!;
+  const row = list.querySelector('.agent-conv-item')!;
+  const title = row.querySelector('.agent-conv-title')!;
+  expect(row.textContent).toBe(original + '✎');
+  expect(row.querySelector('.agent-conv-rename')).not.toBeNull();
+  await act(async () => {
+    for (const [name, detail] of [['click', 1], ['click', 2], ['dblclick', 2]] as const) {
+      title.dispatchEvent(new MouseEvent(name, { detail, bubbles: true }));
+    }
+  });
+  const input = row.querySelector<HTMLInputElement>('input')!;
+  expect(input.value).toBe(original);
+  expect(input.selectionEnd).toBe(original.length);
+  expect(dialog()).toBeNull();
+  await act(async () => {
+    input.value = ` ${next} `;
+    input.blur();
+  });
+  await until(() => document.querySelector('.agent-chat-title strong')?.textContent === next);
+  expect(row.querySelector('.agent-conv-title')?.textContent).toBe(next);
+  await act(async () => {
+    row.querySelector('.agent-conv-title')!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+  });
+  const discard = row.querySelector<HTMLInputElement>('input')!;
+  await act(async () => {
+    discard.value = '这次放弃';
+    discard.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  });
+  expect(row.querySelector('.agent-conv-title')?.textContent).toBe(next);
+  expect(calls.filter((call) => call.method === 'PATCH').map((call) => call.body)).toEqual([{ title: next }]);
+});
+
 test('Agent renders browser-owned media and page actions from saved tool results', async () => {
   const actions = [
     { kind: 'media', track_id: 42, media_type: 'audio' },
