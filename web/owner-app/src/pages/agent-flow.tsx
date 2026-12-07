@@ -153,10 +153,9 @@ export function AgentStep({ name, state, summary, action }: {
   </div>;
 }
 
-/** Render a deliberately small Markdown subset; all text nodes are escaped by Preact. */
-export function AgentText({ content }: { content: string }) {
+function inlineMarkdown(content: string) {
   const tokens = content.split(/(!?\[[^\]\n]*\]\(https?:\/\/[^\s)]+\)|https?:\/\/[^\s<>]+|\*\*[^*\n]+\*\*|`[^`\n]+`)/gi);
-  return <div class="agent-msg-body">{tokens.map((token, index) => {
+  return tokens.map((token, index) => {
     if (token.startsWith('![')) return token;
     if (token.startsWith('**') && token.endsWith('**') && token.length > 4) return <strong key={index}>{token.slice(2, -2)}</strong>;
     if (token.startsWith('`') && token.endsWith('`') && token.length > 2) return <code key={index}>{token.slice(1, -1)}</code>;
@@ -171,5 +170,52 @@ export function AgentText({ content }: { content: string }) {
     } catch {
       return token;
     }
-  })}</div>;
+  });
+}
+
+
+function tableCells(line: string): string[] {
+  return line.trim().replace(/^\||\|$/g, '').split(/(?<!\\)\|/)
+    .map((cell) => cell.trim().replace(/\\\|/g, '|'));
+}
+
+function isTableHeader(line: string, next?: string): boolean {
+  if (!next || !line.includes('|')) return false;
+  const separator = tableCells(next);
+  return separator.length === tableCells(line).length &&
+    separator.every((cell) => /^:?-{3,}:?$/.test(cell));
+}
+
+/** Render only supported Markdown nodes. Preact escapes raw HTML and link URLs are checked above. */
+export function AgentText({ content }: { content: string }) {
+  const lines = content.replace(/\r\n?/g, '\n').split('\n');
+  const blocks = [];
+  for (let i = 0; i < lines.length;) {
+    const start = i;
+    const line = lines[i++] ?? '';
+    if (/^\s*```/.test(line)) {
+      const code = [];
+      while (i < lines.length && !/^\s*```\s*$/.test(lines[i] ?? '')) code.push(lines[i++] ?? '');
+      if (i < lines.length) i++;
+      blocks.push(<div key={start} class="agent-md-scroll"><pre><code>{code.join('\n')}</code></pre></div>);
+    } else if (isTableHeader(line, lines[i])) {
+      const headers = tableCells(line);
+      i++;
+      const rows = [];
+      while (i < lines.length && lines[i]?.includes('|') && tableCells(lines[i] ?? '').length === headers.length) {
+        rows.push(tableCells(lines[i++] ?? ''));
+      }
+      blocks.push(<div key={start} class="agent-md-scroll"><table>
+        <thead><tr>{headers.map((cell, col) => <th key={col} scope="col">{inlineMarkdown(cell)}</th>)}</tr></thead>
+        <tbody>{rows.map((row, index) => <tr key={index}>{row.map((cell, col) => <td key={col}>{inlineMarkdown(cell)}</td>)}</tr>)}</tbody>
+      </table></div>);
+    } else {
+      const text = [line];
+      while (i < lines.length && !/^\s*```/.test(lines[i] ?? '') && !isTableHeader(lines[i] ?? '', lines[i + 1])) {
+        text.push(lines[i++] ?? '');
+      }
+      if (text.join('').trim()) blocks.push(<div key={start} class="agent-msg-body">{inlineMarkdown(text.join('\n'))}</div>);
+    }
+  }
+  return <div class="agent-markdown">{blocks}</div>;
 }

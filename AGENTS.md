@@ -240,6 +240,8 @@ python3 tools/scan_forbidden.py heavy android/app/src/main android/app/src/free 
 
 ## 更新日志
 
+- 2026-12-06：管理台 Agent 页压缩标题、工具栏和输入框；消息区独立滚动，支持收起会话、阅读历史时保持位置与 Markdown 表格/代码。Chromium 验收及首包检查见 HANDOVER。
+
 - 2026-12-06：Android 媒体库搜索框新增共享清除控件，保留查询变更路径和焦点。free 497 项、full 800 项单测和双风味 Lint 通过。本轮不发 APK。
 
 - 2026-12-05：修 Agent 自带密钥的 **SSRF**。用户填的 `base_url` 会被服务端拿去发请求（`GET {base}/models`、`POST {base}/chat/completions`），原来只校验 https，`https://127.0.0.1/v1`、`https://10.0.0.8/v1`、`https://169.254.169.254/…`（云元数据）都能存进去。新增 `server/getmedia/netguard.py`：保存时挡 IP 字面量（回环 / 私网 / 链路本地 / CGNAT / 组播 / 保留）、内部主机名（`localhost`、`*.internal`、`*.local`…）与单标签主机名；域名还要解析一遍，**任何一条** A/AAAA 落进危险段就拒；`fetch_models` 与 `ModelBrain._post` 在**每次请求前**再查一次（挡 DNS 重绑定，httpx 默认不跟随重定向，302 也导不进去）。判据是**显式网段黑名单**而不是 `ip.is_global`——线上出网走 mihomo TUN + fake-IP，域名一律解析成 `198.18.0.x`，`is_global` 会把 DeepSeek / 火山 / 百炼全误杀（已实测 8 个平台）。测试：pytest **985 passed / 60 skipped**（新增 `test_netguard.py` 54 例 + `test_agent_keys.py` 4 例）。

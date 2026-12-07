@@ -348,7 +348,7 @@ function Shell({ cfg, me }: { cfg: OwnerConfig; me: Me }) {
   return (
     <>
       <Header me={me} page={path === '/tts' ? '语音合成' : undefined} />
-      <div class="layout" style={`--side-w: ${sideW}px`}>
+      <div class={path === '/agent' ? 'layout agent-layout' : 'layout'} style={`--side-w: ${sideW}px`}>
         <Nav path={path} tier={me.tier} loginName={me.login_name} />
         <SideResizer width={sideW} onWidth={setSideW} />
         <main class={COMPACT[path] ?? 'content'}>{body}</main>

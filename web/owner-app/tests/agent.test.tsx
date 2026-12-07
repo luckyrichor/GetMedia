@@ -330,18 +330,15 @@ describe('提取 Agent', () => {
     const send = composer.querySelector('button.agent-send') as HTMLButtonElement;
     expect(area).not.toBeNull();
     expect(send).not.toBeNull();
-    expect(area.getAttribute('rows')).toBe('3');
-    // 高度靠样式里的 min-height撑着，不靠 rows 撑；jsdom 不解析这份样式表，
-    // 实际高度与「没有拖拽手柄」由浏览器截图验收（见汇报里的截图）
-    expect(area.getAttribute('rows')).toBe('3');
+    expect(area.getAttribute('rows')).toBe('2');
+    expect(area.getAttribute('rows')).toBe('2');
     expect(area.getAttribute('maxlength')).toBe('4000');
     expect(send.disabled).toBe(true);
     expect(area.getAttribute('placeholder')).toBe('说一句你要什么…');
     // 占位里不再劝「不要粘贴 Cookie 或令牌」
     expect(area.getAttribute('placeholder')).not.toContain('Cookie');
-    // 快捷键提示留在输入区下面
-    expect(text()).toContain('Enter 发送');
-    expect(text()).toContain('换行');
+    expect(area.getAttribute('title')).toContain('Enter 发送');
+    expect(area.getAttribute('title')).toContain('换行');
   });
 
   test('快捷键：Enter 直接发送，⌘ / Ctrl + Enter 只换行不发', async () => {
@@ -647,4 +644,22 @@ test('Agent renders browser-owned media and page actions from saved tool results
   expect(links.find((link) => link.textContent === '下载媒体')?.getAttribute('href')).toMatch(/\/media\/42\?download=1$/);
   expect(links.find((link) => link.textContent === '打开格式转换')?.getAttribute('href')).toMatch(/\/convert$/);
   expect(links.find((link) => link.textContent === '打开邀请码页面')?.getAttribute('href')).toMatch(/\/invites$/);
+});
+
+test('renders Agent Markdown tables and code without activating raw HTML or unsafe links', async () => {
+  const { AgentText } = await import('../src/pages/agent-flow');
+  const { render } = await import('preact');
+  const host = document.createElement('div');
+  const reply = [
+    '| 项目 | 内容 |', '| --- | --- |', '| 曲目 | **一首** |',
+    '', '```html', '<img src=x onerror=alert(1)>', '```',
+    '', '<script>alert(1)</script> [运行](javascript:alert(1)) [查看](https://example.com/)',
+  ].join('\n');
+  render(<AgentText content={reply} />, host);
+  expect(host.querySelector('th')?.textContent).toBe('项目');
+  expect(host.querySelector('td strong')?.textContent).toBe('一首');
+  expect(host.querySelector('pre code')?.textContent).toBe('<img src=x onerror=alert(1)>');
+  expect(host.querySelector('script, img, [onerror]')).toBeNull();
+  expect(Array.from(host.querySelectorAll('a'), (node) => node.getAttribute('href'))).toEqual(['https://example.com/']);
+  render(null, host);
 });

@@ -13,7 +13,7 @@
  * 高度由视口算出来，页面本身不再整页长滚动；窄屏把会话栏收进「会话 ▾」抽屉。
  */
 import type { ComponentChildren } from 'preact';
-import { useEffect, useRef, useState } from 'preact/hooks';
+import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { messageFor } from '@shared/errors';
 import {
   openAgentStream, ownerApi, type AgentBrowserAction, type AgentConfirmation, type AgentDecision, type AgentKey,
@@ -104,8 +104,10 @@ export function AgentPage() {
   const initialized = useRef(false);
   const toast = useToast(4000);
 
-  // 窄屏的「会话 ▾」抽屉
   const [convsOpen, setConvsOpen] = useState(false);
+  const [convsCollapsed, setConvsCollapsed] = useState(false);
+  const [showLatest, setShowLatest] = useState(false);
+  const followLatest = useRef(true);
 
   // 删除会话的确认框
   const [rename, setRename] = useState<{ id: string; title: string } | null>(null);
@@ -157,11 +159,13 @@ export function AgentPage() {
   async function open(id: string, streaming = status?.streaming) {
     initialized.current = true;
     const version = ++selection.current;
-    setCurId(id);
-    setDetail(null);
+    if (curId !== id) {
+      setCurId(id);
+      setDetail(null);
+      setPending(null);
+      setRunId(null);
+    }
     setDetailErr('');
-    setPending(null);
-    setRunId(null);
     setConvsOpen(false);
     try {
       const next = await (streaming ? ownerApi.agentSession(id) : ownerApi.conversation(id));
@@ -202,11 +206,33 @@ export function AgentPage() {
     return () => window.clearTimeout(timer);
   }, [pending]);
 
-  // 新消息落底：滚容器本身，不用 scrollIntoView——那会把整个页面也带着走
-  useEffect(() => {
+  function jumpToLatest() {
     const el = msgs.current;
+    followLatest.current = true;
+    setShowLatest(false);
     if (el) el.scrollTop = el.scrollHeight;
-  }, [detail?.messages.length, curId, live, pending]);
+  }
+
+  function trackScroll() {
+    const el = msgs.current;
+    if (!el) return;
+    const atBottom = el.scrollHeight - el.clientHeight - el.scrollTop <= 32;
+    followLatest.current = atBottom;
+    setShowLatest(!atBottom);
+  }
+
+  useLayoutEffect(jumpToLatest, [curId]);
+
+  useLayoutEffect(() => {
+    if (followLatest.current && msgs.current) msgs.current.scrollTop = msgs.current.scrollHeight;
+  }, [detail?.messages.length, live, pending, draft]);
+
+  useLayoutEffect(() => {
+    const el = box.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    if (el.scrollHeight > 0) el.style.height = `${el.scrollHeight + 2}px`;
+  }, [draft]);
 
   // 窄屏抽屉：点外面关掉（按钮和面板在同一个 ref 里，点按钮不会被这里抢先关掉）
   useEffect(() => {
@@ -217,14 +243,6 @@ export function AgentPage() {
     document.addEventListener('mousedown', onDown);
     return () => document.removeEventListener('mousedown', onDown);
   }, [convsOpen]);
-
-  /** 输入框跟着内容长，到 10 行封顶后自己滚。jsdom 里 scrollHeight 恒为 0，跳过。 */
-  function grow() {
-    const el = box.current;
-    if (!el) return;
-    const h = el.scrollHeight;
-    if (h > 0) el.style.height = `${Math.min(h, 240)}px`;
-  }
 
   /** 在光标处插一个换行。
    *
@@ -240,7 +258,6 @@ export function AgentPage() {
     setDraft(el.value.slice(0, start) + '\n' + el.value.slice(end));
     requestAnimationFrame(() => {
       el.selectionStart = el.selectionEnd = start + 1;
-      grow();
     });
   }
 
@@ -257,10 +274,7 @@ export function AgentPage() {
     }
     try {
       const response = await openAgentStream(path, body, controller.signal);
-      if (message) {
-        setDraft('');
-        if (box.current) box.current.style.height = '';
-      }
+      if (message) setDraft('');
       setPending(null);
       await readAgentStream(response, ({ event, data }) => {
         switch (event) {
@@ -315,7 +329,6 @@ export function AgentPage() {
     try {
       const out = await ownerApi.chat(message, curId);
       setDraft('');
-      if (box.current) box.current.style.height = '';
       await loadConvs();
       await open(out.conversation_id);
       await loadStatus();
@@ -724,17 +737,26 @@ export function AgentPage() {
         完全访问：Agent 的所有操作将不再询问确认，请慎重选择。
       </div>}
 
-      <div class="agent-main">
-        <aside class="agent-conv">{convList}</aside>
+      <div class={convsCollapsed ? "agent-main conversations-collapsed" : "agent-main"}>
+        <aside class="agent-conv" aria-label="会话列表">
+          <button type="button" class="agent-conv-collapse text-btn" aria-expanded={!convsCollapsed}
+                  onClick={() => setConvsCollapsed((v) => !v)}>
+            {convsCollapsed ? '展开会话' : '收起会话'}
+          </button>
+          {!convsCollapsed && convList}
+        </aside>
 
         <section class="agent-chat">
           <div class="agent-chat-head">
             <div class="agent-chat-title">
-              <strong>{detail?.title || (curId ? '会话' : '新对话')}</strong>
+              <strong title={detail?.title}>{detail?.title || (curId ? '会话' : '新对话')}</strong>
               {detail && <>
                 <button type="button" class="text-btn small" disabled={busy}
                         onClick={() => startRename(detail)}>重命名</button>
-                <span class="agent-chat-meta">最后更新 {fmtTime(detail.updated_at)}</span>
+                <span class="agent-chat-meta" title={`最后更新 ${fmtTime(detail.updated_at)}`}>
+                  <span class="agent-chat-meta-full">最后更新 {fmtTime(detail.updated_at)}</span>
+                  <span class="agent-chat-meta-short">{relTime(detail.updated_at)}</span>
+                </span>
               </>}
             </div>
             {status?.streaming && <div class={mode === 'full_access' ? 'agent-mode danger' : 'agent-mode'}>
@@ -751,7 +773,7 @@ export function AgentPage() {
             </div>
           </div>
 
-          <div class="agent-msgs" ref={msgs}>
+          <div class="agent-msgs" ref={msgs} onScroll={trackScroll}>
             {detailErr && <ErrorBox message={detailErr} retry={() => curId && void open(curId)} />}
             {!detail && !detailErr && curId && <Loading what="会话消息" />}
 
@@ -763,7 +785,6 @@ export function AgentPage() {
                     <button type="button" class="agent-example" onClick={() => {
                       setDraft(t);
                       box.current?.focus();
-                      grow();
                     }}>
                       {t}
                     </button>
@@ -784,8 +805,8 @@ export function AgentPage() {
               if (!m.content && calls.length) return null;
               const acts = actionsFor(m.id, m.meta?.action_id);
               return (
-                <div class={m.role === 'user' ? 'agent-msg user' : 'agent-msg'}>
-                  {m.role === 'assistant' && status?.streaming
+                <div key={m.id} class={m.role === 'user' ? 'agent-msg user' : 'agent-msg'}>
+                  {m.role === 'assistant'
                     ? <AgentText content={m.content} /> : <div class="agent-msg-body">{m.content}</div>}
                   <div class="agent-msg-meta">
                     {m.role === 'user' ? '你' : 'Agent'} · {fmtTime(m.created_at)}
@@ -825,15 +846,17 @@ export function AgentPage() {
           </div>
 
           <div class="agent-composer-wrap">
+            {showLatest && <button type="button" class="btn btn-ghost small agent-jump-latest"
+                                   onClick={jumpToLatest}>回到底部 ↓</button>}
             {pageErr && <div class="alert warn small agent-composer-err">{pageErr}</div>}
             <div class="agent-composer">
               <textarea
                 ref={box}
-                rows={3}
+                rows={2}
                 maxLength={4000}
-                placeholder="说一句你要什么…"
+                placeholder="说一句你要什么…" aria-label="消息" title="Enter 发送，Shift / ⌘ / Ctrl + Enter 换行"
                 value={draft}
-                onInput={(e) => { setDraft((e.target as HTMLTextAreaElement).value); grow(); }}
+                onInput={(e) => setDraft(e.currentTarget.value)}
                 onKeyDown={(e) => {
                   if (e.key !== 'Enter') return;
                   // 中文输入法选词时那一下回车是确认候选词，不是发送
@@ -856,7 +879,7 @@ export function AgentPage() {
                 </button>
               </div>
             </div>
-            <p class="agent-hint">Enter 发送 · Shift / ⌘ / Ctrl + Enter 换行</p>
+
           </div>
         </section>
       </div>
