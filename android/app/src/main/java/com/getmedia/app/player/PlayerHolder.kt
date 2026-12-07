@@ -229,7 +229,7 @@ object PlayerHolder {
                 player.seekTo(target, 0)
                 indexState.value = target
                 // prepare retains playWhenReady, including a user-initiated pause.
-                if (afterError && player.playWhenReady) player.prepare()
+                if (afterError) player.prepare()
             }
         } finally {
             skipping = false
