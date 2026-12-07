@@ -8,7 +8,7 @@ from urllib.parse import quote
 import pytest
 from fastapi.testclient import TestClient
 
-from conftest import Clock, hdr, make_admin, make_owner, register  # noqa: F401  (Clock 仅用于类型参考)
+from conftest import Clock, hdr, login, make_admin, make_owner, register  # noqa: F401  (Clock 仅用于类型参考)
 from getmedia.alerts import RecordingAlertSink
 from getmedia.api import create_app
 from getmedia.config import testing_settings as make_settings
@@ -697,17 +697,30 @@ def test_sync_patch_conflict_tombstone_and_missing(menv):
     assert missing.status_code == 404 and missing.json()["code"] == "track_not_found"
 
 
-def test_sync_patch_concurrent_same_version_only_one_wins(menv):
-    t = _one_track(menv)
-    path = f"/v2/sync/tracks/{t['id']}"
-    first = menv.client.patch(path, headers={**hdr(menv.token), **_im(t["updated_seq"])},
-                              json={"title": "A"})
-    second = menv.client.patch(path, headers={**hdr(menv.token), **_im(t["updated_seq"])},
-                               json={"title": "B"})
+def _second_phone_headers(env):
+    response = login(env, name="boss", device="Second phone")
+    assert response.status_code == 200, response.text
+    token = response.json()["session"]["token"]
+    assert token != env.token
+    return hdr(token)
+
+
+def test_two_phone_sessions_rename_from_same_version_only_one_wins(menv):
+    track = _one_track(menv)
+    tid = track["id"]
+    phone_a, phone_b = hdr(menv.token), _second_phone_headers(menv)
+    detail_path = f"/v2/tracks/{tid}"
+    write_path = f"/v2/sync/tracks/{tid}"
+    seq_a = menv.client.get(detail_path, headers=phone_a).json()["updated_seq"]
+    seq_b = menv.client.get(detail_path, headers=phone_b).json()["updated_seq"]
+    assert seq_a == seq_b
+
+    first = menv.client.patch(write_path, headers={**phone_a, **_im(seq_a)}, json={"title": "A"})
+    second = menv.client.patch(write_path, headers={**phone_b, **_im(seq_b)}, json={"title": "B"})
+
     assert first.status_code == 200
     assert second.status_code == 412 and second.json()["code"] == "track_version_conflict"
-    now = menv.client.get(f"/v2/tracks/{t['id']}", headers=hdr(menv.token)).json()
-    assert now["title"] == "A"
+    assert menv.client.get(detail_path, headers=phone_b).json()["title"] == "A"
 
 
 def test_sync_writes_are_per_account(tmp_path):
@@ -905,3 +918,34 @@ def test_explicit_mobile_replacement_keeps_previous_bytes_and_rejects_stale_writ
     assert menv.client.get(f"/v2/media/{tid}", headers=headers).content == edited
     history = menv.tmp / "media" / "edit-history"
     assert [p.read_bytes() for p in history.iterdir()] == [b"old audio"]
+
+def test_two_phone_sessions_overwrite_from_same_version_only_one_wins(menv):
+    tid = _local_track(menv)["id"]
+    phone_a, phone_b = hdr(menv.token), _second_phone_headers(menv)
+    track_path = f"/v2/tracks/{tid}"
+    assert _upload(menv, tid, b"original").status_code == 200
+
+    def read_base(headers):
+        return menv.client.get(track_path, headers=headers).json()["updated_seq"]
+
+    def overwrite(headers, base, data):
+        return menv.client.put(track_path + "/file", headers=headers, params={"expected_seq": base},
+                               files={"file": ("cut.mp3", data, "audio/mpeg")})
+
+    seq_a, seq_b = read_base(phone_a), read_base(phone_b)
+    assert seq_a == seq_b
+    first = overwrite(phone_a, seq_a, b"first edit")
+    second = overwrite(phone_b, seq_b, b"second edit")
+    assert first.status_code == 200, first.text
+    assert second.status_code == 412 and second.json()["code"] == "track_version_conflict"
+    assert menv.client.get(f"/v2/media/{tid}", headers=phone_b).content == b"first edit"
+
+    store = menv.app.state.media
+    history = menv.tmp / "media" / "edit-history"
+    assert [p.read_bytes() for p in history.iterdir()] == [b"original"]
+    menv.clock.advance(7 * 86400 - 1)
+    assert store.prune_edit_history() == 0
+    menv.clock.advance(1)
+    assert store.prune_edit_history() == 1
+    assert list(history.iterdir()) == []
+    assert menv.client.get(f"/v2/media/{tid}", headers=phone_b).content == b"first edit"

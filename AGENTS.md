@@ -394,3 +394,5 @@ python3 tools/scan_forbidden.py heavy android/app/src/main android/app/src/free 
 ## 多端同步 Phase 0
 
 无 schema 改动。Android 拆开剪辑覆盖与另存的同步状态，并保护遭遇墓碑的本机导入文件。管理台、Agent 和服务端用版本前置条件保护媒体写入和剪辑覆盖。手机与服务器的剪辑覆盖保留上一版七天。下一阶段先实现兼容类型键和读路径，设计见 [同步审查与方案](docs/multi-device-sync-review.md)。本阶段管理台需要匹配的服务端版本。
+
+Phase 0 审阅补充了上线兼容矩阵、回滚、旧版手机墓碑保护方案、冲突交互和保留容量，以及 Phase 1 迁移门槛。双 Android 会话、网页失败显示和移动端保留本机文件的复现测试见 [多端同步审查](docs/multi-device-sync-review.md#phase-0-复现测试位置)。API 上线与 Phase 1 迁移均待批准。

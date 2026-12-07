@@ -144,6 +144,35 @@ class LocalArchiveBackupTest {
         assertTrue(file.isFile)
     }
 
+    @Test fun replacementConflictKeepsLocalEditAndStopsAutomaticRetry() = runBlocking {
+        val file = audioFile()
+        val bytes = file.readBytes().toList()
+        val row = local(path = file.absolutePath).copy(
+            serverSeq = 25, audioSha256 = "local-digest", archiveState = ArchiveState.replacing(9),
+        )
+        db.trackDao().upsertAll(listOf(row))
+        var attempts = 0
+        val transport = object : Stub() {
+            override suspend fun uploadFile(trackId: Long, file: File, onProgress: (Long, Long) -> Unit) =
+                error("replacement must not use POST")
+            override suspend fun replaceFile(trackId: Long, file: File, seq: Long, title: String, durationSec: Double?,
+                                             onProgress: (Long, Long) -> Unit): CloudTrack {
+                assertEquals(9L, seq)
+                attempts++
+                throw LibrarySyncException(LibrarySyncProblem.VERSION_CONFLICT, "过时的剪辑", "track_version_conflict")
+            }
+        }
+        assertEquals(1, backup(transport).run().unable)
+        val after = db.trackDao().byId(row.id)!!
+        assertEquals("云端版本已变更，已保留本机剪辑文件", after.archiveNote)
+        assertEquals(ArchiveState.UNABLE, ArchiveState.of(after.archiveState))
+        assertEquals(row.localPath, after.localPath)
+        assertEquals(bytes, file.readBytes().toList())
+        now += 24 * 60 * 60 * 1000L
+        backup(transport).run()
+        assertEquals(1, attempts)
+    }
+
     @Test fun uploadMarksDoneAndKeepsLocalCopy() = runBlocking {
         val file = audioFile()
         val row = local(path = file.absolutePath)

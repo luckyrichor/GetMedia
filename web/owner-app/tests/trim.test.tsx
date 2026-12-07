@@ -228,6 +228,29 @@ describe('剪辑弹窗', () => {
     });
   });
 
+  test('剪辑保存阶段版本过期：明确显示失败，并且不会自动另存', async () => {
+    server(ownerRoutes({
+      [LIST]: { json: { items: [track(1)], count: 1 } },
+      'GET /v2/trim/waveform': { json: { available: true, buckets: [], duration_sec: 60, cached: false, format: 'm4a' } },
+      'POST /v2/trim': { json: job({ id: 23, mode: 'overwrite' }) },
+      'GET /v2/trim/23': { json: job({
+        id: 23, mode: 'overwrite', status: 'failed', result_track_id: null,
+        error_code: 'track_version_conflict', error_detail: '云端条目已变化，请重新打开',
+      }) },
+    }));
+    mount('/library');
+    await until(() => text().includes('曲目 1'));
+    await rowAction('曲目 1', '剪辑');
+    await until(() => dialogText().includes('片段 1'));
+    await toggle('覆盖原文件');
+    await click(dialogButton('开始剪辑'));
+
+    await until(() => dialogText().includes('完成 0 个，失败 1 个'), 5000);
+    expect(dialogText()).toContain('云端条目已变化，请重新打开');
+    expect(posted()).toHaveLength(1);
+    expect(posted()[0]).toMatchObject({ mode: 'overwrite', expected_seq: 1 });
+  });
+
   test('仅元数据（服务器没文件）：只能另存，覆盖那一项是灰的', async () => {
     server(ownerRoutes({
       [LIST]: {

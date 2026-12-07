@@ -13,10 +13,10 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from conftest import hdr, make_owner, register  # noqa: F401
+from conftest import hdr, login, make_owner, register  # noqa: F401
 from getmedia import trim as ff
 from getmedia.alerts import RecordingAlertSink
-from getmedia.api import create_app
+from getmedia.api import COOKIE_NAME, create_app
 from getmedia.config import testing_settings as make_settings
 from getmedia.extractor import FakeResolver
 
@@ -667,11 +667,20 @@ def test_track_trim_rejects_a_write_during_encoding_and_keeps_old_file(env, vide
     headers = hdr(env.token)
     seq = env.client.get(path, headers=headers).json()["updated_seq"]
     original = env.client.get(f"/v2/media/{tid}", headers=headers).content
+    concurrent_login = login(env, name="boss", channel="web")
+    assert concurrent_login.status_code == 200, concurrent_login.text
+    browser_token = concurrent_login.cookies[COOKIE_NAME]
+    assert browser_token != env.token
+    concurrent_headers = {
+        "Cookie": f"{COOKIE_NAME}={browser_token}",
+        "Origin": "https://testserver",
+        "X-GetMedia-CSRF": "1",
+    }
     encode = ff.run
 
     def encode_and_rename(*args, **kwargs):
         output = encode(*args, **kwargs)
-        changed = env.client.patch(path, headers=headers, params={"expected_seq": seq},
+        changed = env.client.patch(path, headers=concurrent_headers, params={"expected_seq": seq},
                                    json={"title": "并发修改"})
         assert changed.status_code == 200, changed.text
         return output
@@ -683,6 +692,8 @@ def test_track_trim_rejects_a_write_during_encoding_and_keeps_old_file(env, vide
     assert submitted.status_code == 202, submitted.text
     job = wait(env, submitted.json()["id"])
     assert job["status"] == "failed" and job["error_code"] == "track_version_conflict", job
+    assert job["result_track_id"] is None and job["results"] == []
+    assert list((Path(env.settings.cache_dir) / "trim-tmp").glob("*")) == []
     assert submit(env, payload).status_code == 412
     assert env.client.get(path, headers=headers).json()["title"] == "并发修改"
     assert env.client.get(f"/v2/media/{tid}", headers=headers).content == original
