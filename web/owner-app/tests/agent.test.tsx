@@ -522,7 +522,39 @@ describe('提取 Agent', () => {
     await until(() => dialog() === null);
   });
 
-  test('窄屏：会话栏收进「会话 ▾」抽屉', async () => {
+  test('桌面：收起会话时移除列表和分隔线，展开时保留调整后的宽度', async () => {
+    const widthKey = 'gmo.agent-convs-width';
+    localStorage.removeItem(widthKey);
+    try {
+      server(ownerRoutes({
+        [STATUS]: { json: statusOf() },
+        [CONVS]: { json: { conversations: [CONV] } },
+      }));
+      mount('/agent');
+      const divider = () => document.querySelector('.agent-main [role="separator"]');
+      await until(() => divider() !== null);
+      const initial = Number(divider()!.getAttribute('aria-valuenow'));
+      await act(async () => {
+        divider()!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+      });
+      expect(divider()!.getAttribute('aria-valuenow')).toBe(String(initial + 8));
+      expect(localStorage.getItem(widthKey)).toBe(String(initial + 8));
+
+      await click(document.querySelector('.agent-conv-collapse')!);
+      expect(divider()).toBeNull();
+      expect(document.querySelector('.agent-main .agent-conv')).toBeNull();
+      const expand = document.querySelector('.agent-chat-head .agent-conv-expand')!;
+      const title = document.querySelector('.agent-chat-title')!;
+      expect(expand.textContent?.trim()).toBe('展开会话');
+      expect(expand.compareDocumentPosition(title) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      await click(expand);
+      expect(divider()!.getAttribute('aria-valuenow')).toBe(String(initial + 8));
+    } finally {
+      localStorage.removeItem(widthKey);
+    }
+  });
+
+  test('窄屏：标题旁的「展开会话」打开抽屉', async () => {
     server(ownerRoutes({
       [STATUS]: { json: statusOf() },
       [CONVS]: { json: { conversations: [CONV] } },
@@ -530,6 +562,7 @@ describe('提取 Agent', () => {
     mount('/agent');
     await until(() => document.querySelector('.agent-conv-toggle') !== null);
 
+    expect(document.querySelector('.agent-chat-head .agent-conv-toggle')!.textContent?.trim()).toBe('展开会话');
     // 抽屉里是同一份列表；点开才有，点会话就收起
     expect(document.querySelector('.agent-conv-pop')).toBeNull();
     await click(document.querySelector('.agent-conv-toggle')!);

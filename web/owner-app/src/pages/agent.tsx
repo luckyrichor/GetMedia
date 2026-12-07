@@ -10,7 +10,7 @@
  * - 偏好记忆：这一版整块撤掉了（`ownerApi` 里的函数与接口都保留，以后要恢复不用重写）。
  *
  * 布局（桌面 ≥1100px）：标题行 + 一条引擎条 + 两栏（会话 / 聊天）。两栏各自内部滚动，
- * 高度由视口算出来，页面本身不再整页长滚动；窄屏把会话栏收进「会话 ▾」抽屉。
+ * 高度由视口算出来，页面本身不再整页长滚动；窄屏把会话栏收进标题旁的「展开会话」抽屉。
  */
 import type { ComponentChildren } from 'preact';
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
@@ -77,6 +77,101 @@ const IconEye = ({ off }: { off: boolean }) => (
 );
 
 const SESSION_KEY = "gm.agent.session";
+const CONVS_WIDTH_KEY = 'gmo.agent-convs-width';
+const CONVS_WIDTH_MIN = 180;
+const CONVS_WIDTH_MAX = 440;
+const CONVS_WIDTH_DEFAULT = 210;
+
+function clampConvsWidth(n: number): number {
+  return Math.min(CONVS_WIDTH_MAX, Math.max(CONVS_WIDTH_MIN, Math.round(n)));
+}
+
+function readConvsWidth(): number {
+  try {
+    const saved = Number(localStorage.getItem(CONVS_WIDTH_KEY));
+    return Number.isFinite(saved) && saved > 0 ? clampConvsWidth(saved) : CONVS_WIDTH_DEFAULT;
+  } catch {
+    return CONVS_WIDTH_DEFAULT;
+  }
+}
+
+function saveConvsWidth(n: number): void {
+  try {
+    localStorage.setItem(CONVS_WIDTH_KEY, String(clampConvsWidth(n)));
+  } catch {
+    /* 存不了就只保留在内存里。 */
+  }
+}
+
+/** 会话栏分隔条：指针捕获保证拖出热区仍连续，键盘与双击走同一套限宽和持久化。 */
+function ConvsResizer({ width, onWidth }: { width: number; onWidth: (n: number) => void }) {
+  const drag = useRef<{ id: number; x: number; start: number } | null>(null);
+  const latest = useRef(width);
+  const [active, setActive] = useState(false);
+  latest.current = width;
+
+  function choose(next: number) {
+    const value = clampConvsWidth(next);
+    latest.current = value;
+    onWidth(value);
+    saveConvsWidth(value);
+  }
+
+  function finish(target: HTMLDivElement, pointerId: number) {
+    if (drag.current?.id !== pointerId) return;
+    drag.current = null;
+    setActive(false);
+    saveConvsWidth(latest.current);
+    if (target.hasPointerCapture(pointerId)) target.releasePointerCapture(pointerId);
+  }
+
+  return (
+    <div
+      class={active ? 'agent-conv-resizer active' : 'agent-conv-resizer'}
+      role="separator"
+      aria-orientation="vertical"
+      aria-label="调整会话列表宽度"
+      aria-controls="agent-conversations"
+      aria-valuemin={CONVS_WIDTH_MIN}
+      aria-valuemax={CONVS_WIDTH_MAX}
+      aria-valuenow={width}
+      aria-valuetext={`${width} 像素`}
+      tabIndex={0}
+      title="拖动调整会话列表宽度；方向键微调，Home/End 到两端，双击复位"
+      onPointerDown={(e) => {
+        if (e.button !== 0 || drag.current) return;
+        e.preventDefault();
+        e.currentTarget.focus();
+        drag.current = { id: e.pointerId, x: e.clientX, start: latest.current };
+        e.currentTarget.setPointerCapture(e.pointerId);
+        setActive(true);
+      }}
+      onPointerMove={(e) => {
+        if (drag.current?.id !== e.pointerId) return;
+        const next = clampConvsWidth(drag.current.start + e.clientX - drag.current.x);
+        latest.current = next;
+        onWidth(next);
+      }}
+      onPointerUp={(e) => finish(e.currentTarget, e.pointerId)}
+      onPointerCancel={(e) => finish(e.currentTarget, e.pointerId)}
+      onLostPointerCapture={(e) => {
+        if (drag.current?.id !== e.pointerId) return;
+        drag.current = null;
+        setActive(false);
+        saveConvsWidth(latest.current);
+      }}
+      onKeyDown={(e) => {
+        if (e.key === 'ArrowLeft') { e.preventDefault(); choose(latest.current - (e.shiftKey ? 32 : 8)); }
+        else if (e.key === 'ArrowRight') { e.preventDefault(); choose(latest.current + (e.shiftKey ? 32 : 8)); }
+        else if (e.key === 'Home') { e.preventDefault(); choose(CONVS_WIDTH_MIN); }
+        else if (e.key === 'End') { e.preventDefault(); choose(CONVS_WIDTH_MAX); }
+      }}
+      onDblClick={() => choose(CONVS_WIDTH_DEFAULT)}
+    >
+      <span class="agent-conv-resizer-handle" aria-hidden="true" />
+    </div>
+  );
+}
 
 const MODES = [
   { value: 'confirm_each', label: '逐项确认' },
@@ -106,6 +201,7 @@ export function AgentPage() {
 
   const [convsOpen, setConvsOpen] = useState(false);
   const [convsCollapsed, setConvsCollapsed] = useState(false);
+  const [convsWidth, setConvsWidth] = useState(readConvsWidth);
   const [showLatest, setShowLatest] = useState(false);
   const followLatest = useRef(true);
 
@@ -737,17 +833,32 @@ export function AgentPage() {
         完全访问：Agent 的所有操作将不再询问确认，请慎重选择。
       </div>}
 
-      <div class={convsCollapsed ? "agent-main conversations-collapsed" : "agent-main"}>
-        <aside class="agent-conv" aria-label="会话列表">
-          <button type="button" class="agent-conv-collapse text-btn" aria-expanded={!convsCollapsed}
-                  onClick={() => setConvsCollapsed((v) => !v)}>
-            {convsCollapsed ? '展开会话' : '收起会话'}
-          </button>
-          {!convsCollapsed && convList}
-        </aside>
+      <div class={convsCollapsed ? 'agent-main conversations-collapsed' : 'agent-main'}
+           style={`--agent-convs-width: ${convsWidth}px`}>
+        {!convsCollapsed && <>
+          <aside id="agent-conversations" class="agent-conv" aria-label="会话列表">
+            <button type="button" class="agent-conv-collapse text-btn"
+                    onClick={() => setConvsCollapsed(true)}>
+              收起会话
+            </button>
+            {convList}
+          </aside>
+          <ConvsResizer width={convsWidth} onWidth={setConvsWidth} />
+        </>}
 
         <section class="agent-chat">
           <div class="agent-chat-head">
+            {convsCollapsed && <button type="button" class="agent-conv-expand text-btn"
+                    onClick={() => setConvsCollapsed(false)}>
+              展开会话
+            </button>}
+            <div class="agent-conv-wrap" ref={pop}>
+              <button type="button" class="text-btn small agent-conv-toggle"
+                      aria-expanded={convsOpen} onClick={() => setConvsOpen((v) => !v)}>
+                {convsOpen ? '收起会话' : '展开会话'}
+              </button>
+              {convsOpen && <div class="agent-conv-pop">{convList}</div>}
+            </div>
             <div class="agent-chat-title">
               <strong title={detail?.title}>{detail?.title || (curId ? '会话' : '新对话')}</strong>
               {detail && <>
@@ -763,14 +874,6 @@ export function AgentPage() {
               <Select ariaLabel="Agent 操作模式" value={mode} options={MODES}
                 disabled={busy && !curId} onChange={(value) => void changeMode(value as AgentMode)} />
             </div>}
-            <div class="agent-conv-wrap" ref={pop}>
-              <button type="button" class="btn btn-ghost small agent-conv-toggle"
-                      aria-expanded={convsOpen} onClick={() => setConvsOpen((v) => !v)}>
-                会话
-                <IconChevron />
-              </button>
-              {convsOpen && <div class="agent-conv-pop">{convList}</div>}
-            </div>
           </div>
 
           <div class="agent-msgs" ref={msgs} onScroll={trackScroll}>

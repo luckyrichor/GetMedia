@@ -3087,14 +3087,22 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
 /* ---- 两栏 ---- */
 .agent-main {
   flex: 1 1 auto; min-height: 0; display: grid;
-  grid-template-columns: 210px minmax(0, 1fr);
+  grid-template-columns: var(--agent-convs-width, 210px) 10px minmax(0, 1fr);
   /* 行高锁成容器高度：不锁的话 `auto` 行会按内容撑开，长会话就把整页顶出一条竖滚动条 */
   grid-template-rows: minmax(0, 1fr);
-  gap: 8px;
 }
-.agent-main.conversations-collapsed { grid-template-columns: 44px minmax(0, 1fr); }
+.agent-main.conversations-collapsed { grid-template-columns: minmax(0, 1fr); }
 .agent-conv-collapse { align-self: flex-end; margin: 3px 6px; font-size: 0.8rem; }
-.conversations-collapsed .agent-conv-collapse { writing-mode: vertical-rl; margin: 6px auto; }
+.agent-conv-expand, .agent-conv-toggle { flex: none; white-space: nowrap; font-size: 0.8rem; }
+.agent-conv-resizer {
+  display: grid; place-items: center; cursor: col-resize; touch-action: none;
+  user-select: none; border-radius: 6px;
+}
+.agent-conv-resizer-handle { width: 2px; height: 32px; border-radius: 2px; background: var(--line); }
+.agent-conv-resizer:hover .agent-conv-resizer-handle,
+.agent-conv-resizer:focus-visible .agent-conv-resizer-handle,
+.agent-conv-resizer.active .agent-conv-resizer-handle { background: var(--accent); }
+.agent-conv-resizer:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 
 /* 会话栏 */
 .agent-conv {
@@ -3137,9 +3145,8 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
 
 /* 窄屏抽屉（≥1100px 时整块不出现） */
 .agent-conv-wrap { position: relative; flex: none; }
-.agent-conv-toggle { display: inline-flex; align-items: center; gap: 4px; }
 .agent-conv-pop {
-  position: absolute; right: 0; top: calc(100% + 6px); z-index: 40;
+  position: absolute; left: 0; top: calc(100% + 6px); z-index: 40;
   width: min(320px, calc(100vw - 40px)); max-height: 60vh;
   display: flex; flex-direction: column;
   background: var(--surface); border: 1px solid var(--line); border-radius: 10px;
@@ -3153,7 +3160,7 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
   background: var(--surface); border: 1px solid var(--line); border-radius: 12px;
 }
 .agent-chat-head {
-  flex: none; display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  flex: none; display: flex; align-items: center; gap: 8px;
   padding: 4px 8px; border-bottom: 1px solid var(--line);
 }
 .agent-chat-title { display: flex; align-items: baseline; gap: 6px; min-width: 0; white-space: nowrap; }
@@ -3260,7 +3267,7 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
 /* ---- 窄屏 ---- */
 @media (max-width: 1099px) {
   .agent-main, .agent-main.conversations-collapsed { grid-template-columns: minmax(0, 1fr); }
-  .agent-conv { display: none; }
+  .agent-conv, .agent-conv-resizer, .agent-conv-expand { display: none; }
 }
 @media (min-width: 1100px) {
   .agent-conv-wrap { display: none; }
@@ -3283,6 +3290,9 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
   .agent-bar-key { max-width: 38%; gap: 4px; }
   .agent-bar-add { font-size: 0.75rem; }
   .agent-mode .select-trigger { min-width: 0; }
+}
+@media (max-width: 420px) {
+  .agent-chat-meta { display: none; }
 }
 
 /* 自绘下拉的搜索框（只有 Select searchable 且候选 >10 时出现，目前只有 Agent 页用） */

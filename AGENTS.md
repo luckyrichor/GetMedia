@@ -240,6 +240,8 @@ python3 tools/scan_forbidden.py heavy android/app/src/main android/app/src/free 
 
 ## 更新日志
 
+- 2026-12-07：管理台 Agent 会话分隔线支持拖动、键盘和双击复位，浏览器记住栏宽。「展开会话」移到标题左侧，收起时聊天占满整行。见 HANDOVER 的 Agent 布局记录。
+
 - 2026-12-06：管理台 Agent 页压缩标题、工具栏和输入框；消息区独立滚动，支持收起会话、阅读历史时保持位置与 Markdown 表格/代码。Chromium 验收及首包检查见 HANDOVER。
 
 - 2026-12-06：Android 媒体库搜索框新增共享清除控件，保留查询变更路径和焦点。free 497 项、full 800 项单测和双风味 Lint 通过。本轮不发 APK。
