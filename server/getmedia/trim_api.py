@@ -464,7 +464,7 @@ def register(app, guard, engine, clock, *, store: MediaStore, items=None, resolv
         track = info["track"]
         size = out["path"].stat().st_size
         store.replace_track_file(
-            user_id, track["id"], out["path"], storage=info["storage"], extension=out["ext"],
+            user_id, track["id"], out["path"], storage="archive", extension=out["ext"],
             size=size, digest=_sha256(out["path"]), expected_seq=track["updated_seq"],
             duration_sec=duration, title=title.strip()[:200] or None,
         )
@@ -490,9 +490,7 @@ def register(app, guard, engine, clock, *, store: MediaStore, items=None, resolv
     def _save_overwrite_track(user_id: str, info: dict, outputs: list[dict], title: str,
                               duration: float) -> list[dict]:
         """覆盖曲库条目：同类型那份写回，其它格式（比如顺带要的 mp3）另存为新条目。"""
-        if info["file"] is None:
-            raise ApiError(409, "overwrite_needs_file", "这条在服务器上没有文件，只能另存为新文件")
-        src_ext = info["file"].suffix.lstrip(".").lower()
+        src_ext = info["file"].suffix.lstrip(".").lower() if info["file"] else ""
         primary = _primary_output(outputs, info["track"]["media_type"], src_ext)
         if primary is None:
             raise ApiError(409, "no_matching_format",
@@ -642,8 +640,10 @@ def register(app, guard, engine, clock, *, store: MediaStore, items=None, resolv
                 {"expected_seq": info["track"]["updated_seq"]} if is_track
                 else {"expected_file_revision": info["item"]["file_revision"]}
             ))
-        if body.mode == "overwrite" and info["file"] is None:
-            raise ApiError(409, "overwrite_needs_file", "这条在服务器上没有文件，只能另存为新文件")
+        if body.mode == "overwrite" and info["file"] is None and (
+            not isinstance(body.source, TrackSource) or not info["track"].get("source_url")
+        ):
+            raise ApiError(409, "overwrite_needs_file", "这条在服务器上没有可剪辑的文件")
         try:
             segments = ff.normalize_segments(body.segments)
         except ff.TrimError as exc:

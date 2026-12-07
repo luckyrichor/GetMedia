@@ -76,6 +76,9 @@ interface CloudSyncHook {
      * 调用方只管喊一声，防抖、闸门、单飞都在实现里；免费版是空实现。
      */
     fun onLocalChange(context: Context)
+    fun onTitleChange(context: Context) = onLocalChange(context)
+    fun canUploadEdited(track: TrackEntity): Boolean = false
+    suspend fun uploadEdited(context: Context, track: TrackEntity, overwrite: Boolean) = Unit
 
     /** App 退到后台：停止前台轮询（不中断正在跑的一轮）。 */
     fun onBackground()

@@ -1011,6 +1011,24 @@ fun LibraryScreenV2(openCategories: Boolean = false, onGoExtract: () -> Unit = {
                             })
                     }
                 }
+                if (cloudSync.canUploadEdited(track)) {
+                    SheetGroup("剪辑文件") {
+                        SheetRow("上传此版本到服务器", Icons.Default.CloudUpload, onClick = {
+                            target = null
+                            operate { cloudSync.uploadEdited(context, track, overwrite = false); notice = "已存到服务器" }
+                        })
+                        if (track.serverId != null && !track.serverContentSha256.isNullOrBlank() &&
+                            track.audioSha256 != track.serverContentSha256) {
+                            SheetDivider()
+                            SheetRow("另存为本机副本", Icons.Default.ContentCopy, onClick = {
+                                target = null
+                                operate { trackRepo.keepEditedCopy(track); notice = "已另存本机副本" }
+                            })
+                            SheetDivider()
+                            SheetRow("覆盖云端文件…", Icons.Default.CloudUpload, onClick = { dialog = "replaceCloudEdit" })
+                        }
+                    }
+                }
                 if (track.hasCloudRevisionToDownload() || track.hasPendingFileEdit()) {
                     SheetGroup("文件版本") {
                         if (track.hasPendingFileEdit()) {
@@ -1154,6 +1172,25 @@ fun LibraryScreenV2(openCategories: Boolean = false, onGoExtract: () -> Unit = {
         }
     }
     when (dialog) {
+        "replaceCloudEdit" -> {
+            val edited = (target as? LibraryTarget.Audio)?.track
+            AlertDialog(
+                onDismissRequest = { dialog = null },
+                title = { Text("覆盖云端文件？") },
+                text = { Text("将「${edited?.title.orEmpty()}」的本机剪辑保存为当前云端版本。") },
+                confirmButton = {
+                    AreaButton(onClick = {
+                        dialog = null
+                        target = null
+                        if (edited != null) operate {
+                            cloudSync.uploadEdited(context, edited, overwrite = true)
+                            notice = "已存到服务器"
+                        }
+                    }) { Text("确认覆盖") }
+                },
+                dismissButton = { AreaButton(onClick = { dialog = null }) { Text("取消") } },
+            )
+        }
         "newCategory", "rename", "newPlaylist", "renamePlaylist" -> AlertDialog(onDismissRequest = { dialog = null }, title = { Text(when (dialog) { "newCategory" -> "新建类别"; "newPlaylist" -> "新建播放列表"; else -> "重命名" }) },
             text = { Column {
                 NameEditor(editText, { editText = it })

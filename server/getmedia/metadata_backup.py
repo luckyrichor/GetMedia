@@ -4,20 +4,20 @@
 
 1. **服务器不解释内容**：表里只存 gzip 原样 BLOB + 用于列表页的少量元信息
    （字节数、sha256、counts、版本、机型）。恢复时把原字节原样发回去，客户端自己解析。
-2. **校验全部通过后才计限频**：格式错的请求不该白白占掉一次 10 分钟配额（§3.2）。
+2. **校验全部通过后才计限频**：格式错的请求不该白白占掉一次 10 秒额度（§3.2）。
 3. **注销即删**：提交注销时立即删（§3.5），不等冻结期。
 """
 from __future__ import annotations
 
 import hashlib
 import json
+import math
 import secrets
 import zlib
 from typing import Any
 
 from sqlalchemy import text
 
-from . import ratelimit
 from .errors import ApiError
 
 # ---- 上限（§3.4）----
@@ -35,7 +35,7 @@ UPLOADER_MAX = 120
 URL_MAX = 2048
 
 KEEP = 3                        # 每个有效 Android 会话的最新一份之外，再保留最近 3 份
-UPLOAD_LIMIT = (1, 600)         # 每账号每 10 分钟 1 次
+UPLOAD_INTERVAL_SECONDS = 10    # 同账号的各设备共用
 
 _COUNT_KEYS = ("tracks", "categories", "playlists", "playlist_items")
 
@@ -278,13 +278,17 @@ class MetadataBackupService:
         return stale
 
     def _hit(self, user_id: str) -> None:
-        limit, window = UPLOAD_LIMIT
-        now = int(self.now())
+        now = self.now()
+        key = {"key": f"meta-backup:{user_id}"}
         with self.engine.begin() as c:
-            ok, retry = ratelimit.hit(c, f"meta-backup:{user_id}", limit, window, now)
-        if not ok:
-            raise ApiError(429, "rate_limited", "备份太频繁，请稍后再试",
-                           headers={"Retry-After": str(retry)})
+            last = c.execute(text("SELECT MAX(window_start) FROM rate_limits WHERE key=:key"), key).scalar_one()
+            if last is not None and now < last + UPLOAD_INTERVAL_SECONDS:
+                retry = math.ceil(last + UPLOAD_INTERVAL_SECONDS - now)
+                raise ApiError(429, "rate_limited", "备份太频繁，请稍后再试",
+                               headers={"Retry-After": str(retry)})
+            c.execute(text("DELETE FROM rate_limits WHERE key=:key"), key)
+            c.execute(text("INSERT INTO rate_limits(key,window_start,count) VALUES(:key,:now,1)"),
+                      {**key, "now": now})
 
     # ---------- 删除 ----------
     def delete(self, user_id: str, backup_id: str) -> int:
@@ -312,4 +316,4 @@ class MetadataBackupService:
                 "app_version": row[3], "device": row[4], "created_at": row[5]}
 
 
-__all__ = ["MetadataBackupService", "parse", "content_hash", "GZIP_MAX", "RAW_MAX", "KEEP", "UPLOAD_LIMIT"]
+__all__ = ["MetadataBackupService", "parse", "content_hash", "GZIP_MAX", "RAW_MAX", "KEEP", "UPLOAD_INTERVAL_SECONDS"]

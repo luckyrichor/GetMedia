@@ -65,28 +65,16 @@ class BackupRulesTest {
     }
 
     @Test
-    fun forceOnlyBypassesTheWindow() {
+    fun sharedCooldownIsTenSecondsFromLastSuccess() {
         val justUploaded = state(lastHash = "old", lastAtMs = now)
-        assertTrue("立即备份不受 10 分钟窗口限制", BackupRules.shouldUpload(justUploaded, "new", now, force = true))
-        assertFalse("但内容没变、云端那份还在，手动点也不传（0.1.54）", BackupRules.shouldUpload(
-            state(lastHash = "same", lastAtMs = now), "same", now, force = true,
-        ))
-        assertFalse("停用状态仍然拦住", BackupRules.shouldUpload(
-            state(enabled = false, lastHash = "old", lastAtMs = now), "new", now, force = true,
-        ))
+        assertFalse(BackupRules.shouldUpload(justUploaded, "new", now + 9_999L))
+        assertTrue(BackupRules.shouldUpload(justUploaded, "new", now + 10_000L))
     }
 
-    /**
-     * 服务端回过 429 之后，到它说的那个时间点之前一次都不再试——手动「立即备份」也不放行。
-     *
-     * 0.1.64 之前这里没拦，客户端每个触发点都照试，服务端 `rate_limits` 里出现过
-     * "一个 10 分钟窗口 7 次"（1 次放行 + 6 次 429）。白跑请求、日志噪音大，还容易被当成故障。
-     */
     @Test
     fun serverThrottleBlocksEvenManualUpload() {
         val throttled = state(lastHash = "old", lastAtMs = now - BackupRules.WINDOW_MS, throttle = now + 60_000)
         assertFalse("限频未到点：不发", BackupRules.shouldUpload(throttled, "new", now))
-        assertFalse("手动也不放行", BackupRules.shouldUpload(throttled, "new", now, force = true))
         assertTrue("到点后照常", BackupRules.shouldUpload(throttled, "new", now + 60_000))
     }
 
@@ -105,7 +93,7 @@ class BackupRulesTest {
     @Test
     fun authAndRateLimitAreTheirOwnBranches() {
         assertEquals(BackupOutcome.Unauthorized, BackupOutcome.of(ApiException(401, "unauthenticated", "登录已失效")))
-        assertEquals(BackupOutcome.RateLimited, BackupOutcome.of(ApiException(429, "rate_limited", "太频繁")))
+        assertEquals(BackupOutcome.RateLimited(3), BackupOutcome.of(ApiException(429, "rate_limited", "太频繁", 3)))
     }
 
     @Test

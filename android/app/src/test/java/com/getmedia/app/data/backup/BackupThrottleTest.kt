@@ -20,9 +20,8 @@ import org.junit.runner.RunWith
 /**
  * 429 限频**不是失败**。
  *
- * 场景：刚备份成功，用户在 10 分钟内又点"立即备份"（`force` 绕过本地窗口），服务端按每账号
- * 10 分钟 1 次回 429。正确表现是——上次成功的时间与条数一个字都不改，`dirty` 不置位，
- * 只记一个"到点之前别再说失败"的时间戳；设置页显示"刚备份过，请 10 分钟后再试"。
+ * 场景：同账号另一台手机刚完成上传，本机收到 429。应用按服务端 Retry-After 等待，
+ * 并保持上次成功的时间、条数与备份 ID。
  *
  * 旧实现把 429 当失败（`dirty = true`），状态行会变成"上次备份失败"，用户以为备份坏了。
  */
@@ -38,7 +37,7 @@ class BackupThrottleTest {
 
     private inner class RateLimitedTransport : BackupTransport {
         override suspend fun upload(body: ByteArray, appVersion: String, device: String): BackupUpload =
-            throw ApiException(429, "rate_limited", "请稍后再试")
+            throw ApiException(429, "rate_limited", "请稍后再试", retryAfterSec = 3)
 
         override suspend fun list(): List<BackupItem> = emptyList()
         override suspend fun download(backupId: String): BackupPayload = BackupPayload(ByteArray(0), null)
@@ -104,7 +103,8 @@ class BackupThrottleTest {
         awaitThrottle()
 
         val state = BackupManager.state.value
-        assertTrue("应记下解除限频的时间点", state.throttleUntilMs > System.currentTimeMillis())
+        val remainingMs = state.throttleUntilMs - System.currentTimeMillis()
+        assertTrue("应按 Retry-After 等待约 3 秒", remainingMs in 1..3_000)
         assertEquals("上次成功时间不能被改写", lastAt, state.lastAtMs)
         assertEquals("上次备份条数不能被改写", 7, state.lastTracks)
         assertEquals("备份 id 不能被清", "bkp_1", state.lastId)

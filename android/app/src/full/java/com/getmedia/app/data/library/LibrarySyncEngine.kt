@@ -385,7 +385,11 @@ class LibrarySyncEngine(
         } else {
             row.mediaType
         }
+        val archiveState = bindEditedArchive(row, item)
         return row.copy(
+            archiveState = archiveState,
+            archiveNote = if (archiveState != row.archiveState && ArchiveState.of(archiveState) == ArchiveState.UNABLE)
+                "云端已存在不同文件，请另存或确认覆盖" else row.archiveNote,
             serverId = item.id,
             serverSeq = item.updatedSeq,
             serverPage = item.page,

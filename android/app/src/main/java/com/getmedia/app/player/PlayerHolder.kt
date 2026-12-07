@@ -228,11 +228,8 @@ object PlayerHolder {
             } else {
                 player.seekTo(target, 0)
                 indexState.value = target
-                if (afterError) {
-                    // 出错后播放器可能已经进入 IDLE，必须重新 prepare 才播得动。
-                    player.prepare()
-                    player.play()
-                } else if (player.playWhenReady) player.play()
+                // prepare retains playWhenReady, including a user-initiated pause.
+                if (afterError && player.playWhenReady) player.prepare()
             }
         } finally {
             skipping = false
@@ -623,12 +620,24 @@ object PlayerHolder {
     private suspend fun applyQueue(context: Context, items: List<QueueItem>) {
         val player = get(context)
         val old = queueState.value
-        val currentId = old.getOrNull(indexState.value)?.track?.id
-        val wasPlaying = player.playWhenReady || player.isPlaying
+        if (old.map { it.track.id } == items.map { it.track.id } && player.mediaItemCount == old.size) {
+            // Download completion normally replaces a placeholder. Keep the existing timeline,
+            // position and play intent, and leave unchanged media items in the player.
+            queueState.value = items
+            items.forEachIndexed { index, item ->
+                val before = old[index]
+                if (before.path != item.path || before.playable != item.playable) {
+                    player.replaceMediaItem(index, mediaItem(item))
+                }
+            }
+            return
+        }
+        val currentId = old.getOrNull(player.currentMediaItemIndex)?.track?.id
+        val wasPlaying = player.playWhenReady
         val kept = currentId?.let { id -> items.indexOfFirst { it.track.id == id } }?.takeIf { it >= 0 }
         val newIndex = kept ?: indexState.value.coerceIn(0, items.lastIndex)
         // 当前曲还在才保留进度；它被移出列表了就从头开始，别跳到半截。
-        val position = if (kept != null && player.playbackState != Player.STATE_IDLE) player.currentPosition else 0L
+        val position = if (kept != null) player.currentPosition.coerceAtLeast(0) else 0L
         queueState.value = items
         indexState.value = newIndex
         player.setMediaItems(items.map(::mediaItem), newIndex, position)

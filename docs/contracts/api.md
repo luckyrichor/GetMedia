@@ -49,7 +49,7 @@ App ≤ 5 台、网页 ≤ 3 个。设备项：`id`、`channel`、`device`、`ap
 ## GET /account/metadata-backups · POST /account/metadata-backups
 曲库清单备份（元数据快照），免费账号可用，需登录。
 `GET`：列表，不含备份内容。返回 `backups`（各含 `id`、`bytes`、`counts`、`app_version`、`device`、`created_at`）、`total_bytes`、`keep`（普通轮转份数，当前 3，每个有效 Android 会话的最新一份另行保留）。
-`POST`：请求体是 `application/gzip` 的 JSON 快照（`v=1`），响应 `201`：`id`、`created_at`、`pruned`（本次被挤掉的旧备份 id 列表）。`Content-Type` 不是 `application/gzip` → `415`；内容不合法 → `422 backup_invalid`；超过体积或条数上限 → `413 backup_too_large`；同一账号每 10 分钟 1 次 → `429`（带 `Retry-After`；服务端在内容校验全部通过后才计数）。`X-GetMedia-App`、`X-GetMedia-Device` 两个可选头用于列表页显示。
+`POST`：请求体是 `application/gzip` 的 JSON 快照（`v=1`），响应 `201`：`id`、`created_at`、`pruned`（本次被挤掉的旧备份 id 列表）。`Content-Type` 不是 `application/gzip` → `415`；内容不合法 → `422 backup_invalid`；超过体积或条数上限 → `413 backup_too_large`；同一账号所有设备共用 10 秒上传间隔，手动与自动同规则；提前上传返回 `429`（带 `Retry-After`；格式校验失败与被限频的请求都不延长间隔）。`X-GetMedia-App`、`X-GetMedia-Device` 两个可选头用于列表页显示。
 
 ## GET /account/metadata-backups/{id} · DELETE /account/metadata-backups/{id} · DELETE /account/metadata-backups
 `GET` 返回 `application/gzip` 原始字节，响应头 `X-Backup-Sha256` 供客户端校验完整性。
@@ -79,3 +79,6 @@ App ≤ 5 台、网页 ≤ 3 个。设备项：`id`、`channel`、`device`、`ap
 - `PUT /v2/sync/device-files` 接受已认证 Android 会话报告的 `items: [{track_id,sha256}]`，替换该会话上次报告。账号内 `GET /v2/tracks/{id}/devices` 返回设备名称、核验时间及摘要是否匹配，无本机路径或可直接访问设备文件的地址。
 - `GET /v2/tracks/{id}/history` 列出仍有效的旧文件。用 `POST /v2/tracks/{id}/history/{revision}/restore` 带当前 `expected_seq` 恢复，保留曲目身份并生成新内容修订。网页剪辑保存遇到旧基线时，如报告 `recovery_available`，可用 `POST /v2/trim/{job_id}/save-copy` 把产物保存为新条目。文件最长保留七天，并受配额约束。
 - `GETMEDIA_TYPED_LIBRARY` 控制能否新建同来源的第二种类型，默认关闭。关闭后兼容 API 仍读取、维护已经产生的双类型条目。
+
+- `POST /v2/tracks/{id}/archive?expected_seq=<seq>` 将仍可读取的缓存文件转为长期存储，保留条目身份和内容摘要。文件未变时不增加内容修订。
+- Android 覆盖上传可同时发送 `expected_content_rev`。文件内容已变化会拒绝覆盖；只改标题等元数据时可继续保存文件，并保留最新云端名称。首次上传原件与标题修改可并行。媒体库里的剪辑结果存入归档池。

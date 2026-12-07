@@ -8,11 +8,11 @@ import java.io.IOException
  * 真正的"什么时候传"由 [BackupManager] 调它，不在这里碰数据库或网络。
  */
 object BackupRules {
-    /** 与服务端限频同一个窗口：10 分钟。 */
-    const val WINDOW_MS = 10 * 60_000L
+    /** 与服务端限频同一个窗口：10 秒。 */
+    const val WINDOW_MS = 10_000L
 
     /** 关键写操作后的防抖：改完立刻退出也不丢，等一下再算。 */
-    const val DEBOUNCE_MS = 30_000L
+    const val DEBOUNCE_MS = WINDOW_MS
 
     /** 进入前台先等一会儿：冷启动时库和会话都还没稳。 */
     const val FOREGROUND_DELAY_MS = 5_000L
@@ -26,7 +26,7 @@ object BackupRules {
     const val LOGIN_CHECK_DELAY_MS = 1_500L
 
     /** 前台停留时的检查周期，与限频窗口一致。 */
-    const val TICK_MS = 10 * 60_000L
+    const val TICK_MS = WINDOW_MS
 
     /**
      * 该不该继续往下走。五个触发点（进前台/退后台/前台周期/写操作防抖/用户开启）
@@ -42,17 +42,16 @@ object BackupRules {
      *   传上去只是多一份同样的清单，白占云端 3 份里的一个位置）；
      * - 服务端刚回过 429、还没到它说的那个时间点 → 不发，手动也不发：同一窗口里重试只会
      *   再吃一次 429。0.1.64 之前这条没拦，服务端计数里出现过"一个 10 分钟窗口 7 次"；
-     * - 距上次成功不足 10 分钟 → 不发，本地先拦一道，正常路径不会撞 429（`force` 跳过这一条）。
+     * - 距上次成功不足 10 秒 → 不发，本地先拦一道，正常路径不会撞 429。
      *
      * `lastId` 必须一起看：云端那份被删掉后 `lastId` 会清空、`lastHash` 还留着
      * （见 `BackupManager.reconcileLastBackup`），这时"内容一样"并不代表有备份可用，必须重传。
      */
-    fun shouldUpload(state: BackupPrefs.State, hash: String, nowMs: Long, force: Boolean = false): Boolean {
+    fun shouldUpload(state: BackupPrefs.State, hash: String, nowMs: Long): Boolean {
         if (!shouldRun(state)) return false
         if (hash == state.lastHash && state.lastId != null) return false
         // 限频窗口是服务端说了算的，本地别自作主张重试。
         if (nowMs < state.throttleUntilMs) return false
-        if (force) return true
         return nowMs - state.lastAtMs >= WINDOW_MS
     }
 }
@@ -62,7 +61,7 @@ sealed interface BackupOutcome {
     data class Done(val id: String, val pruned: List<String>) : BackupOutcome
 
     /** 429：静默，等下一个窗口。 */
-    data object RateLimited : BackupOutcome
+    data class RateLimited(val retryAfterSec: Int?) : BackupOutcome
 
     /** 413：设置页常驻「备份已停用：库太大」。 */
     data object TooLarge : BackupOutcome
@@ -86,7 +85,7 @@ sealed interface BackupOutcome {
                 422 -> Invalid(error.message)
                 404 -> Unsupported
                 401 -> Unauthorized
-                429 -> RateLimited
+                429 -> RateLimited(error.retryAfterSec)
                 else -> Failed(error.message)
             }
             is IOException -> Failed("网络不可用")

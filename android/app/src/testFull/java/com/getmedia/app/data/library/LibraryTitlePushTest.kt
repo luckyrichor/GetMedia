@@ -171,6 +171,19 @@ class LibraryTitlePushTest {
         assertEquals(SyncState.SYNCED.name, row.syncState)
     }
 
+    @Test fun completedBinaryUploadDoesNotConflictWithRename() = runBlocking {
+        val track = bound()
+        db.trackDao().upsertAll(listOf(track))
+        rename(track, "上传中改名")
+        val upload = cloud(10, "服务器标题").copy(storage = "archive", hasFile = true)
+        val transport = FakeWrite(detail = upload, patched = upload.copy(updatedSeq = 11, title = "上传中改名"))
+        val result = LibraryTitlePush(db, transport, account).push()
+        assertEquals(1, result.pushed)
+        assertEquals(0, result.conflicts)
+        assertEquals(listOf(Triple(501L, "上传中改名", 10L)), transport.patches)
+        assertEquals("上传中改名", db.trackDao().byId(track.id)?.title)
+    }
+
     @Test fun serverWinsWhenItChangedAfterTheDraftBase() = runBlocking {
         val t = bound()
         db.trackDao().upsertAll(listOf(t))

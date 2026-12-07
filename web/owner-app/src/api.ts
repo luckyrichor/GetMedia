@@ -1201,6 +1201,8 @@ export const ownerApi = {
   trackDevices: (id: number) => api.request<{ devices: {
     device: string; checked_at: number; content_matches: boolean | null;
   }[] }>('GET', `/v2/tracks/${id}/devices`),
+  archiveTrack: (id: number, seq: number) =>
+    api.request<Track>('POST', `/v2/tracks/${id}/archive?expected_seq=${seq}`),
   dropFile: (id: number, seq: number) => api.request<Track>('DELETE', `/v2/tracks/${id}/file?expected_seq=${seq}`),
   deleteTrack: (id: number, seq: number) =>
     api.request<{ ok: boolean; id: number; deleted: boolean }>('DELETE', `/v2/tracks/${id}?expected_seq=${seq}`),

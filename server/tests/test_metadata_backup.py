@@ -1,8 +1,8 @@
 """曲库清单备份（元数据快照）的服务端行为。
 
 重点覆盖三件容易出错的事：
-- 校验顺序：格式错的请求不能占掉 10 分钟配额；
-- 限频与保留：每账号每 10 分钟 1 次、有效设备最新一份外加最近 3 份；
+- 校验顺序：格式错的请求不能占掉 10 秒配额；
+- 限频与保留：每账号每 10 秒 1 次、有效设备最新一份外加最近 3 份；
 - 隐私边界：备份按账号隔离，注销即刻删除。
 """
 from __future__ import annotations
@@ -198,23 +198,20 @@ def test_upload_rate_limited_per_account(user):
     assert upload(env, other, gz(snapshot())).status_code == 201
 
 
-def test_rejected_request_does_not_extend_window(user):
-    """被拒的那次只加计数，不推迟窗口：+300 仍是 429，到 +600 必须放行。
-
-    窗口锚在绝对时间网格上（`ratelimit._window`），被拒绝的请求计进当窗但不改变边界；
-    若哪天改成"首次请求 + 600"或"被拒就顺延"，这条会先红。
-    """
+def test_account_cooldown_is_shared_and_never_extended_by_rejections(user):
     env, token = user
-    # 时钟先对齐到 600 秒网格：前提写明确，换初始时间也不会让用例随相位漂移
-    env.clock.t = (int(env.clock()) // 600) * 600
-
-    assert upload(env, token, gz(snapshot())).status_code == 201          # t0
-    env.clock.advance(300)
-    assert upload(env, token, gz(snapshot())).status_code == 429          # t0+300
-    env.clock.advance(300)                                                # t0+600
-    # 内容换一下：完全相同的快照会走 sha256 去重（201 + duplicate），
-    # 那样这条就分不清"窗口放行"还是"去重返回"，测不到原本的意图
-    assert upload(env, token, gz(snapshot(tracks=[track(title="新内容")]))).status_code == 201
+    second_phone = login(env, device="Phone B").json()["session"]["token"]
+    # The old fixed-window limiter would allow a second upload at this wall-clock boundary.
+    env.clock.t = (int(env.clock()) // 10) * 10 + 9
+    assert upload(env, token, gz(snapshot())).status_code == 201
+    env.clock.advance(1)
+    blocked = upload(env, second_phone, gz(snapshot()))
+    assert blocked.status_code == 429 and blocked.headers["retry-after"] == "9"
+    env.clock.advance(8)
+    blocked = upload(env, token, gz(snapshot()))
+    assert blocked.status_code == 429 and blocked.headers["retry-after"] == "1"
+    env.clock.advance(1)
+    assert upload(env, second_phone, gz(snapshot())).status_code == 201
 
 
 def test_keeps_latest_device_backup_plus_three_ordinary(user):
@@ -226,7 +223,7 @@ def test_keeps_latest_device_backup_plus_three_ordinary(user):
         r = upload(env, token, gz(snapshot(tracks=[track(title=f"标题{i}")])))
         assert r.status_code == 201, r.text
         ids.append(r.json()["id"])
-        env.clock.advance(600)
+        env.clock.advance(10)
 
     listed = env.client.get(URL, headers=hdr(token)).json()
     assert [b["id"] for b in listed["backups"]] == list(reversed(ids[1:]))
@@ -248,7 +245,7 @@ def test_identical_payload_is_deduped(user):
     assert first.status_code == 201
     assert first.json()["duplicate"] is not True
 
-    env.clock.advance(600)      # 过了限频窗口，这次不会被 429 挡住
+    env.clock.advance(10)      # 过了限频窗口，这次不会被 429 挡住
     again = upload(env, token, body, **{"X-GetMedia-Device": "PhoneB"})
     assert again.status_code == 201
     assert again.json()["id"] == first.json()["id"]      # 返回已有那一行，不新建
@@ -260,7 +257,7 @@ def test_identical_payload_is_deduped(user):
     assert listed["backups"][0]["device"] == "PhoneA"    # 保留第一份的机型，不覆盖
 
     # 内容变了一点就是新的一份
-    env.clock.advance(600)
+    env.clock.advance(10)
     changed = upload(env, token, gz(snapshot(tracks=[track(title="换了名字")])))
     assert changed.status_code == 201
     assert changed.json()["id"] != first.json()["id"]
@@ -279,7 +276,7 @@ def test_same_content_with_new_timestamp_is_deduped(user):
     assert first.status_code == 201
     assert first.json()["duplicate"] is not True
 
-    env.clock.advance(600)
+    env.clock.advance(10)
     again = upload(env, token, gz(snapshot(generated_at=1731912999, app_version="0.1.65")))
     assert again.status_code == 201
     assert again.json()["id"] == first.json()["id"]
@@ -299,14 +296,14 @@ def test_file_attributes_do_not_create_a_second_backup(user):
 
     first = upload(env, token, gz(cloud))
     assert first.status_code == 201
-    env.clock.advance(600)
+    env.clock.advance(10)
     again = upload(env, token, gz(downloaded))
     assert again.status_code == 201
     assert again.json()["id"] == first.json()["id"]
     assert again.json()["duplicate"] is True
 
     # 真正的内容变化照样是新的一份
-    env.clock.advance(600)
+    env.clock.advance(10)
     changed = upload(env, token, gz(snapshot(tracks=[track(title="换了名字", bytes=1800086)])))
     assert changed.json()["id"] != first.json()["id"]
 
@@ -320,7 +317,7 @@ def test_legacy_rows_without_content_hash_are_backfilled(user):
     with env.app.state.engine.begin() as c:
         c.execute(text("UPDATE metadata_backups SET content_hash=NULL"))
 
-    env.clock.advance(600)
+    env.clock.advance(10)
     again = upload(env, token, gz(snapshot(generated_at=1731912999)))
     assert again.status_code == 201
     assert again.json()["id"] == first.json()["id"]
@@ -341,7 +338,7 @@ def test_delete_one(user):
 def test_delete_all(user):
     env, token = user
     upload(env, token, gz(snapshot()))
-    env.clock.advance(600)
+    env.clock.advance(10)
     # 内容要变：同一份快照会被 sha256 去重成一行，deleted 就只有 1
     upload(env, token, gz(snapshot(tracks=[track(title="另一份")])))
     r = env.client.delete(URL, headers=hdr(token))
@@ -405,12 +402,12 @@ def test_two_phones_keep_independent_latest_snapshots(user):
     second = login(env, device="Second phone").json()["session"]["token"]
     initial = gz(snapshot())
     first_id = upload(env, first, initial).json()["id"]
-    env.clock.advance(601)
+    env.clock.advance(10)
     second_id = upload(env, second, initial).json()["id"]
     assert second_id != first_id
 
     for i in range(5):
-        env.clock.advance(601)
+        env.clock.advance(10)
         response = upload(env, second, gz(snapshot(tracks=[track(title=f"edit {i}")])))
         assert response.status_code == 201
 

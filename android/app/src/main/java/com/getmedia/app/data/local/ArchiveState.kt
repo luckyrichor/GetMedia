@@ -32,6 +32,10 @@ enum class ArchiveState {
         fun replacementSeq(state: String): Long? =
             state.substringAfter(':', "").toLongOrNull()?.takeIf { it > 0 }
 
-        fun replacing(seq: Long): String = "${PENDING.name}:$seq"
+        fun replacementContentRev(state: String): Long? =
+            state.split(':').getOrNull(2)?.toLongOrNull()
+
+        fun replacing(seq: Long, contentRev: Long? = null): String =
+            "${PENDING.name}:$seq" + (contentRev?.let { ":$it" } ?: "")
     }
 }

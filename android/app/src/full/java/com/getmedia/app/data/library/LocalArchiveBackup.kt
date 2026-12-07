@@ -40,7 +40,7 @@ class LocalArchiveBackup(
 
     private val dao get() = db.trackDao()
 
-    suspend fun run(): Summary {
+    suspend fun run(onlyTrackId: Long? = null): Summary {
         val evicted = markEvicted()
         var uploaded = 0
         var failed = 0
@@ -49,7 +49,7 @@ class LocalArchiveBackup(
         var reason = ""
 
         val now = nowMs()
-        val batch = dao.allVisible(account).filter { pending(it, now) }.sortedBy { it.addedAtMs }
+        val batch = dao.allVisible(account).filter { (onlyTrackId == null || it.id == onlyTrackId) && pending(it, now) }.sortedBy { it.addedAtMs }
         for (track in batch) {
             val file = track.localPath?.let(::File)?.takeIf { it.isFile && it.length() > 0 } ?: continue
             // 进度条的起止都放在这一条上：批量备份是串行的，同一时刻只有一条在传。
@@ -61,7 +61,9 @@ class LocalArchiveBackup(
                 val remote = if (seq == null) {
                     transport.uploadFile(track.serverId!!, file, progress)
                 } else {
-                    transport.replaceFile(track.serverId!!, file, seq, track.title, track.durationSec, progress)
+                    val rev = ArchiveState.replacementContentRev(track.archiveState)
+                    if (rev == null) transport.replaceFile(track.serverId!!, file, seq, track.title, track.durationSec, progress)
+                    else transport.replaceRevision(track.serverId!!, file, seq, rev, track.title, track.durationSec, progress)
                 }
                 if (seq != null && (track.audioSha256 == null || remote.fileSha256 != track.audioSha256)) {
                     markUnable(track, "云端文件校验失败，已保留本机剪辑文件")
@@ -151,11 +153,11 @@ class LocalArchiveBackup(
                 serverEntryUuid = cloud.entryUuid ?: row.serverEntryUuid,
                 serverContentRev = cloud.contentRev ?: row.serverContentRev,
                 serverContentSha256 = cloud.contentSha256 ?: row.serverContentSha256,
-                serverMetaRev = cloud.metaRev ?: row.serverMetaRev,
+                serverMetaRev = if (cloud.updatedSeq >= (row.serverSeq ?: 0L)) cloud.metaRev ?: row.serverMetaRev else row.serverMetaRev,
                 localContentRev = cloud.contentRev ?: row.localContentRev,
                 // 服务器侧刚写完，存储类型与版本都以它回的为准
                 serverStorage = cloud.storage.ifBlank { "archive" },
-                serverSeq = cloud.updatedSeq.takeIf { it > 0 } ?: row.serverSeq,
+                serverSeq = maxOf(cloud.updatedSeq, row.serverSeq ?: 0),
                 serverUpdatedAtMs = (cloud.updatedAtSec * 1000).takeIf { it > 0 } ?: row.serverUpdatedAtMs,
             ),
         )
@@ -179,8 +181,8 @@ class LocalArchiveBackup(
         val row = pendingRow(track) ?: return@withTransaction
         dao.updateExisting(
             row.copy(
-                archiveState = ArchiveState.replacementSeq(row.archiveState)?.let { "${ArchiveState.UNABLE.name}:$it" }
-                    ?: ArchiveState.UNABLE.name,
+                archiveState = row.archiveState.replaceBefore(':', ArchiveState.UNABLE.name)
+                    .takeIf { ':' in row.archiveState } ?: ArchiveState.UNABLE.name,
                 archiveNextAt = 0,
                 archiveNote = reason,
             ),

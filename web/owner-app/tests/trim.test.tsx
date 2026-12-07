@@ -251,7 +251,7 @@ describe('剪辑弹窗', () => {
     expect(posted()[0]).toMatchObject({ mode: 'overwrite', expected_seq: 1 });
   });
 
-  test('仅元数据（服务器没文件）：只能另存，覆盖那一项是灰的', async () => {
+  test('仅元数据且有来源链接时可以剪辑并覆盖', async () => {
     server(ownerRoutes({
       [LIST]: {
         json: {
@@ -269,8 +269,8 @@ describe('剪辑弹窗', () => {
 
     const wrap = Array.from(document.querySelectorAll('.trim-radio'))
       .find((l) => (l.textContent || '').includes('覆盖原文件'))!;
-    expect(wrap.className).toContain('off');
-    expect((wrap.querySelector('input') as HTMLInputElement).disabled).toBe(true);
+    expect(wrap.className).not.toContain('off');
+    expect((wrap.querySelector('input') as HTMLInputElement).disabled).toBe(false);
     // 时长还是从条目元数据里拿的（204 秒），时间轴照样能用
     await until(() => dialogText().includes('片段 1'));
     expect(timeInput('第几段终点').value).toBe('03:24.000');

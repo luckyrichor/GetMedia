@@ -53,11 +53,12 @@ object LibrarySyncRunner {
     private const val LOCAL_CHANGE_RETRIES = 4
     private const val LOCAL_CHANGE_RETRY_MS = 5_000L
 
-    /** 前台轮询间隔：让"另一台设备改了"在这台上最多一分钟就能看到。 */
-    private const val POLL_INTERVAL_MS = 60_000L
+    /** 前台轮询间隔：及时显示另一台设备的改名。 */
+    private const val POLL_INTERVAL_MS = 15_000L
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val mutex = Mutex()
+    private val titleMutex = Mutex()
     private val prompt = LibraryUploadPrompt()
     private val removedPrompt = LibraryRemovedPrompt()
 
@@ -125,6 +126,23 @@ object LibrarySyncRunner {
             repeat(LOCAL_CHANGE_RETRIES) { attempt ->
                 if (run(app)) return@launch
                 if (attempt < LOCAL_CHANGE_RETRIES - 1) delay(LOCAL_CHANGE_RETRY_MS)
+            }
+        }
+    }
+
+    fun onTitleChange(context: Context) {
+        val app = prime(context)
+        val session = SessionStore.current.value ?: return
+        val token = syncToken(session, LibrarySyncPrefs(app))
+        scope.launch {
+            titleMutex.withLock {
+                if (token() != null) {
+                    val db = AppDatabase.get(app)
+                    val result = LibraryTitlePush(db, LibrarySyncClient(token = token), session.loginName,
+                        valid = { token() != null }).push()
+                    if (result.conflicts > 0) note(db, session.loginName, "${result.conflicts} 项改名与云端冲突")
+                    if (result.stopped != null) onLocalChange(app)
+                }
             }
         }
     }
@@ -484,7 +502,9 @@ object LibrarySyncRunner {
                         note(db, acc, "${pulled.detached} 项云端已不存在，已重新排入「上传本机新增」")
                     }
                     // ④ 标题草稿条件 PATCH（拉取之后，以最新服务器版本为准）
-                    val titles = LibraryTitlePush(db, client, acc, valid = { token() != null }).push()
+                    val titles = titleMutex.withLock {
+                        LibraryTitlePush(db, client, acc, valid = { token() != null }).push()
+                    }
                     if (titles.conflicts > 0) {
                         note(db, acc, "${titles.conflicts} 项改名与云端冲突，已改用云端标题")
                     }
@@ -532,6 +552,9 @@ object LibrarySyncRunner {
             // ⑧ 本机导入的文件补传到归档：必须放在元数据上传之后（要 serverId 才能挂文件），
             // 所以独立一轮，不塞进 round 里。失败按各自的退避/冷却自己重试，不拖累这一轮。
             if (token() != null) {
+                titleMutex.withLock {
+                    LibraryTitlePush(db, client, account, valid = { token() != null }).push()
+                }
                 backupLocalFiles(db, client, account)
                 val device = session.deviceId
                 val now = System.currentTimeMillis()
@@ -677,6 +700,47 @@ object LibrarySyncRunner {
                     row.copy(title = row.confirmedTitle ?: row.title, localTitleOverride = null),
                 )
             }
+        }
+    }
+
+    suspend fun uploadEdited(context: Context, track: com.getmedia.app.data.local.TrackEntity, overwrite: Boolean) {
+        val session = SessionStore.current.value ?: error("请先登录")
+        val account = session.loginName
+        val token = syncToken(session, LibrarySyncPrefs(context), manual = true)
+        mutex.withLock {
+            check(token() != null) { "当前账号不能上传文件" }
+            val db = AppDatabase.get(context)
+            val dao = db.trackDao()
+            val client = LibrarySyncClient(token = token)
+            var row = dao.byId(track.id) ?: error("本机条目已删除")
+            check(row.accountKey == account && row.locallyEdited &&
+                row.localPath?.let { java.io.File(it).isFile } == true) { "找不到本机剪辑文件" }
+            check(row.localPath == track.localPath) { "本机文件已变化，请重新打开条目" }
+            if (row.serverId == null) {
+                dao.updateExisting(row.copy(archiveState = ArchiveState.PENDING.name, archiveNextAt = 0, archiveNote = null))
+                LibraryUploader(db, client, account, allowCandidate = { it == row.id }).upload()
+                row = dao.byId(row.id) ?: error("本机条目已删除")
+            }
+            val remote = client.detail(row.serverId ?: error("云端条目尚未登记，请稍后重试"))
+            check(!remote.deleted) { "云端条目已删除，请另存为新文件" }
+            val same = row.audioSha256 != null && row.audioSha256 == remote.contentSha256
+            val recordedRev = ArchiveState.replacementContentRev(row.archiveState)
+            val unchanged = recordedRev != null && recordedRev == remote.contentRev
+            check(same || unchanged || (remote.contentRev == 0L && !remote.hasFile) ||
+                (overwrite && (track.serverContentRev == remote.contentRev) &&
+                    (track.serverSeq == remote.updatedSeq || track.serverContentRev != null))) {
+                "云端已有不同文件，请另存或刷新后确认覆盖"
+            }
+            db.withTransaction {
+                val latest = dao.byId(row.id) ?: error("本机条目已删除")
+                check(latest.localPath == row.localPath && latest.accountKey == account) { "本机文件已变化" }
+                dao.updateExisting(latest.copy(
+                    archiveState = ArchiveState.replacing(remote.updatedSeq, remote.contentRev),
+                    archiveTries = 0, archiveNextAt = 0, archiveNote = null,
+                ))
+            }
+            val result = LocalArchiveBackup(db, client, account).run(row.id)
+            check(result.uploaded == 1) { dao.byId(row.id)?.archiveNote ?: "上传尚未完成，请稍后重试" }
         }
     }
 

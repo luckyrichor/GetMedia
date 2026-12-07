@@ -699,7 +699,8 @@ class MediaStore:
     def attach_file(self, user_id: str, track_id: int, *, storage: str, filename: str,
                     nbytes: int, sha256: str, ttl_seconds: int | None = None,
                     expected_seq: int | None = None,
-                    duration_sec: float | None = None, title: str | None = None) -> dict:
+                    duration_sec: float | None = None, title: str | None = None,
+                    initial_content_rev: int | None = None) -> dict:
         now = self.now()
         expires = now + ttl_seconds if (storage == "cache" and ttl_seconds) else None
         if storage == "cache" and expires is None:
@@ -710,6 +711,8 @@ class MediaStore:
         with self.engine.begin() as c:
             seq = self._next_seq(c)
             condition = " AND deleted=0 AND updated_seq=:expected" if expected_seq is not None else ""
+            if initial_content_rev is not None:
+                condition = " AND deleted=0 AND content_rev=:content AND NOT (storage='archive' AND media_path IS NOT NULL)"
             updated = c.execute(text("UPDATE tracks SET storage=:st, media_path=:p, bytes=:b, sha256=:h,"
                            " content_rev=content_rev+CASE WHEN content_sha256 IS :h THEN 0 ELSE 1 END,"
                            " content_sha256=:h, removed_state=NULL,"
@@ -719,14 +722,15 @@ class MediaStore:
                            " WHERE id=:i AND user_id=:u" + condition),
                       {"st": storage, "p": filename, "b": nbytes, "h": sha256, "e": expires,
                        "s": seq, "n": now, "i": track_id, "u": user_id, "expected": expected_seq,
-                       "d": duration_sec, "title": title})
-            if expected_seq is not None and updated.rowcount != 1:
+                       "d": duration_sec, "title": title, "content": initial_content_rev})
+            if (expected_seq is not None or initial_content_rev is not None) and updated.rowcount != 1:
                 raise MediaError("target_changed", "原条目已变更，请重新打开", 409)
         return self.get(user_id, track_id, include_deleted=True)
 
     def save_upload(self, user_id: str, track_id: int, *, ext: str,
                     chunks: Iterable[bytes], expected_seq: int | None = None,
-                    title: str | None = None, duration_sec: float | None = None) -> dict:
+                    title: str | None = None, duration_sec: float | None = None,
+                    expected_content_rev: int | None = None) -> dict:
         """手机上传某条目的原件，落到 ``archive`` 并记账（``platform=local`` 专用）。
 
         顺序是"先落临时文件、再腾地方、最后原子改名"：
@@ -758,16 +762,20 @@ class MediaStore:
             if size <= 0:
                 raise MediaError("empty_file", "上传的文件是空的", 400)
             if expected_seq is not None:
-                if track.get("sha256") == digest.hexdigest() and self.file_for(user_id, track_id) and (
+                track = self.get(user_id, track_id, include_file_hash=True)
+                if track["storage"] == "archive" and track.get("sha256") == digest.hexdigest() and self.file_for(user_id, track_id) and (
                     title is None or track["title"] == title
                 ):
                     return track
-                if track["updated_seq"] != expected_seq:
+                compatible = (track["updated_seq"] == expected_seq if expected_content_rev is None
+                              else track["content_rev"] == expected_content_rev)
+                if not compatible:
                     raise MediaError("track_version_conflict", "云端条目已变化，本机文件已保留", 412,
                                      extra={"track": track})
                 return self.replace_track_file(
                     user_id, track_id, part, storage="archive", extension=ext, size=size,
-                    digest=digest.hexdigest(), expected_seq=expected_seq, title=title, duration_sec=duration_sec,
+                    digest=digest.hexdigest(), expected_seq=track["updated_seq"],
+                    title=title if track["updated_seq"] == expected_seq else None, duration_sec=duration_sec,
                 )
             self.ensure_room("archive", size)
             filename = f"{track_id}-{uuid4().hex}.{ext}"
@@ -775,7 +783,7 @@ class MediaStore:
             part.replace(dest / filename)
             try:
                 return self.attach_file(user_id, track_id, storage="archive", filename=filename,
-                                        nbytes=size, sha256=digest.hexdigest(), expected_seq=track["updated_seq"])
+                                        nbytes=size, sha256=digest.hexdigest(), initial_content_rev=track["content_rev"])
             except Exception:
                 (dest / filename).unlink(missing_ok=True)
                 raise
@@ -882,7 +890,8 @@ class MediaStore:
 
     def replace_track_file(self, user_id: str, track_id: int, staged: Path, *, storage: str,
                            extension: str, size: int, digest: str, expected_seq: int,
-                           title: str | None = None, duration_sec: float | None = None) -> dict:
+                           title: str | None = None, duration_sec: float | None = None,
+                           keep_history: bool = True) -> dict:
         current = self.get(user_id, track_id)
         if current["updated_seq"] != expected_seq:
             raise MediaError("track_version_conflict", "云端条目已变化，请重新打开", 412,
@@ -891,7 +900,7 @@ class MediaStore:
         self.replacement_room(storage, size)
         target = self.dir_for(storage) / f"{track_id}-{uuid4().hex}.{extension}"
         target.parent.mkdir(parents=True, exist_ok=True)
-        saved = self.preserve_edit_file(current["storage"], old.path, owner=user_id) if old else None
+        saved = self.preserve_edit_file(current["storage"], old.path, owner=user_id) if old and keep_history else None
         try:
             self.stage_edit_file(staged, target)
             result = self.attach_file(user_id, track_id, storage=storage, filename=target.name, nbytes=size,
@@ -907,6 +916,25 @@ class MediaStore:
         if old:
             self._unlink(self.dir_for(current["storage"]), old.path.name)
         return result
+
+    def archive_cached_file(self, user_id: str, track_id: int, expected_seq: int) -> dict:
+        track = self.get(user_id, track_id, include_file_hash=True)
+        if track["storage"] == "archive" and track["has_file"]:
+            return track
+        if track["storage"] != "cache":
+            raise MediaError("no_cached_file", "当前没有可转存的缓存文件", 409)
+        cached = self.file_for(user_id, track_id)
+        if cached is None:
+            raise MediaError("no_cached_file", "缓存文件已过期或不存在", 409)
+        with cached.path.open("rb") as stream:
+            digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        if track.get("sha256") and track["sha256"] != digest:
+            raise MediaError("file_changed", "缓存文件校验失败", 409)
+        return self.replace_track_file(
+            user_id, track_id, cached.path, storage="archive",
+            extension=cached.path.suffix.lstrip("."), size=cached.path.stat().st_size,
+            digest=digest, expected_seq=expected_seq, keep_history=False,
+        )
 
     def touch(self, track_id: int) -> None:
         with self.engine.begin() as c:

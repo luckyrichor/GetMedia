@@ -226,11 +226,11 @@ private fun statusText(state: BackupManager.UiState): String = when {
     state.unsupported -> "服务器暂不支持备份，稍后会自动再试"
     state.busy -> "正在备份…"
     // 限频不是失败：上一次成功的记录还在，这里只提示"等一会儿"，不覆盖上次时间
-    state.throttleUntilMs > 0 -> "刚备份过，请 10 分钟后再试"
+    state.throttleUntilMs > 0 -> "刚备份过，请稍后再试"
     // 真的失败了：带上原因，别只说一句"失败"让人猜
     state.dirty -> state.lastError?.let { "上次备份失败（$it），会自动重试" }
         ?: "上次备份失败，会自动重试"
-    // 内容变了、只差 10 分钟窗口：这不是失败，别用红字吓人（0.1.58）
+    // 内容变了、只差 10 秒窗口：这不是失败，别用红字吓人（0.1.58）
     state.pendingMs > 0 -> "有改动待备份，稍后自动上传"
     state.lastAtMs > 0 -> "上次备份：${state.lastTracks} 个 · ${formatBackupTime(state.lastAtMs)}"
     else -> "还没备份过"

@@ -65,6 +65,9 @@ interface LocalFileUploadTransport {
     ): CloudTrack
     suspend fun replaceFile(trackId: Long, file: File, seq: Long, title: String, durationSec: Double?,
                             onProgress: (sent: Long, total: Long) -> Unit): CloudTrack
+    suspend fun replaceRevision(trackId: Long, file: File, seq: Long, contentRev: Long, title: String, durationSec: Double?,
+                                onProgress: (sent: Long, total: Long) -> Unit): CloudTrack =
+        replaceFile(trackId, file, seq, title, durationSec, onProgress)
 
 }
 
@@ -214,8 +217,13 @@ class LibrarySyncClient(
                                      onProgress: (sent: Long, total: Long) -> Unit): CloudTrack =
         writeFile(trackId, file, onProgress, seq, title, durationSec)
 
+    override suspend fun replaceRevision(trackId: Long, file: File, seq: Long, contentRev: Long,
+                                         title: String, durationSec: Double?,
+                                         onProgress: (sent: Long, total: Long) -> Unit): CloudTrack =
+        writeFile(trackId, file, onProgress, seq, title, durationSec, contentRev)
+
     private suspend fun writeFile(trackId: Long, file: File, onProgress: (Long, Long) -> Unit,
-                                  seq: Long? = null, title: String? = null, durationSec: Double? = null): CloudTrack =
+                                  seq: Long? = null, title: String? = null, durationSec: Double? = null, contentRev: Long? = null): CloudTrack =
         withContext(Dispatchers.IO) {
         // 文件名只用来给后缀：服务端会自己生成 uuid 前缀的落盘名，不看这里的名字
         val size = file.length()
@@ -226,6 +234,7 @@ class LibrarySyncClient(
         val url = (base + PATH + "/" + trackId + "/file").toHttpUrl().newBuilder()
         if (seq != null) {
             url.addQueryParameter("expected_seq", seq.toString())
+            contentRev?.let { url.addQueryParameter("expected_content_rev", it.toString()) }
             title?.take(200)?.let { url.addQueryParameter("title", it) }
             durationSec?.takeIf { it > 0 }?.let { url.addQueryParameter("duration_sec", it.toString()) }
         }

@@ -37,6 +37,7 @@ export interface TrimTarget {
   durationSec: number | null;
   /** 服务器上有没有文件。没有 = 只能另存，而且时间轴画不出波形。 */
   hasFile: boolean;
+  canResolveSource?: boolean;
   /** 置顶条目。逐个改名时置顶不占序号，那个位置改成「置顶」两个字
    *  （跟创作者页作品序号的算法一致：序号只数普通条目，所以不会跳号）。 */
   pinned?: boolean;
@@ -135,7 +136,7 @@ function TrimBody({ targets, first, onClose, onDone }: {
   onDone: (msg: string) => void;
 }) {
   const single = targets.length === 1;
-  const canOverwrite = targets.every((t) => t.hasFile);
+  const canOverwrite = targets.every((t) => t.hasFile || t.canResolveSource);
   const isVideo = first.mediaType === 'video';
   const noun = isVideo ? '视频' : '音频';
   /** 有没有东西可播：服务器有文件，或者批量任务能现取原件。仅元数据的曲目流不出来。 */
@@ -1008,7 +1009,7 @@ function TrimBody({ targets, first, onClose, onDone }: {
               另存为新文件
             </label>
             <label class={canOverwrite ? 'trim-radio' : 'trim-radio off'}
-                   title={canOverwrite ? '' : '这些条目在服务器上没有文件（仅元数据），只能另存'}>
+                   title={canOverwrite ? '' : '部分条目没有可供覆盖剪辑的文件或来源链接'}>
               <input type="radio" name="trim-mode" checked={mode === 'overwrite'}
                      disabled={!canOverwrite} onChange={() => switchMode('overwrite')} />
               覆盖原文件

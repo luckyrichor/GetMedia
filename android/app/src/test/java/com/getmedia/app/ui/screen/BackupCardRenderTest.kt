@@ -118,7 +118,7 @@ class BackupCardRenderTest {
     fun throttledShowsWaitHintInsteadOfFailure() {
         render(normal.copy(throttleUntilMs = System.currentTimeMillis() + 600_000))
         saveShot("backup-light-throttled")
-        rule.onNodeWithText("刚备份过，请 10 分钟后再试").assertIsDisplayed()
+        rule.onNodeWithText("刚备份过，请稍后再试").assertIsDisplayed()
         rule.onAllNodesWithText("上次备份失败", substring = true).assertCountEquals(0)
     }
 

@@ -62,10 +62,22 @@ internal fun editSyncState(edited: TrackEntity, original: TrackEntity, overwrite
             archiveState = ArchiveState.PENDING.name, archiveTries = 0, archiveNextAt = 0, archiveNote = null,
         )
     }
+    if (!original.hasPendingFileEdit() && original.hasCloudRevisionToDownload()) {
+        return edited.copy(
+            archiveState = ArchiveState.UNABLE.name, archiveTries = 0, archiveNextAt = 0,
+            archiveNote = "云端已有新版，请另存或确认覆盖",
+        )
+    }
     val seq = ArchiveState.replacementSeq(original.archiveState) ?: original.serverSeq
-    if (original.serverId == null || seq == null || seq <= 0) return edited
+    if (original.serverId == null || seq == null || seq <= 0) {
+        return edited.copy(archiveState = ArchiveState.PENDING.name, archiveTries = 0,
+            archiveNextAt = 0, archiveNote = null)
+    }
     return edited.copy(
-        pendingTitle = null, pendingTitleBaseSeq = null, pendingTitleGen = null,
-        archiveState = ArchiveState.replacing(seq), archiveTries = 0, archiveNextAt = 0, archiveNote = null,
+        pendingTitle = edited.title.takeIf { it != original.confirmedTitle },
+        pendingTitleBaseSeq = seq.takeIf { edited.title != original.confirmedTitle },
+        pendingTitleGen = edited.updatedAtMs.takeIf { edited.title != original.confirmedTitle },
+        archiveState = ArchiveState.replacing(seq,
+            ArchiveState.replacementContentRev(original.archiveState) ?: original.localContentRev ?: original.serverContentRev), archiveTries = 0, archiveNextAt = 0, archiveNote = null,
     )
 }

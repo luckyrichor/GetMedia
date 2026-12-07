@@ -949,3 +949,40 @@ def test_two_phone_sessions_overwrite_from_same_version_only_one_wins(menv):
     assert store.prune_edit_history() == 1
     assert list(history.iterdir()) == []
     assert menv.client.get(f"/v2/media/{tid}", headers=phone_b).content == b"first edit"
+
+
+def test_rename_during_initial_archive_does_not_lose_name_or_bytes(menv):
+    env = menv
+    track = env.client.post("/v2/tracks", headers=hdr(env.token), json={
+        "media_type": "audio", "platform": "local", "video_id": "upload-rename",
+        "page": 1, "title": "原来的标题",
+    }).json()["track"]
+    store = env.app.state.media
+
+    def chunks():
+        yield b"begin audio "
+        response = env.client.patch(f"/v2/tracks/{track['id']}", headers=hdr(env.token), json={"title": "上传中改名"})
+        assert response.status_code == 200
+        visible = env.client.get("/v2/sync", headers=hdr(env.token)).json()["items"]
+        assert any(row["title"] == "上传中改名" and not row["has_file"] for row in visible)
+        yield b"finish audio"
+
+    user_id = env.client.get("/account/me", headers=hdr(env.token)).json()["id"]
+    row = store.save_upload(user_id, track["id"], ext="mp3", chunks=chunks())
+    assert row["title"] == "上传中改名" and row["storage"] == "archive"
+    assert store.file_for(user_id, track["id"]).path.read_bytes() == b"begin audio finish audio"
+
+
+def test_promote_cache_preserves_track_and_content_revision(menv):
+    before = _one_track(menv, storage="cache")
+    tid = before["id"]
+    url = f"/v2/tracks/{tid}/archive"
+    response = menv.client.post(url, headers=hdr(menv.token), params={"expected_seq": before["updated_seq"]})
+    assert response.status_code == 200, response.text
+    after = response.json()
+    assert after["id"] == tid and after["storage"] == "archive"
+    assert after["cache_expires_at"] is None
+    assert after["title"] == before["title"] and after["content_rev"] == before["content_rev"]
+    assert after["content_sha256"] == before["content_sha256"]
+    assert menv.client.post(url, headers=hdr(menv.token),
+                            params={"expected_seq": before["updated_seq"]}).json()["id"] == tid

@@ -19,7 +19,7 @@ import org.junit.runner.RunWith
 import java.io.IOException
 
 /**
- * 「内容变了、只差 10 分钟窗口」**不是失败**。
+ * 「内容变了、只差 10 秒窗口」**不是失败**。
  *
  * 以前这一种情况也写 `dirty`，卡片一律显示「上次备份失败，将在下次打开时重试」，
  * 于是用户刚删完一首歌就看到红字"失败"，点「立即备份」又好了——反馈里的
@@ -101,8 +101,17 @@ class BackupPendingWindowTest {
     }
 
     @Test
-    fun insideWindowMarksPendingNotFailed() {
-        val lastAt = System.currentTimeMillis() - 60_000     // 1 分钟前刚成功过
+    fun automaticUploadWaitsForTheSharedInterval() {
+        assertPendingDuringCooldown(manual = false)
+    }
+
+    @Test
+    fun manualUploadWaitsForTheSharedInterval() {
+        assertPendingDuringCooldown(manual = true)
+    }
+
+    private fun assertPendingDuringCooldown(manual: Boolean) {
+        val lastAt = System.currentTimeMillis()
         start(
             OkTransport(),
             BackupPrefs.State(
@@ -114,15 +123,14 @@ class BackupPendingWindowTest {
             ),
         )
 
-        // setEnabled(true) 走的是一次**非 force** 的检查（"用户开启"），和自动触发同一条路
-        BackupManager.setEnabled(true)
+        if (manual) BackupManager.backupNow() else BackupManager.setEnabled(true)
         assertEquals("前提：上次成功时间已经写进偏好", lastAt, BackupPrefs(context).read("u1").lastAtMs)
         awaitUntil("记下等窗口") { BackupManager.state.value.pendingMs > 0 }
 
         val state = BackupManager.state.value
         assertFalse("等窗口不是失败，不能标脏", state.dirty)
         assertEquals("上次成功时间不能被改写", lastAt, state.lastAtMs)
-        assertTrue("窗口应在 10 分钟内到点", state.pendingMs > System.currentTimeMillis())
+        assertTrue("窗口应在 10 秒内到点", state.pendingMs > System.currentTimeMillis())
         assertTrue(
             "到点时间 = 上次成功 + 窗口",
             state.pendingMs <= lastAt + BackupRules.WINDOW_MS,

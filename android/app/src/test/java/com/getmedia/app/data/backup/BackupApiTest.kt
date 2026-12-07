@@ -81,7 +81,7 @@ class BackupApiTest {
         }
         assertEquals(429, error.status)
         assertEquals(412, error.retryAfterSec)
-        assertEquals(BackupOutcome.RateLimited, BackupOutcome.of(error))
+        assertEquals(BackupOutcome.RateLimited(412), BackupOutcome.of(error))
     }
 
     @Test fun missingEndpointIs404() {

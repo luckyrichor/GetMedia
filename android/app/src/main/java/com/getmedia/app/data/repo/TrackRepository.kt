@@ -130,7 +130,7 @@ class TrackRepository(
         }
         BackupManager.noteWrite()
         // 已绑定云端的行：改完立刻推一轮，不等下一次进前台（内部有 1.5 秒防抖与闸门）。
-        if (handled) cloudSync.onLocalChange(context)
+        if (handled) cloudSync.onTitleChange(context)
     }
 
     suspend fun remove(id: Long, cloud: Boolean = false) =
@@ -469,7 +469,7 @@ class TrackRepository(
     }
 
     suspend fun keepEditedCopy(track: TrackEntity): TrackEntity = withContext(Dispatchers.IO) {
-        check(track.hasPendingFileEdit()) { "这条没有待处理的本机剪辑" }
+        check(track.locallyEdited) { "这条没有待处理的本机剪辑" }
         val file = track.localPath?.let(::File)?.takeIf { it.isFile } ?: error("找不到本机文件")
         val copy = saveEdit(track, file, "${track.title.take(190)}（本机副本）", overwrite = false)
         db.withTransaction {

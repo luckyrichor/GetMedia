@@ -550,6 +550,19 @@ export function LibraryPage() {
    *  既没有文件又没有来源链接的条目剪不了（服务端拿不到原件），这里先筛掉并说清
    *  跳过了几条——静默少剪几个比报错更让人摸不着头脑。
    */
+  async function archiveCachedTrack(track: Track) {
+    setBusy(true);
+    try {
+      replace(await ownerApi.archiveTrack(track.id, track.updated_seq));
+      toast.show('已转为服务器存储', 'ok');
+    } catch (error) {
+      setErr(messageFor(error));
+      await load(true);
+    } finally {
+      setBusy(false);
+    }
+  }
+
   function openTrim(list: Track[]) {
     const usable = list.filter((t) => t.has_file || t.source_url);
     const skipped = list.length - usable.length;
@@ -565,6 +578,7 @@ export function LibraryPage() {
       mediaType: t.media_type,
       durationSec: t.duration_sec,
       hasFile: t.has_file,
+      canResolveSource: !!t.source_url,
       pinned: t.pinned,
     })));
   }
@@ -886,6 +900,10 @@ export function LibraryPage() {
                               onClick={() => openTrim([t])}>
                         剪辑
                       </button>
+                      {t.storage === 'cache' && t.has_file && (
+                        <button type="button" class="btn btn-ghost small" disabled={busy}
+                                onClick={() => void archiveCachedTrack(t)}>转为服务器存储</button>
+                      )}
                       {/* 删除是危险动作：红字红边，跟上面两个蓝色按钮分开 */}
                       <button type="button" class="btn btn-danger small" disabled={busy}
                               onClick={() => askRemove(t)}>

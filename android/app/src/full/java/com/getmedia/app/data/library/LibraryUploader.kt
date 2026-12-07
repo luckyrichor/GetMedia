@@ -137,6 +137,8 @@ class LibraryUploader(
             return@withTransaction
         }
         val server = created.track
+        val archiveState = bindEditedArchive(current, server)
+        val renamedDuringCreate = created.created && current.title != server.title
         db.trackDao().updateExisting(
             current.copy(
                 serverId = server.id,
@@ -146,6 +148,12 @@ class LibraryUploader(
                 syncState = SyncState.SYNCED.name,
                 accountKey = account,
                 serverStorage = server.storage.ifBlank { "metadata" },
+                serverEntryUuid = server.entryUuid,
+                serverContentRev = server.contentRev,
+                serverContentSha256 = server.contentSha256,
+                pendingTitle = if (renamedDuringCreate) current.title else current.pendingTitle,
+                pendingTitleBaseSeq = if (renamedDuringCreate) server.updatedSeq else current.pendingTitleBaseSeq,
+                pendingTitleGen = if (renamedDuringCreate) nowMs() else current.pendingTitleGen,
                 // 服务器已有同键（created=false）：以服务器为准改标题，但本机改过名的不动
                 title = if (created.created || current.localTitleOverride != null) current.title else server.title,
                 confirmedTitle = server.title,
@@ -155,8 +163,10 @@ class LibraryUploader(
                 // 本机导入的条目：元数据一落地就有地方挂文件了，排进备份队列
                 // （真正的上传由 [LocalArchiveBackup] 在同一轮里接着做）。
                 archiveState = if (current.platform.equals("local", ignoreCase = true) &&
-                    ArchiveState.of(current.archiveState) == ArchiveState.NONE
-                ) ArchiveState.PENDING.name else current.archiveState,
+                    ArchiveState.of(archiveState) == ArchiveState.NONE
+                ) ArchiveState.PENDING.name else archiveState,
+                archiveNote = if (ArchiveState.of(archiveState) == ArchiveState.UNABLE && archiveState != current.archiveState)
+                    "云端已存在不同文件，请另存或确认覆盖" else current.archiveNote,
                 updatedAtMs = nowMs(),
             ),
         )
@@ -214,4 +224,15 @@ class LibraryUploader(
         const val MAX_UPLOADER = 100
         const val MAX_URL = 2048
     }
+}
+
+internal fun bindEditedArchive(row: TrackEntity, server: CloudTrack): String {
+    if (!row.locallyEdited || row.serverId != null || ArchiveState.of(row.archiveState) != ArchiveState.PENDING) {
+        return row.archiveState
+    }
+    if ((server.contentRev == 0L && !server.hasFile) ||
+        (row.audioSha256 != null && row.audioSha256 == server.contentSha256)) {
+        return ArchiveState.replacing(server.updatedSeq, server.contentRev)
+    }
+    return ArchiveState.UNABLE.name
 }

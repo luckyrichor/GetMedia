@@ -72,6 +72,16 @@ python3 tools/scan_forbidden.py heavy android/app/src/main android/app/src/free 
 - `web/owner-app/src/pages/agent.tsx` 的桌面侧栏和窄屏抽屉复用会话列表。列表只展示标题和操作，双击标题原地编辑，失焦或 Enter 通过原有会话改名接口保存，Esc 放弃。铅笔仍打开重命名弹窗。
 - 交互回归在 `web/owner-app/tests/agent.test.tsx`。本次由 Codex 直接实现，网页 414 项测试通过，管理台首包 gzip 87.9 KB。部署为管理台静态更新，发布记录与回退点见本机 `docs/STATUS.local.md`。
 
+## 手机曲库清单备份
+
+- 手动和自动上传共用 10 秒间隔。Android 按本机上次成功与服务端 `Retry-After` 等待。服务端按账号检查所有设备，提前请求不会顺延间隔。代码在 `BackupRules.kt`、`BackupManager.kt`、`server/getmedia/metadata_backup.py`。与剪辑归档修复同批发布。
+- 清单包含符合筛选条件的曲目元数据和整理信息，也可包含本机导入与剪辑产物的记录。音视频原件走独立的文件归档流程。手机「上次备份」显示该清单的条目数，网页媒体库显示当前服务器登记的条目数。
+
+## 剪辑归档与上传并发
+
+- 手机新增和覆盖剪辑进入归档流程。已存在的本机剪辑可从媒体库详情上传原文件；云端内容变化时需另存或明确确认覆盖。网页媒体库剪辑输出存入归档池，缓存行也可原地转存。
+- 文件下载后的同序播放队列只更新变动的媒体项。手机把标题推送与文件上传分开；服务端允许同条目的首次文件上传和改名并行，以内容修订保护编辑和归档。生产发布记录见本机 `docs/STATUS.local.md`。
+
 ## 多端曲库同步
 
 - Phase 0 已提交条件写和本机文件保护。Phase 1–3 代码新增 SQLite v34、Room v8、同源音视频身份、版本与设备快照；入口为 `media_api.py`、`LibrarySyncEngine.kt` 与管理台媒体库。

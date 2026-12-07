@@ -30,11 +30,11 @@ import java.util.concurrent.atomic.AtomicBoolean
  * 触发时机一共五个，全部收敛到 [runCheck]：
  * - 进入前台 5 秒后；
  * - 退到后台时（用户改完就退出，不必等下次启动）；
- * - 前台停留每 10 分钟；
- * - 关键写操作后 30 秒防抖（[noteWrite]）；
+ * - 前台停留每 10 秒；
+ * - 关键写操作后 10 秒防抖（[noteWrite]）；
  * - 登录成功后由会话变化触发一次（[publish] 之后前台检查会带上它）。
  *
- * 本地先按 10 分钟窗口拦一道，正常路径不会发出必被 429 的请求；服务端那道闸防的是
+ * 本地先按 10 秒窗口拦一道，正常路径不会发出必被 429 的请求；服务端那道闸防的是
  * 多设备与改系统时间。任何失败都不弹窗，只落状态（设置页常驻显示）。
  */
 // 单例持的是 applicationContext（不随 Activity 销毁），lint 的 StaticFieldLeak 在这里是误报。
@@ -47,7 +47,7 @@ object BackupManager {
         val lastTracks: Int = 0,
         val lastId: String? = null,
         val dirty: Boolean = false,
-        /** 内容变过、只等 10 分钟窗口（不是失败）；>0 时状态行说"有改动待备份"。 */
+        /** 内容变过、只等 10 秒窗口（不是失败）；>0 时状态行说"有改动待备份"。 */
         val pendingMs: Long = 0,
         /** 上次上传失败的原因，给状态行括号里用；没有就是 null。 */
         val lastError: String? = null,
@@ -133,7 +133,7 @@ object BackupManager {
             SessionStore.current.collect { _ ->
                 publish()
                 // 登录（或换账号）本身就是一次触发点：前台那条 5 秒检查在没登录时早就
-                // 返回了，之后要等 10 分钟周期才会再跑一遍，恢复决策框就会迟迟不出现
+                // 返回了，之后要等 10 秒周期才会再跑一遍，恢复决策框就会迟迟不出现
                 // （全新安装后"库被同步拉满、却没弹过恢复框"就是这么来的，0.1.13 修）。
                 // 用 [sessionNow]（优先测试后门 sessionOverride）而不是 collect 传来的值：
                 // 单测里 sessionOverride 生效、SessionStore.current 恒为 null，若直接传
@@ -223,7 +223,7 @@ object BackupManager {
         scope.launch { runCheck("退到后台") }
     }
 
-    /** 关键写操作后调用：30 秒防抖，一次连续编辑只算一次。 */
+    /** 关键写操作后调用：10 秒防抖，一次连续编辑只算一次。 */
     fun noteWrite() {
         if (gate() == null) {
             debounce?.cancel(); debounce = null
@@ -248,7 +248,7 @@ object BackupManager {
     }
 
     /**
-     * "立即备份"：跳过 10 分钟窗口，用户明确要求就现在传。
+     * "立即备份"：立即检查，上传与自动备份共用 10 秒间隔。
      *
      * 两种情况什么都不做，但**要说一句**（否则点了没反应，像坏了）：
      * - 本机一首都没有（[localContentCount] 为 0）：空清单没有恢复价值，却会占掉云端
@@ -665,14 +665,15 @@ object BackupManager {
             }
 
             val nowMs = System.currentTimeMillis()
-            if (!BackupRules.shouldUpload(stored, snapshot.fingerprint, nowMs, force)) {
+            if (!BackupRules.shouldUpload(stored, snapshot.fingerprint, nowMs)) {
                 // 内容和上次那份一模一样：手动点「立即备份」也得说一句，否则像没反应。
                 // 自动触发时静默——用户根本没在看这一页。
                 if (force) {
                     when {
-                        snapshot.fingerprint == stored.lastHash -> hint("内容和上次一样，不用备份")
+                        snapshot.fingerprint == stored.lastHash && stored.lastId != null -> hint("内容和上次一样，不用备份")
                         // 服务端刚说过太频繁：这时候再点也一样会被拒，直接告诉他等多久。
-                        nowMs < stored.throttleUntilMs -> hint("备份太频繁，请稍后再试")
+                        nowMs < maxOf(stored.lastAtMs + BackupRules.WINDOW_MS, stored.throttleUntilMs) ->
+                            hint("备份太频繁，请稍后再试")
                     }
                 }
                 // 变过了但还没到窗口：这是「欠一次上传」，**不是失败**。以前这里写 dirty，
@@ -735,8 +736,12 @@ object BackupManager {
 
                     // 限频：不是失败。上一次成功的记录（时间/条数/id）一律不动，
                     // 只记一个"到点之前别再说失败"的时间点，供设置页显示。
-                    BackupOutcome.RateLimited -> p.update(session.loginName) {
-                        it.copy(throttleUntilMs = System.currentTimeMillis() + BackupRules.WINDOW_MS, pendingMs = 0)
+                    is BackupOutcome.RateLimited -> {
+                        val waitMs = outcome.retryAfterSec?.takeIf { it > 0 }?.times(1000L) ?: BackupRules.WINDOW_MS
+                        p.update(session.loginName) {
+                            it.copy(throttleUntilMs = System.currentTimeMillis() + waitMs, pendingMs = 0)
+                        }
+                        if (force) hint("备份太频繁，请稍后再试")
                     }
                     // 真的失败了：留 dirty（下个窗口再试），并把原因带上给状态行
                     is BackupOutcome.Failed -> p.update(session.loginName) {

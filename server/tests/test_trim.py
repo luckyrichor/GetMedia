@@ -502,8 +502,8 @@ def test_overwrite_replaces_file_and_keeps_id(env, video):
 
 
 @needs_ffmpeg
-def test_metadata_only_track_trim_then_overwrite_refused(env, video, tmp_path):
-    """服务器上没有文件的条目：能剪（现取原件到临时目录），但不能覆盖。"""
+def test_metadata_only_track_can_archive_a_copy_or_overwrite(env, video, tmp_path):
+    """从可解析来源剪辑后，另存和覆盖都归档。"""
     resolver = FileResolver(video)
     e = build(tmp_path / "meta", resolver=resolver)
     e.app.state.runtime.write(registration_open=True)
@@ -515,16 +515,20 @@ def test_metadata_only_track_trim_then_overwrite_refused(env, video, tmp_path):
         "source_url": "https://www.bilibili.com/video/BVmeta1"})
     tid = r.json()["track"]["id"]
 
-    refused = submit(e, {"source": {"kind": "track", "track_id": tid},
-                         "segments": [[0, 1000]], "mode": "overwrite"})
-    assert refused.status_code == 409
-    assert refused.json()["code"] == "overwrite_needs_file"
-
     ok = submit(e, {"source": {"kind": "track", "track_id": tid}, "segments": [[0, 1000]]})
     assert ok.status_code == 202, ok.text
     job = wait(e, ok.json()["id"])
     assert job["status"] == "done", job
     assert job["result_track_id"] and job["result_track_id"] != tid
+    copied = e.client.get(f"/v2/tracks/{job['result_track_id']}", headers=hdr(e.token)).json()
+    assert copied["storage"] == "archive"
+    overwrite = submit(e, {"source": {"kind": "track", "track_id": tid},
+                           "segments": [[0, 1000]], "mode": "overwrite"})
+    assert overwrite.status_code == 202, overwrite.text
+    applied = wait(e, overwrite.json()["id"])
+    assert applied["status"] == "done" and applied["result_track_id"] == tid
+    current = e.client.get(f"/v2/tracks/{tid}", headers=hdr(e.token)).json()
+    assert current["storage"] == "archive" and current["content_rev"] == 1
     # 临时文件用完就删：cache 池子里不该留下这次取回的原件
     leftovers = list(Path(e.settings.cache_dir).glob("trim-tmp/*")) if Path(e.settings.cache_dir).exists() else []
     assert leftovers == []

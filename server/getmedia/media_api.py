@@ -697,14 +697,16 @@ def register(app, guard, engine, clock, *, resolver=None, store: MediaStore | No
 
     def _upload_track_file(track_id: str, file: UploadFile, request: Request, ctx: AuthCtx, *,
                            expected_seq: int | None = None, title: str | None = None,
-                           duration_sec: float | None = None):
+                           duration_sec: float | None = None,
+                           expected_content_rev: int | None = None):
         try:
             tid = track_for_request(request, ctx, track_id)
             track = store.get(ctx.user_id, tid)
             store.save_upload(ctx.user_id, tid,
                               ext=_upload_ext(file.filename, track["media_type"]),
                               chunks=_iter_upload(file), expected_seq=expected_seq,
-                              title=title.strip() or None if title else None, duration_sec=duration_sec)
+                              title=title.strip() or None if title else None, duration_sec=duration_sec,
+                              expected_content_rev=expected_content_rev)
             return store.get(ctx.user_id, tid, include_file_hash=expected_seq is not None)
         except MediaError as exc:
             _translate(exc)
@@ -723,9 +725,20 @@ def register(app, guard, engine, clock, *, resolver=None, store: MediaStore | No
     def replace_track_file(track_id: str, request: Request, expected_seq: int = Query(gt=0),
                            title: str | None = Query(None, min_length=1, max_length=200),
                            duration_sec: float | None = Query(None, gt=0),
+                           expected_content_rev: int | None = Query(None, ge=0),
                            file: UploadFile = File(...), ctx: AuthCtx = Depends(guard)):
         """覆盖同一曲目的归档内容。必须提供编辑前观察到的版本。"""
-        return _upload_track_file(track_id, file, request, ctx, expected_seq=expected_seq, title=title, duration_sec=duration_sec)
+        return _upload_track_file(track_id, file, request, ctx, expected_seq=expected_seq, title=title,
+                                  duration_sec=duration_sec, expected_content_rev=expected_content_rev)
+
+    @app.post("/v2/tracks/{track_id}/archive")
+    def archive_track(track_id: str, request: Request, expected_seq: int = Query(gt=0),
+                      ctx: AuthCtx = Depends(guard)):
+        try:
+            tid = track_for_request(request, ctx, track_id)
+            return store.archive_cached_file(ctx.user_id, tid, expected_seq)
+        except MediaError as exc:
+            _translate(exc)
 
     # ---------- 媒体流 ----------
     @app.get("/v2/media/{track_id}")

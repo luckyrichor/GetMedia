@@ -65,12 +65,12 @@ class LibraryTitlePush(
                     detail.updatedSeq != base && detail.title == title -> {
                         adopt(row, detail, gen); adopted++
                     }
-                    detail.updatedSeq != base -> {
+                    detail.updatedSeq != base && (row.confirmedTitle == null || detail.title != row.confirmedTitle) -> {
                         // 服务器在我们编辑之后又改了：服务器赢，草稿作废
                         adopt(row, detail, gen); conflicts++
                     }
                     else -> {
-                        val patched = transport.patchTitle(serverId, title, base)
+                        val patched = transport.patchTitle(serverId, title, detail.updatedSeq)
                         adopt(row, patched, gen); pushed++
                     }
                 }
@@ -83,6 +83,14 @@ class LibraryTitlePush(
                             detail == null -> return Summary(pushed, adopted, conflicts, LibrarySyncProblem.VERSION_CONFLICT, e.message.orEmpty())
                             detail.deleted -> { tombstoned(row, detail, gen); conflicts++ }
                             detail.title == title -> { adopt(row, detail, gen); adopted++ }
+                            row.confirmedTitle == detail.title && base != null -> {
+                                val patched = try {
+                                    transport.patchTitle(serverId, title, detail.updatedSeq)
+                                } catch (retry: LibrarySyncException) {
+                                    return Summary(pushed, adopted, conflicts, retry.problem, retry.message.orEmpty())
+                                }
+                                adopt(row, patched, gen); pushed++
+                            }
                             else -> { adopt(row, detail, gen); conflicts++ }
                         }
                     }
@@ -109,7 +117,15 @@ class LibraryTitlePush(
     /** 以服务器返回的条目为准收尾：清草稿、写 confirmedTitle、回到 SYNCED。 */
     private suspend fun adopt(row: TrackEntity, detail: CloudTrack, gen: Long) = db.withTransaction {
         val current = db.trackDao().byId(row.id) ?: return@withTransaction
-        if (current.pendingTitleGen != gen) return@withTransaction   // 后来又改过，别覆盖新草稿
+        if (current.pendingTitleGen != gen) {
+            if (current.serverId == row.serverId && current.pendingTitle != null &&
+                detail.updatedSeq >= (current.serverSeq ?: 0L) && detail.title == row.pendingTitle) {
+                db.trackDao().updateExisting(current.copy(
+                    confirmedTitle = detail.title, pendingTitleBaseSeq = detail.updatedSeq, serverSeq = detail.updatedSeq,
+                ))
+            }
+            return@withTransaction
+        }
         db.trackDao().updateExisting(
             current.copy(
                 title = detail.title,
@@ -118,13 +134,13 @@ class LibraryTitlePush(
                 pendingTitle = null,
                 pendingTitleBaseSeq = null,
                 pendingTitleGen = null,
-                serverSeq = detail.updatedSeq,
+                serverSeq = maxOf(detail.updatedSeq, current.serverSeq ?: 0),
                 serverPage = detail.page,
                 serverUpdatedAtMs = (detail.updatedAtSec * 1000).takeIf { it > 0 },
-                serverStorage = detail.storage.ifBlank { current.serverStorage },
+                serverStorage = if (detail.updatedSeq >= (current.serverSeq ?: 0)) detail.storage.ifBlank { current.serverStorage } else current.serverStorage,
                 syncState = SyncState.SYNCED.name,
                 uploader = detail.uploader,
-                durationSec = detail.durationSec,
+                durationSec = if (current.hasPendingFileEdit()) current.durationSec else detail.durationSec,
                 sourceUrl = detail.sourceUrl.ifBlank { current.sourceUrl },
                 updatedAtMs = nowMs(),
             ),

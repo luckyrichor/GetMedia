@@ -149,6 +149,16 @@ val cloudSync: CloudSyncHook = object : CloudSyncHook {
 
     override fun onLocalChange(context: Context) = LibrarySyncRunner.onLocalChange(context)
 
+    override fun onTitleChange(context: Context) = LibrarySyncRunner.onTitleChange(context)
+
+    override fun canUploadEdited(track: TrackEntity): Boolean =
+        LibrarySyncGate.maySync(SessionStore.current.value) && track.locallyEdited &&
+            track.accountKey == SessionStore.current.value?.loginName && track.localPath != null &&
+            (track.serverStorage != "archive" || track.audioSha256 != track.serverContentSha256)
+
+    override suspend fun uploadEdited(context: Context, track: TrackEntity, overwrite: Boolean) =
+        LibrarySyncRunner.uploadEdited(context, track, overwrite)
+
     override fun onBackground() = LibrarySyncRunner.onBackground()
 
     override fun onAccountChanged(context: Context) = LibrarySyncRunner.onAccountChanged(context)
