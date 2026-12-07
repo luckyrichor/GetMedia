@@ -33,6 +33,16 @@ function track(id: number, over: Record<string, unknown> = {}) {
 
 const LIST = 'GET /v2/tracks?since_seq=0&limit=500';
 
+test('refreshes remote titles when the library window regains focus', async () => {
+  let first = track(1);
+  server(ownerRoutes({ [LIST]: () => ({ json: { items: [first], count: 1 } }) }));
+  await mount('/library');
+  await until(() => titles().includes('曲目 1'));
+  first = track(1, { title: '另一台设备的标题', updated_seq: 2 });
+  await act(async () => { window.dispatchEvent(new Event('focus')); });
+  await until(() => titles().includes('另一台设备的标题'));
+});
+
 /** 会跟着 DELETE 变的列表桩：批量删除后会重新拉一次列表（对齐服务端），
  *  静态桩会把刚删掉的条目又吐回来，用例就永远等不到"列表空了"。
  *  这里按已发出的 DELETE 请求现算剩余条目，既保留了原有断言，也顺带验证了"删完真的重新取过列表"。 */

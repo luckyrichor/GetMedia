@@ -350,6 +350,21 @@ export function LibraryPage() {
     void load(!!cached);
   }, []);
 
+  useEffect(() => {
+    if (busy || editing !== null || confirming || trimTargets || history || savingConflict) return;
+    const refresh = () => {
+      if (!document.hidden) void load(true);
+    };
+    window.addEventListener('focus', refresh);
+    document.addEventListener('visibilitychange', refresh);
+    const timer = window.setInterval(refresh, 30_000);
+    return () => {
+      window.removeEventListener('focus', refresh);
+      document.removeEventListener('visibilitychange', refresh);
+      window.clearInterval(timer);
+    };
+  }, [busy, editing, confirming, trimTargets, history, savingConflict]);
+
   /** 筛选/排序/标签页一变就清空选中，并且回到第 1 页。
    *
    *  列表是**纯前端过滤**，所以「选中了但看不见」没有任何正当场景；而批量删除不可逆，
