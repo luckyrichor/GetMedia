@@ -3,6 +3,7 @@ package com.getmedia.app.data.library
 import androidx.room.withTransaction
 import com.getmedia.app.data.backup.MetadataSnapshot
 import com.getmedia.app.data.local.AppDatabase
+import com.getmedia.app.data.local.ArchiveState
 import com.getmedia.app.data.local.LibraryCursorEntity
 import com.getmedia.app.data.local.LocalIds
 import com.getmedia.app.data.local.MediaKind
@@ -51,7 +52,6 @@ class LibrarySyncEngine(
         /** 本轮给多少条本机行补上了 `serverId`（[bindSameKey]）。 */
         val bound: Int = 0,
         /** 随记录一起作废的本机副本路径（本机导入的条目被云端删除时）；事务外再删文件。 */
-        val orphanFiles: List<String> = emptyList(),
         /** 本轮脱钩的孤儿行（云端查无此行，清掉 `serverId` 重新排队）。 */
         val detached: Int = 0,
     )
@@ -101,7 +101,6 @@ class LibrarySyncEngine(
             page.items.mapTo(seen) { it.id }
             val applied = applyPage(account, page.items, cursor)
             // 文件删除放在事务外：DB 回滚时文件不该已经没了
-            applied.orphanFiles.forEach { runCatching { java.io.File(it).delete() } }
             added += applied.added
             skipped += applied.skipped
             tombstones += applied.tombstones
@@ -173,8 +172,7 @@ class LibrarySyncEngine(
     }
 
     private data class Applied(val added: Int, val skipped: Int, val tombstones: Int, val cursor: Long,
-                               val marks: Int = 0, val removedRows: Int = 0, val bound: Int = 0,
-                               val orphanFiles: List<String> = emptyList())
+                               val marks: Int = 0, val removedRows: Int = 0, val bound: Int = 0)
 
     /** 一页一个事务：写行与写水位要么一起生效，要么一起不生效。 */
     private suspend fun applyPage(account: String, items: List<CloudTrack>, since: Long): Applied =
@@ -198,7 +196,6 @@ class LibrarySyncEngine(
             var marks = 0
             var removedRows = 0
             var bound = 0
-            val orphans = ArrayList<String>()
             val fresh = ArrayList<TrackEntity>(items.size)
             val now = nowMs()
             val aux = db.libraryAuxDao()
@@ -234,16 +231,8 @@ class LibrarySyncEngine(
                     if (row.syncState == LibraryMark.DETACHED) continue
                     // 身份必须一致；不一致就只报告，不碰这一行
                     if (row.serverId != item.id || row.restoredKey() != item.restoredKey()) continue
-                    // 本机导入的条目（`local`）：云端删了就是这条被删了，**静默**处理——
-                    // 删记录、删我们自己那份副本（用户原本那个文件从来没被引用过，不碰）。
-                    // 平台条目不走这里：它们有原链接，能重新取回，才值得问"保留还是移除"。
-                    if (row.platform.equals("local", ignoreCase = true)) {
-                        db.trackDao().removePlaylistReferences(listOf(row.id))
-                        db.trackDao().delete(row.id)
-                        row.localPath?.let { orphans += it }
-                        removedRows++
-                        continue
-                    }
+                    // A cloud tombstone does not establish that the local file has another copy.
+                    // Local imports use the same confirmation queue as platform entries.
                     // 先清掉待推送草稿：墓碑上再 PATCH 只会 409，草稿留着也没意义
                     if (row.pendingTitle != null) {
                         db.trackDao().updateExisting(
@@ -339,7 +328,7 @@ class LibrarySyncEngine(
             val next = items.maxOfOrNull { it.updatedSeq } ?: since
             aux.putCursor(LibraryCursorEntity(account = account, lastPos = next, lastAt = now))
             Applied(added = added, skipped = skipped, tombstones = tombstones, cursor = next,
-                marks = marks, removedRows = removedRows, bound = bound, orphanFiles = orphans)
+                marks = marks, removedRows = removedRows, bound = bound)
         }
 
     private fun Long?.orZero(): Long = this ?: 0L
@@ -411,7 +400,8 @@ class LibrarySyncEngine(
         // 服务器这一行是不是真的变过：版本前进，或标题与我们记的基准不一致（见 applyPage）。
         val serverMoved = item.updatedSeq > existing.serverSeq.orZero() ||
             (existing.confirmedTitle != null && item.title != existing.confirmedTitle)
-        if (existing.pendingTitle != null) {
+        val replacementPending = ArchiveState.replacementSeq(existing.archiveState) != null
+        if (existing.pendingTitle != null || replacementPending) {
             // 规则 1：草稿受保护，连 title/confirmed 都不动
         } else if (override != null && !serverMoved) {
             // 规则 2：服务器没动过，本机改名保留，服务器标题只作基准
@@ -445,7 +435,7 @@ class LibrarySyncEngine(
             favorite = favorite,
             localCategoryId = categoryId,
             uploader = item.uploader,
-            durationSec = item.durationSec,
+            durationSec = if (replacementPending) existing.durationSec else item.durationSec,
             sourceUrl = item.sourceUrl.ifBlank { existing.sourceUrl },
             serverSeq = item.updatedSeq,
             serverPage = item.page,

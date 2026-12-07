@@ -763,6 +763,7 @@ describe('剪辑入口：另外两个页面', () => {
           }],
         },
       },
+      'GET /v2/tracks/12': { json: track(12, { updated_seq: 42, media_type: 'video', title: '云端新标题', duration_sec: 30 }) },
       'GET /v2/trim/waveform': { json: { available: true, buckets: [], duration_sec: 30, cached: false, format: 'mp4' } },
       'POST /v2/trim': { json: job({ id: 30, media_type: 'video' }) },
       'GET /v2/trim/30': { json: job({ id: 30, status: 'done', media_type: 'video' }) },
@@ -772,9 +773,12 @@ describe('剪辑入口：另外两个页面', () => {
 
     await rowAction('一个测试视频', '剪辑');
     await until(() => dialogText().includes('剪辑视频'));
-    expect(dialogText()).toContain('一个测试视频');
+    expect(dialogText()).toContain('云端新标题');
+    await until(() => dialogText().includes('片段 1'));
+    await toggle('覆盖原文件');
     await click(dialogButton('开始剪辑'));
     await until(() => posted().length === 1);
+    expect(posted()[0]).toMatchObject({ mode: 'overwrite', expected_seq: 42 });
     expect(posted()[0].source).toEqual({ kind: 'track', track_id: 12 });
   });
 

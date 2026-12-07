@@ -82,7 +82,13 @@ class LocalArchiveBackupTest {
         archiveNextAt = nextAt,
     )
 
-    private class Fake(val answer: (Long) -> CloudTrack) : LocalFileUploadTransport {
+    private abstract class Stub : LocalFileUploadTransport {
+        override suspend fun replaceFile(trackId: Long, file: File, seq: Long, title: String, durationSec: Double?,
+                                         onProgress: (Long, Long) -> Unit): CloudTrack =
+            error("unexpected replacement")
+    }
+
+    private class Fake(val answer: (Long) -> CloudTrack) : Stub() {
         val calls = mutableListOf<Long>()
 
         /** 进到"正在传"这一刻（一个字节都还没写）界面上读到的那一帧。 */
@@ -114,6 +120,29 @@ class LocalArchiveBackupTest {
 
     private fun backup(transport: LocalFileUploadTransport) =
         LocalArchiveBackup(db, transport, account, nowMs = { now })
+
+    @Test fun replacementUsesPersistedBaseAndRejectsMismatchedBytes() = runBlocking {
+        val file = audioFile()
+        val row = local(path = file.absolutePath).copy(
+            serverSeq = 25, audioSha256 = "local-digest", archiveState = ArchiveState.replacing(9),
+        )
+        db.trackDao().upsertAll(listOf(row))
+        val transport = object : Stub() {
+            override suspend fun uploadFile(trackId: Long, file: File, onProgress: (Long, Long) -> Unit) =
+                error("replacement must not use POST")
+            override suspend fun replaceFile(trackId: Long, file: File, seq: Long, title: String, durationSec: Double?,
+                                             onProgress: (Long, Long) -> Unit): CloudTrack {
+                assertEquals(9L, seq)
+                assertEquals(row.serverId, trackId)
+                return cloud(trackId).copy(fileSha256 = "other-digest")
+            }
+        }
+        assertEquals(1, backup(transport).run().unable)
+        val after = db.trackDao().byId(row.id)!!
+        assertEquals(ArchiveState.UNABLE, ArchiveState.of(after.archiveState))
+        assertEquals(9L, ArchiveState.replacementSeq(after.archiveState))
+        assertTrue(file.isFile)
+    }
 
     @Test fun uploadMarksDoneAndKeepsLocalCopy() = runBlocking {
         val file = audioFile()
@@ -164,7 +193,7 @@ class LocalArchiveBackupTest {
     @Test fun failedUploadAlsoClearsTheProgressLine() = runBlocking {
         val row = local(path = audioFile().absolutePath)
         db.trackDao().upsertAll(listOf(row))
-        val transport = object : LocalFileUploadTransport {
+        val transport = object : Stub() {
             override suspend fun uploadFile(
                 trackId: Long,
                 file: File,
@@ -182,7 +211,7 @@ class LocalArchiveBackupTest {
         val second = local(path = audioFile().absolutePath)
         db.trackDao().upsertAll(listOf(first, second))
         val seen = mutableListOf<Long?>()
-        val transport = object : LocalFileUploadTransport {
+        val transport = object : Stub() {
             override suspend fun uploadFile(
                 trackId: Long,
                 file: File,
@@ -203,7 +232,7 @@ class LocalArchiveBackupTest {
     @Test fun networkFailureBacksOffThenCoolsDown() = runBlocking {
         val row = local(path = audioFile().absolutePath)
         db.trackDao().upsertAll(listOf(row))
-        val transport = object : LocalFileUploadTransport {
+        val transport = object : Stub() {
             override suspend fun uploadFile(
                 trackId: Long,
                 file: File,
@@ -236,7 +265,7 @@ class LocalArchiveBackupTest {
     @Test fun quotaExceededStopsRetrying() = runBlocking {
         val row = local(path = audioFile().absolutePath)
         db.trackDao().upsertAll(listOf(row))
-        val transport = object : LocalFileUploadTransport {
+        val transport = object : Stub() {
             override suspend fun uploadFile(
                 trackId: Long,
                 file: File,

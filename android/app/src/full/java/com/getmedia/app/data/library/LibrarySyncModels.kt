@@ -86,6 +86,7 @@ data class CloudTrack(
     val favorite: Boolean = false,
     /** 类别路径（`音乐/古风`）；空串表示未分类。 */
     val category: String = "",
+    val fileSha256: String? = null,
 )
 
 /** 一页拉取结果。[nextSeq] 是本页最大 `updated_seq`，**不能**当水位直接用（见引擎）。 */

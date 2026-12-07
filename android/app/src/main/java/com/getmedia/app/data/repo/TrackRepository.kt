@@ -459,14 +459,18 @@ class TrackRepository(
      * 音频与视频共用这条路径：文件后缀、`audioFormat` 都按这条原本的类型走
      * （视频 mp4 / 音频 m4a）。`mediaType` 一个字都不改——剪辑不会把视频变成音频。
      */
-    suspend fun saveEdit(id: Long, output: File, title: String, overwrite: Boolean): TrackEntity = withContext(Dispatchers.IO) {
+    suspend fun saveEdit(source: TrackEntity, output: File, title: String, overwrite: Boolean): TrackEntity = withContext(Dispatchers.IO) {
         require(title.isNotBlank()) { "名称不能为空" }
         withContext(NonCancellable) {
             var previousPath: String? = null
             val saved = fileMutex.withLock {
-                val original = trackDao.byId(id) ?: error("内容已被删除")
+                val original = trackDao.byId(source.id) ?: error("内容已被删除")
+                check(!overwrite || (original.localPath == source.localPath &&
+                    original.audioSha256 == source.audioSha256 && original.serverId == source.serverId)) {
+                    "源文件已变化，可以另存为新文件"
+                }
                 val format = com.getmedia.app.audioedit.editFormatOf(original.mediaType)
-                val newId = if (overwrite) id else generateSequence { -java.util.concurrent.ThreadLocalRandom.current().nextLong(1, Long.MAX_VALUE) }
+                val newId = if (overwrite) source.id else generateSequence { -java.util.concurrent.ThreadLocalRandom.current().nextLong(1, Long.MAX_VALUE) }
                     .first { trackDao.byId(it) == null }
                 val target = File(audioDir, "$newId-edit-${java.util.UUID.randomUUID()}.$format")
                 val duration = com.getmedia.app.audioedit.AudioEditor.duration(output)
@@ -486,12 +490,25 @@ class TrackRepository(
                     durationSec = duration / 1000.0, audioBytes = target.length(), audioFormat = format, audioSha256 = hash,
                     updatedAtMs = now, addedAtMs = if (overwrite) original.addedAtMs else now,
                     favorite = if (overwrite) original.favorite else false)
-                try { trackDao.upsertAll(listOf(record)) } catch (e: Exception) { target.delete(); throw e }
+                val edited = editSyncState(record, source, overwrite)
+                val history = EditFileHistory(File(AccountScope.root(context, original.accountKey), "edit-history"))
+                val retained = try {
+                    previousPath?.takeIf { it != edited.localPath }?.let { path ->
+                        val previous = File(path)
+                        if (previous.isFile) history.preserve(previous, now) else null
+                    }
+                } catch (e: Exception) {
+                    target.delete()
+                    throw e
+                }
+                try { trackDao.upsertAll(listOf(edited)) } catch (e: Exception) { retained?.delete(); target.delete(); throw e }
+                history.prune(now)
                 BackupManager.noteWrite()
-                record
+                edited
             }
             withContext(Dispatchers.Main) { PlayerHolder.edited(context, saved) }
             previousPath?.takeIf { it != saved.localPath }?.let { File(it).delete() }
+            cloudSync.onLocalChange(context)
             saved
         }
     }

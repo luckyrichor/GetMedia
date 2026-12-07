@@ -20,6 +20,7 @@
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import shutil
@@ -123,6 +124,7 @@ def _item_row(row) -> dict:
     if not files and m.get("media_path"):
         files = {"source": {"path": m["media_path"], "bytes": int(m.get("bytes") or 0)}}
     m["files"] = files
+    m["file_revision"] = hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest()
     m["is_pinned"] = bool(m.get("is_pinned"))
     m["pinned_order"] = m.get("pinned_order")
     # seq 是 SELECT 里窗口子查询算的普通作品全局序号；置顶为 NULL。
@@ -1215,19 +1217,29 @@ class CreatorJobService:
         return size, filename
 
     def _attach(self, item_id: int, job_id: int, storage: str, files: dict,
-                total: int, primary: str, duration_sec: float | None = None) -> int:
+                total: int, primary: str, duration_sec: float | None = None,
+                expected_revision: str | None = None) -> int:
         """登记这一条的多个格式文件；``media_path`` 仍指向主格式，老接口照常能用。"""
         now = self.now()
         expires = now + int(self.s.creator_cache_ttl_seconds) if storage == "cache" else None
         # 时长只在"文件被换掉"时改（网页端裁剪覆盖）；正常落盘仍以平台元数据为准
         extra = ", duration_sec=:d" if duration_sec is not None else ""
         with self.engine.begin() as c:
-            c.execute(text(
+            params = {"p": files[primary]["path"], "f": json.dumps(files, ensure_ascii=False),
+                      "b": total, "n": now, "e": expires, "i": item_id, "j": job_id, "d": duration_sec}
+            condition = ""
+            if expected_revision is not None:
+                row = c.execute(text("SELECT * FROM creator_items WHERE id=:i AND job_id=:j"), params).first()
+                if row is None or _item_row(row)["file_revision"] != expected_revision:
+                    raise MediaError("track_version_conflict", "批量作品的文件已变化，请重新打开", 412)
+                params.update(before=row._mapping["files_json"], before_path=row._mapping["media_path"])
+                condition = " AND files_json IS :before AND media_path IS :before_path"
+            changed = c.execute(text(
                 "UPDATE creator_items SET media_path=:p, files_json=:f, bytes=:b, stored_at=:n,"
                 " store_expires_at=:e, download_state='done', store_error=NULL, error=NULL,"
-                " updated_at=:n" + extra + " WHERE id=:i"),
-                {"p": files[primary]["path"], "f": json.dumps(files, ensure_ascii=False),
-                 "b": total, "n": now, "e": expires, "i": item_id, "d": duration_sec})
+                " updated_at=:n" + extra + " WHERE id=:i AND job_id=:j" + condition), params).rowcount
+            if expected_revision is not None and changed != 1:
+                raise MediaError("track_version_conflict", "批量作品的文件已变化，请重新打开", 412)
             self._refresh_counters(c, job_id, now)
         return total
 
@@ -1244,9 +1256,10 @@ class CreatorJobService:
                                   job.get("media_type") or "video", user_id)
 
     def attach_files(self, item_id: int, job_id: int, storage: str, files: dict,
-                     total: int, primary: str, duration_sec: float | None = None) -> int:
+                     total: int, primary: str, duration_sec: float | None = None,
+                     expected_revision: str | None = None) -> int:
         """覆盖场景：整份 ``files`` 已经是新的，直接登记（与落盘共用同一套写库）。"""
-        return self._attach(item_id, job_id, storage, files, total, primary, duration_sec)
+        return self._attach(item_id, job_id, storage, files, total, primary, duration_sec, expected_revision)
 
     def _mark_store_failed(self, job_id: int, item_id: int, reason: str) -> None:
         with self.engine.begin() as c:

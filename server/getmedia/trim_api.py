@@ -27,7 +27,7 @@ import uuid
 from pathlib import Path
 from typing import Annotated, Literal
 
-from fastapi import BackgroundTasks, Depends, Query
+from fastapi import Request, BackgroundTasks, Depends, Query
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import text
@@ -86,6 +86,8 @@ class TrimBody(BaseModel):
     title: str = Field(default="", max_length=200)
     # 产出格式，可多选（视频可以同时要 mp4 和 mp3）。空 = 不转换，沿用切出来的容器。
     formats: list[str] = Field(default_factory=list, max_length=_MAX_FORMATS)
+    expected_seq: int | None = Field(None, gt=0)
+    expected_file_revision: str | None = Field(None, pattern=r"^[a-f0-9]{64}$")
 
 
 class TrimResult(BaseModel):
@@ -416,25 +418,13 @@ def register(app, guard, engine, clock, *, store: MediaStore, items=None, resolv
 
     def _replace_track_file(user_id: str, info: dict, out: dict, title: str,
                             duration: float) -> dict:
-        """覆盖：换掉条目背后那一份文件，条目本身（id、名称、来源）不动。"""
         track = info["track"]
-        old = info["file"]
-        assert old is not None
-        size, old_size = out["path"].stat().st_size, old.stat().st_size
-        storage = info["storage"]
-        # 覆盖是"换掉同一个位置"，净增量才是真正要腾的空间
-        if size > old_size:
-            store.ensure_room(storage, size - old_size)
-        filename = f"{track['id']}-{uuid.uuid4().hex}.{out['ext']}"
-        dest_dir = store.dir_for(storage)
-        dest_dir.mkdir(parents=True, exist_ok=True)
-        shutil.move(str(out["path"]), str(dest_dir / filename))
-        store.attach_file(user_id, track["id"], storage=storage, filename=filename,
-                          nbytes=size, sha256=_sha256(dest_dir / filename), duration_sec=duration)
-        old.unlink(missing_ok=True)
-        # 改了名字才写标题：`patch` 会推进 `updated_seq`，同名的空写只会让所有设备白拉一遍
-        if title and title.strip() and title.strip() != track["title"]:
-            store.patch(user_id, track["id"], title=title.strip()[:200])
+        size = out["path"].stat().st_size
+        store.replace_track_file(
+            user_id, track["id"], out["path"], storage=info["storage"], extension=out["ext"],
+            size=size, digest=_sha256(out["path"]), expected_seq=track["updated_seq"],
+            duration_sec=duration, title=title.strip()[:200] or None,
+        )
         return {"track_id": track["id"], "format": out["format"],
                 "media_type": out["media_type"], "bytes": size}
 
@@ -482,33 +472,50 @@ def register(app, guard, engine, clock, *, store: MediaStore, items=None, resolv
         files = {k: dict(v) for k, v in (item.get("files") or {}).items()}
         old = info["file"]
         storage = job["storage"]
-        old_size = old.stat().st_size
         sizes = [o["path"].stat().st_size for o in outputs]
-        delta = sum(sizes) - old_size
-        if delta > 0:
-            store.ensure_room(storage, delta)
+        store.replacement_room(storage, sum(sizes))
         dest_dir = store.dir_for(storage)
         dest_dir.mkdir(parents=True, exist_ok=True)
-        # 主格式同样优先落在和源文件同容器的那份上（批量条目是多份并存，这里只是"哪份算主"）
         primary = _primary_output(outputs, info["media_type"], old.suffix.lstrip(".").lower())
         saved, primary_key = [], None
-        for out, size in zip(outputs, sizes):
-            filename = f"c{item['id']}-{item['video_id']}-{uuid.uuid4().hex[:8]}.{out['ext']}"
-            shutil.move(str(out["path"]), str(dest_dir / filename))
-            # source 没有自己的格式名，沿用原来那个键（就是"换掉这一份"）
-            key = fmt if out["format"] == "source" else out["format"]
-            files[key] = {"path": filename, "bytes": size}
-            if primary_key is None and out is primary:
-                primary_key = key
-            saved.append({"track_id": None, "format": out["format"],
-                          "media_type": out["media_type"], "bytes": size})
-        total = sum(int(v.get("bytes") or 0) for v in files.values())
-        items.attach_files(item["id"], job["id"], storage, files, total,
-                           primary_key or fmt, duration)
-        # 旧文件只有在没被任何格式引用之后才能删（换了格式名时它还挂在别的键上）
-        if not any(v.get("path") == old.name for v in files.values()):
-            old.unlink(missing_ok=True)
+        new_paths, retained = [], []
+        previous = {v["path"] for v in files.values()}
+        try:
+            for out, size in zip(outputs, sizes):
+                filename = f"c{item['id']}-{item['video_id']}-{uuid.uuid4().hex[:8]}.{out['ext']}"
+                target = dest_dir / filename
+                new_paths.append(target)
+                store.stage_edit_file(out["path"], target)
+                key = fmt if out["format"] == "source" else out["format"]
+                files[key] = {"path": filename, "bytes": size}
+                if primary_key is None and out is primary:
+                    primary_key = key
+                saved.append({"track_id": None, "format": out["format"],
+                              "media_type": out["media_type"], "bytes": size})
+            replaced = previous - {v["path"] for v in files.values()}
+            for name in replaced:
+                path = dest_dir / name
+                if path.is_file():
+                    retained.append(store.preserve_edit_file(storage, path, owner=user_id))
+            total = sum(int(v.get("bytes") or 0) for v in files.values())
+            items.attach_files(item["id"], job["id"], storage, files, total,
+                               primary_key or fmt, duration, expected_revision=item["file_revision"])
+        except Exception:
+            for path in new_paths + retained:
+                path.unlink(missing_ok=True)
+            raise
+        for name in replaced:
+            store._unlink(dest_dir, name)
         return saved
+
+    def _check_overwrite(body: TrimBody, info: dict) -> None:
+        if body.mode != "overwrite":
+            return
+        if isinstance(body.source, TrackSource):
+            if body.expected_seq is not None and info["track"]["updated_seq"] != body.expected_seq:
+                raise ApiError(412, "track_version_conflict", "云端条目已变化，请重新打开剪辑")
+        elif body.expected_file_revision is not None and info["item"]["file_revision"] != body.expected_file_revision:
+            raise ApiError(412, "track_version_conflict", "批量作品的文件已变化，请重新打开剪辑")
 
     # ------------------------------------------------------------ 后台执行
 
@@ -517,6 +524,7 @@ def register(app, guard, engine, clock, *, store: MediaStore, items=None, resolv
         tmpdir = tmp_root / uuid.uuid4().hex
         try:
             info = _resolve_source(user_id, body.source)
+            _check_overwrite(body, info)
             src, tmpdir = _materialize(user_id, body.source, info, tmpdir)
             if isinstance(body.source, TrackSource):
                 store.touch(body.source.track_id)   # 标记刚用过，避免被 ensure_room 当成最旧的淘汰
@@ -570,9 +578,19 @@ def register(app, guard, engine, clock, *, store: MediaStore, items=None, resolv
     # ------------------------------------------------------------ 路由
 
     @app.post("/v2/trim", response_model=TrimOut, status_code=202)
-    def create_trim(body: TrimBody, background: BackgroundTasks, ctx: AuthCtx = Depends(guard)):
+    def create_trim(body: TrimBody, background: BackgroundTasks, request: Request, ctx: AuthCtx = Depends(guard)):
         """提交一次裁剪。校验放在这里（而不是任务里），错的做法能立刻拿到 4xx。"""
         info = _resolve_source(ctx.user_id, body.source)
+        if body.mode == "overwrite":
+            is_track = isinstance(body.source, TrackSource)
+            supplied = body.expected_seq if is_track else body.expected_file_revision
+            if supplied is None and request.headers.get("X-GetMedia-Via") == "agent":
+                raise ApiError(428, "version_required", "请先读取条目并提供当前文件版本")
+            _check_overwrite(body, info)
+            body = body.model_copy(update=(
+                {"expected_seq": info["track"]["updated_seq"]} if is_track
+                else {"expected_file_revision": info["item"]["file_revision"]}
+            ))
         if body.mode == "overwrite" and info["file"] is None:
             raise ApiError(409, "overwrite_needs_file", "这条在服务器上没有文件，只能另存为新文件")
         try:

@@ -1239,6 +1239,7 @@ function JobItems({ jobId, name, itemCount, jobStatus, onTitleMenu }: {
         const formats = Object.keys(i.files ?? {});
         return {
           key: `creator-${jobId}-${i.video_id}`,
+          expectedFileRevision: i.file_revision,
           source: { kind: 'creator', job_id: jobId, video_id: i.video_id,
                     format: formats[0] ?? null } as const,
           title: i.title,

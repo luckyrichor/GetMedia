@@ -363,6 +363,7 @@ describe('媒体库', () => {
     const patches = calls.filter((c) => c.method === 'PATCH');
     expect(patches).toHaveLength(1);
     expect(patches[0]!.path).toBe('/v2/tracks/1');
+    expect(patches[0]!.search).toBe('?expected_seq=1');
     expect(patches[0]!.body).toEqual({ title: '新的标题' }); // 首尾空格已去掉
     // 改名不该顺手把它播起来
     expect(document.querySelector('audio')).toBeNull();
@@ -401,7 +402,7 @@ describe('媒体库', () => {
     // 列表按入库时间倒序：第一个勾选框对应曲目 2
     await until(() => !text().includes('曲目 2'));
     expect(text()).toContain('曲目 1');
-    expect(callKeys()).toContain('DELETE /v2/tracks/2');
+    expect(callKeys()).toContain('DELETE /v2/tracks/2?expected_seq=2');
   });
 
   test('批量：全选当前列表后可以一次删多条，确认框列前三个标题', async () => {
@@ -689,8 +690,8 @@ describe('媒体库', () => {
     expect(dialogText()).toContain('确定删除《曲目 1》吗？');
     await click(dialogButton('删除'));
     await until(() => text().includes('媒体库里还没有内容'));
-    expect(callKeys()).toContain('DELETE /v2/tracks/1');
-    expect(callKeys()).not.toContain('DELETE /v2/tracks/1/file');
+    expect(callKeys()).toContain('DELETE /v2/tracks/1?expected_seq=1');
+    expect(calls.some((call) => call.method === 'DELETE' && call.path === '/v2/tracks/1/file')).toBe(false);
   });
 
   test('切到上面那一条：新播放器照样自动播，旧的那条停掉', async () => {

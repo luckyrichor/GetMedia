@@ -65,8 +65,10 @@ def test_media_actions_and_authorization(tmp_path, role, platform, monkeypatch):
                          lambda item: item.get("status") == "done")
         assert job["platform"] == platform
         tid = job["track_id"]
+        track = client.get(f"/v2/tracks/{tid}", headers=hdr(token)).json()
         events, _ = run(env, token, "confirm_each", tool("library_track_patch", {
-            "path": {"track_id": str(tid)}, "body": {"title": "验收后标题"},
+            "path": {"track_id": str(tid)}, "query": {"expected_seq": track["updated_seq"]},
+            "body": {"title": "验收后标题"},
         }), hang=True)
         assert data(events)["title"] == "验收后标题"
         media = tool("library_media_open", {"path": {"track_id": str(tid)}})

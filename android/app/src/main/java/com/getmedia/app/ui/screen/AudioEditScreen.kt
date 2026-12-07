@@ -178,7 +178,7 @@ fun MediaEditScreen(track: TrackEntity, onClose: () -> Unit, onSaved: (TrackEnti
             val output = File(context.cacheDir, "edit-${java.util.UUID.randomUUID()}.$ext")
             try {
                 MediaEditor.export(context, source, clips, duration, output, keepVideo = video)
-                val saved = repo.saveEdit(track.id, output, name, overwrite)
+                val saved = repo.saveEdit(track, output, name, overwrite)
                 // 覆盖了本地文件：内容变了，旧波形作废，下次进剪辑页重新算。
                 if (overwrite) WaveformCache.forget(context, track.id)
                 onSaved(saved)

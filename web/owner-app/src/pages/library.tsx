@@ -185,10 +185,11 @@ export function LibraryPage() {
   /** 待确认的删除：单条记 id，批量记 id 数组。null = 没弹窗。
    *  用页面内的 `ConfirmDialog` 而不是原生 `confirm`——后者会带出「<IP> 显示：」那串前缀。 */
   const [confirming, setConfirming] = useState<
-    { kind: 'one'; track: Track } | { kind: 'many'; ids: number[] } | null
+    { kind: 'one'; track: Track } | { kind: 'many'; tracks: Track[] } | null
   >(null);
   const toast = useToast();
   const [editing, setEditing] = useState<number | null>(null);
+  const [editSeq, setEditSeq] = useState<number | null>(null);
   const [draft, setDraft] = useState('');
   /** 挂在当前展开的播放器上：暂停/继续要直接操作媒体元素，不能靠重渲染。 */
   const mediaRef = useRef<HTMLMediaElement | null>(null);
@@ -373,11 +374,12 @@ export function LibraryPage() {
 
   function beginRename(t: Track) {
     setEditing(t.id);
+    setEditSeq(t.updated_seq);
     setDraft(t.title);
   }
 
   async function commitRename(t: Track) {
-    if (committing.current) return;
+    if (committing.current || editSeq === null) return;
     const title = draft.trim();
     if (!title || title === t.title) {
       setEditing(null);
@@ -386,11 +388,13 @@ export function LibraryPage() {
     committing.current = true;
     setBusy(true);
     try {
-      replace(await ownerApi.renameTrack(t.id, title));
+      replace(await ownerApi.renameTrack(t.id, title, editSeq));
       setEditing(null);
       setErr('');
     } catch (e) {
       setErr(messageFor(e));
+      setEditing(null);
+      void load(true);
     } finally {
       committing.current = false;
       setBusy(false);
@@ -468,7 +472,7 @@ export function LibraryPage() {
     if (skipped > 0) toast.show(`跳过 ${skipped} 项（既没有文件也没有来源链接）`, 'warn');
     setTrimTargets(usable.map((t) => ({
       key: `track-${t.id}`,
-      source: { kind: 'track', track_id: t.id } as const,
+      source: { kind: 'track', track_id: t.id } as const, expectedSeq: t.updated_seq,
       title: t.title,
       mediaType: t.media_type,
       durationSec: t.duration_sec,
@@ -485,7 +489,7 @@ export function LibraryPage() {
   /** 批量删除：确认框里写数量 + 前三个标题，其余用「等 N 项」概括。 */
   function askRemovePicked() {
     if (pickedTracks.length === 0) return;
-    setConfirming({ kind: 'many', ids: pickedTracks.map((t) => t.id) });
+    setConfirming({ kind: 'many', tracks: [...pickedTracks] });
   }
 
   /** 真正执行删除。单条与批量共用一段：失败到一半也把已删的从列表里摘掉，
@@ -493,13 +497,13 @@ export function LibraryPage() {
   async function doRemove() {
     const c = confirming;
     if (!c) return;
-    const ids = c.kind === 'one' ? [c.track.id] : c.ids;
+    const tracks = c.kind === 'one' ? [c.track] : c.tracks;
     setBusy(true);
     const gone: number[] = [];
     try {
-      for (const id of ids) {
-        await ownerApi.deleteTrack(id);
-        gone.push(id);
+      for (const track of tracks) {
+        await ownerApi.deleteTrack(track.id, track.updated_seq);
+        gone.push(track.id);
       }
       setErr('');
     } catch (e) {
@@ -847,22 +851,22 @@ export function LibraryPage() {
       )}
       {confirming?.kind === 'many' && (
         <ConfirmDialog
-          title={`删除选中的 ${confirming.ids.length} 项？`}
+          title={`删除选中的 ${confirming.tracks.length} 项？`}
           danger
           busy={busy}
-          confirmText={`删除 ${confirming.ids.length} 项`}
+          confirmText={`删除 ${confirming.tracks.length} 项`}
           onCancel={() => setConfirming(null)}
           onConfirm={() => void doRemove()}
         >
           <p>以下条目将被删除，删除后无法恢复：</p>
           <ul class="confirm-list">
             {shown
-              .filter((t) => confirming.ids.includes(t.id))
+              .filter((t) => confirming.tracks.some((track) => track.id === t.id))
               .slice(0, 3)
               .map((t) => <li key={t.id}>{t.title || '(无标题)'}</li>)}
           </ul>
-          {confirming.ids.length > 3 && (
-            <p class="small muted">等 {confirming.ids.length} 项</p>
+          {confirming.tracks.length > 3 && (
+            <p class="small muted">等 {confirming.tracks.length} 项</p>
           )}
         </ConfirmDialog>
       )}

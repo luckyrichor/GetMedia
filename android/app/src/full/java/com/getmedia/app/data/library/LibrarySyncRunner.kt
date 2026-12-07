@@ -597,6 +597,7 @@ object LibrarySyncRunner {
         val waiting = db.trackDao().allVisible(account).filter {
             it.platform.equals("local", ignoreCase = true) &&
                 it.serverId != null && it.serverId > 0 &&
+                ArchiveState.replacementSeq(it.archiveState) == null &&
                 ArchiveState.of(it.archiveState).let { s ->
                     s == ArchiveState.UNABLE || s == ArchiveState.PENDING
                 }

@@ -849,3 +849,59 @@ def test_douyin_audio_archive_extracts_audio_from_mp4(menv, monkeypatch):
     assert conversions == ["m4a"]
     track = menv.client.get(f"/v2/tracks/{job['track_id']}", headers=hdr(menv.token)).json()
     assert track["storage"] == "archive" and track["media_type"] == "audio" and track["has_file"]
+
+
+def test_browser_and_agent_writes_check_the_observed_track_version(menv):
+    track = _local_track(menv)
+    tid = track["id"]
+    payload = b"original audio"
+    seq = _upload(menv, tid, payload).json()["updated_seq"]
+    headers = hdr(menv.token)
+    path = f"/v2/tracks/{tid}"
+    agent = {**headers, "X-GetMedia-Via": "agent"}
+    assert menv.client.patch(path, headers=agent, json={"title": "无版本"}).status_code == 428
+    assert menv.client.delete(path, headers=agent).status_code == 428
+    assert menv.client.delete(path + "/file", headers=agent).status_code == 428
+
+    first = menv.client.patch(path, headers=headers, params={"expected_seq": seq}, json={"title": "先提交"})
+    assert first.status_code == 200, first.text
+    assert menv.client.patch(path, headers=agent, params={"expected_seq": seq},
+                             json={"title": "后提交"}).json()["code"] == "track_version_conflict"
+    for route in (path, path + "/file"):
+        stale = menv.client.delete(route, headers=agent, params={"expected_seq": seq})
+        assert stale.status_code == 412 and stale.json()["code"] == "track_version_conflict"
+    assert menv.client.get(path, headers=headers).json()["title"] == "先提交"
+    assert menv.client.get(f"/v2/media/{tid}", headers=headers).content == payload
+    removed = menv.client.delete(path + "/file", headers=agent,
+                                 params={"expected_seq": first.json()["updated_seq"]})
+    assert removed.status_code == 200 and not removed.json()["has_file"]
+
+
+def test_explicit_mobile_replacement_keeps_previous_bytes_and_rejects_stale_write(menv):
+    from hashlib import sha256
+
+    tid = _local_track(menv)["id"]
+    headers = hdr(menv.token)
+    path = f"/v2/tracks/{tid}/file"
+    first = _upload(menv, tid, b"old audio").json()
+    seq = first["updated_seq"]
+    assert _upload(menv, tid, b"legacy retry").json()["updated_seq"] == seq
+    edited = b"new audio"
+
+    def put(payload, **params):
+        return menv.client.put(path, headers=headers, params=params,
+                               files={"file": ("edit.mp3", payload, "application/octet-stream")})
+
+    assert put(edited).status_code == 422
+    kwargs = {"expected_seq": seq, "title": "剪辑版", "duration_sec": 1.2}
+    replaced = put(edited, **kwargs)
+    assert replaced.status_code == 200, replaced.text
+    current = replaced.json()
+    assert current["id"] == tid and current["title"] == "剪辑版"
+    assert current["sha256"] == sha256(edited).hexdigest() and current["duration_sec"] == 1.2
+    assert put(edited, **kwargs).json()["updated_seq"] == current["updated_seq"]
+    stale = put(b"conflicting edit", **kwargs)
+    assert stale.status_code == 412 and stale.json()["code"] == "track_version_conflict"
+    assert menv.client.get(f"/v2/media/{tid}", headers=headers).content == edited
+    history = menv.tmp / "media" / "edit-history"
+    assert [p.read_bytes() for p in history.iterdir()] == [b"old audio"]

@@ -63,6 +63,9 @@ interface LocalFileUploadTransport {
         file: File,
         onProgress: (sent: Long, total: Long) -> Unit = { _, _ -> },
     ): CloudTrack
+    suspend fun replaceFile(trackId: Long, file: File, seq: Long, title: String, durationSec: Double?,
+                            onProgress: (sent: Long, total: Long) -> Unit): CloudTrack
+
 }
 
 /**
@@ -192,18 +195,32 @@ class LibrarySyncClient(
         trackId: Long,
         file: File,
         onProgress: (sent: Long, total: Long) -> Unit,
-    ): CloudTrack = withContext(Dispatchers.IO) {
+    ): CloudTrack = writeFile(trackId, file, onProgress)
+
+    override suspend fun replaceFile(trackId: Long, file: File, seq: Long, title: String, durationSec: Double?,
+                                     onProgress: (sent: Long, total: Long) -> Unit): CloudTrack =
+        writeFile(trackId, file, onProgress, seq, title, durationSec)
+
+    private suspend fun writeFile(trackId: Long, file: File, onProgress: (Long, Long) -> Unit,
+                                  seq: Long? = null, title: String? = null, durationSec: Double? = null): CloudTrack =
+        withContext(Dispatchers.IO) {
         // 文件名只用来给后缀：服务端会自己生成 uuid 前缀的落盘名，不看这里的名字
         val size = file.length()
         val body = MultipartBody.Builder()
             .setType(MultipartBody.FORM)
             .addFormDataPart("file", file.name, progressBody(file.asRequestBody(octet), size, onProgress))
             .build()
+        val url = (base + PATH + "/" + trackId + "/file").toHttpUrl().newBuilder()
+        if (seq != null) {
+            url.addQueryParameter("expected_seq", seq.toString())
+            title?.take(200)?.let { url.addQueryParameter("title", it) }
+            durationSec?.takeIf { it > 0 }?.let { url.addQueryParameter("duration_sec", it.toString()) }
+        }
         val request = Request.Builder()
-            .url((base + PATH + "/" + trackId + "/file").toHttpUrl())
+            .url(url.build())
             .header("Accept", "application/json")
             .header("X-GetMedia-Session", session())
-            .post(body)
+            .method(if (seq == null) "POST" else "PUT", body)
             .build()
         call(uploadClient, request) { text -> LibrarySyncJson.singleTrack(text) }
     }

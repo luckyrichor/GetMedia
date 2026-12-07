@@ -30,6 +30,8 @@ import { Modal } from './ui';
 export interface TrimTarget {
   key: string;
   source: TrimSource;
+  expectedSeq?: number;
+  expectedFileRevision?: string;
   title: string;
   mediaType: MediaType;
   durationSec: number | null;
@@ -677,6 +679,7 @@ function TrimBody({ targets, first, onClose, onDone }: {
         const job = await ownerApi.trim({
           source: target.source, segments: clean, precise, mode,
           title: (titles[i] ?? '').trim(), formats,
+          ...(mode === 'overwrite' && { expected_seq: target.expectedSeq, expected_file_revision: target.expectedFileRevision }),
         });
         row.id = job.id;
         ids.push(job.id);

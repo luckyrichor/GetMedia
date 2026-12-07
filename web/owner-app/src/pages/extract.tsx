@@ -669,14 +669,21 @@ export function ExtractPage() {
                               class="btn btn-ghost small"
                               title="剪辑这一条（可以只留几段）"
                               onPointerEnter={prefetchTrim} onFocus={prefetchTrim}
-                              onClick={() => setTrimTargets([{
-                                key: `track-${j.track_id}`,
-                                source: { kind: 'track', track_id: j.track_id! } as const,
-                                title: j.title || j.input,
-                                mediaType: j.media_type,
-                                durationSec: null,
-                                hasFile: j.storage !== 'metadata',
-                              }])}
+                              onClick={async () => {
+                                try {
+                                  const track = await ownerApi.track(j.track_id!);
+                                  setTrimTargets([{
+                                    key: `track-${track.id}`,
+                                    source: { kind: 'track', track_id: track.id },
+                                    title: track.title,
+                                    mediaType: track.media_type,
+                                    durationSec: track.duration_sec,
+                                    hasFile: track.has_file, expectedSeq: track.updated_seq,
+                                  }]);
+                                } catch (e) {
+                                  setErr(messageFor(e));
+                                }
+                              }}
                             >
                               剪辑
                             </button>

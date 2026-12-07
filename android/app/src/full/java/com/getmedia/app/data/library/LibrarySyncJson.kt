@@ -96,6 +96,7 @@ object LibrarySyncJson {
             hasFile = o.optBoolean("has_file", false),
             favorite = o.optBoolean("favorite", false),
             category = o.text("category").orEmpty().trim(),
+            fileSha256 = o.text("sha256"),
         )
     }
 

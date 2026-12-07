@@ -525,6 +525,7 @@ export interface CreatorItem {
   added_at: number | null;
   /** 落盘时间；没落盘就是 null */
   stored_at: number | null;
+  file_revision?: string;
 }
 
 // ---------------- 定时（5d） ----------------
@@ -1186,10 +1187,11 @@ export const ownerApi = {
     return all;
   },
   track: (id: number) => api.request<Track>('GET', `/v2/tracks/${id}`),
-  renameTrack: (id: number, title: string) => api.request<Track>('PATCH', `/v2/tracks/${id}`, { title }),
-  dropFile: (id: number) => api.request<Track>('DELETE', `/v2/tracks/${id}/file`),
-  deleteTrack: (id: number) =>
-    api.request<{ ok: boolean; id: number; deleted: boolean }>('DELETE', `/v2/tracks/${id}`),
+  renameTrack: (id: number, title: string, seq: number) =>
+    api.request<Track>('PATCH', `/v2/tracks/${id}?expected_seq=${seq}`, { title }),
+  dropFile: (id: number, seq: number) => api.request<Track>('DELETE', `/v2/tracks/${id}/file?expected_seq=${seq}`),
+  deleteTrack: (id: number, seq: number) =>
+    api.request<{ ok: boolean; id: number; deleted: boolean }>('DELETE', `/v2/tracks/${id}?expected_seq=${seq}`),
   /** 建一条「导入」条目（只写元数据，不落盘）。同键已存在时 `created=false`，既有行不改。 */
   createTrack: (b: {
     media_type: MediaType; platform: string; video_id: string; title: string;
@@ -1206,7 +1208,8 @@ export const ownerApi = {
   // ---------- 裁剪（v25） ----------
   /** 提交一次裁剪。段是**保留**的部分，单位毫秒；服务端立刻返回任务号，切完再查。 */
   trim: (b: { source: TrimSource; segments: [number, number][]; precise: boolean;
-              mode: TrimMode; title: string; formats: string[] }) =>
+              mode: TrimMode; title: string; formats: string[];
+              expected_seq?: number; expected_file_revision?: string }) =>
     api.request<TrimJob>('POST', '/v2/trim', b),
   trimJob: (id: number) => api.request<TrimJob>('GET', `/v2/trim/${id}`),
   trims: (limit = 20) => api.request<{ items: TrimJob[] }>('GET', `/v2/trim?limit=${limit}`),

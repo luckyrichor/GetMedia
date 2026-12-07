@@ -27,6 +27,11 @@ enum class ArchiveState {
 
     companion object {
         /** 认不出来的值当 [NONE]：旧行本来就没有归档状态，不该被当成"等着传"。 */
-        fun of(name: String?): ArchiveState = entries.firstOrNull { it.name == name } ?: NONE
+        fun of(name: String?): ArchiveState = entries.firstOrNull { it.name == name?.substringBefore(':') } ?: NONE
+
+        fun replacementSeq(state: String): Long? =
+            state.substringAfter(':', "").toLongOrNull()?.takeIf { it > 0 }
+
+        fun replacing(seq: Long): String = "${PENDING.name}:$seq"
     }
 }

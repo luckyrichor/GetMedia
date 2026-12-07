@@ -16,7 +16,7 @@ from typing import Literal
 from urllib.parse import quote
 from uuid import uuid4
 
-from fastapi import BackgroundTasks, Depends, File, Header, Query, Response, UploadFile
+from fastapi import BackgroundTasks, Depends, File, Header, Query, Request, Response, UploadFile
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -518,19 +518,25 @@ def register(app, guard, engine, clock, *, resolver=None, store: MediaStore | No
             _translate(exc)
 
     @app.patch("/v2/tracks/{track_id}")
-    def patch_track(track_id: str, body: TrackPatchBody, ctx: AuthCtx = Depends(guard)):
+    def patch_track(track_id: str, body: TrackPatchBody, request: Request,
+                    expected_seq: int | None = Query(None, gt=0), ctx: AuthCtx = Depends(guard)):
+        if expected_seq is None and request.headers.get("X-GetMedia-Via") == "agent":
+            raise ApiError(428, "version_required", "请先读取条目并提供当前版本")
         try:
             return store.patch(ctx.user_id, _tid(track_id), title=body.title,
                                uploader=body.uploader, pinned=body.pinned,
                                favorite=body.favorite, category=body.category,
-                               category_set="category" in body.model_fields_set)
+                               category_set="category" in body.model_fields_set, expected_seq=expected_seq)
         except MediaError as exc:
             _translate(exc)
 
     @app.delete("/v2/tracks/{track_id}")
-    def delete_track(track_id: str, ctx: AuthCtx = Depends(guard)):
+    def delete_track(track_id: str, request: Request, expected_seq: int | None = Query(None, gt=0),
+                     ctx: AuthCtx = Depends(guard)):
+        if expected_seq is None and request.headers.get("X-GetMedia-Via") == "agent":
+            raise ApiError(428, "version_required", "请先读取条目并提供当前版本")
         try:
-            t = store.delete(ctx.user_id, _tid(track_id))
+            t = store.delete(ctx.user_id, _tid(track_id), expected_seq=expected_seq)
         except MediaError as exc:
             _translate(exc)
         return {"ok": True, "id": t["id"], "deleted": t["deleted"], "updated_seq": t["updated_seq"]}
@@ -596,28 +602,26 @@ def register(app, guard, engine, clock, *, resolver=None, store: MediaStore | No
             _translate(exc)
 
     @app.delete("/v2/tracks/{track_id}/file")
-    def drop_file(track_id: str, ctx: AuthCtx = Depends(guard)):
+    def drop_file(track_id: str, request: Request, expected_seq: int | None = Query(None, gt=0),
+                  ctx: AuthCtx = Depends(guard)):
+        if expected_seq is None and request.headers.get("X-GetMedia-Via") == "agent":
+            raise ApiError(428, "version_required", "请先读取条目并提供当前版本")
         try:
-            return store.remove_file(ctx.user_id, _tid(track_id))
+            return store.remove_file(ctx.user_id, _tid(track_id), expected_seq=expected_seq)
         except MediaError as exc:
             _translate(exc)
 
-    @app.post("/v2/tracks/{track_id}/file")
-    def upload_track_file(track_id: str, file: UploadFile = File(...),
-                          ctx: AuthCtx = Depends(guard)):
-        """手机把本机导入的原件传上来（``platform=local`` 的长期备份）。
-
-        这是**手机 → 服务器**这条方向；``/v2/extract`` 是服务器自己去拉，两者互不影响。
-        落进 ``archive`` 池子、按全站配额记账，空间不够时按"最旧优先"淘汰（`ensure_room`）。
-
-        幂等：这条已经在归档里就直接回当前行，不重写文件、不动 ``updated_seq``。
-        """
-        tid = _tid(track_id)
+    def _upload_track_file(track_id: str, file: UploadFile, ctx: AuthCtx, *,
+                           expected_seq: int | None = None, title: str | None = None,
+                           duration_sec: float | None = None):
         try:
+            tid = _tid(track_id)
             track = store.get(ctx.user_id, tid)
-            return store.save_upload(ctx.user_id, tid,
-                                     ext=_upload_ext(file.filename, track["media_type"]),
-                                     chunks=_iter_upload(file))
+            store.save_upload(ctx.user_id, tid,
+                              ext=_upload_ext(file.filename, track["media_type"]),
+                              chunks=_iter_upload(file), expected_seq=expected_seq,
+                              title=title.strip() or None if title else None, duration_sec=duration_sec)
+            return store.get(ctx.user_id, tid, include_file_hash=expected_seq is not None)
         except MediaError as exc:
             _translate(exc)
         except OSError as exc:
@@ -625,6 +629,19 @@ def register(app, guard, engine, clock, *, resolver=None, store: MediaStore | No
             raise ApiError(500, "write_failed", "服务器写入失败，请稍后重试") from exc
         finally:
             file.file.close()
+
+    @app.post("/v2/tracks/{track_id}/file")
+    def upload_track_file(track_id: str, file: UploadFile = File(...), ctx: AuthCtx = Depends(guard)):
+        """先备份原件。旧客户端重复上传现有归档时仍返回原记录。"""
+        return _upload_track_file(track_id, file, ctx)
+
+    @app.put("/v2/tracks/{track_id}/file")
+    def replace_track_file(track_id: str, expected_seq: int = Query(gt=0),
+                           title: str | None = Query(None, min_length=1, max_length=200),
+                           duration_sec: float | None = Query(None, gt=0),
+                           file: UploadFile = File(...), ctx: AuthCtx = Depends(guard)):
+        """覆盖同一曲目的归档内容。必须提供编辑前观察到的版本。"""
+        return _upload_track_file(track_id, file, ctx, expected_seq=expected_seq, title=title, duration_sec=duration_sec)
 
     # ---------- 媒体流 ----------
     @app.get("/v2/media/{track_id}")

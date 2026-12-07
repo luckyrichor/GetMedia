@@ -52,6 +52,7 @@ class TrackFile:
 
 
 CATEGORY_MAX = 200
+EDIT_HISTORY_SECONDS = 7 * 86400
 
 
 def _clean_category(value: str | None) -> str | None:
@@ -234,14 +235,16 @@ class MediaStore:
         if quota <= 0:
             raise MediaError("storage_disabled", f"{storage} 模式未开启", 409)
         need = max(0, int(need_bytes))
-        used = self.storage_used(storage)
+        self.prune_edit_history()
+        retained = self._retained_bytes(storage)
+        used = self.storage_used(storage) + retained
         if used + need > quota:
             over = used + need - quota
             if storage == "cache":
                 self.prune_cache(force_bytes=over)
             else:
                 self.evict_archive(over)
-            used = self.storage_used(storage)
+            used = self.storage_used(storage) + retained
         if used + need > quota:
             label = "服务器存储" if storage == "archive" else "服务器缓存"
             raise MediaError("quota_exceeded", f"{label}空间不足：单个文件比配额还大，换个存储方式试试", 409)
@@ -479,7 +482,7 @@ class MediaStore:
     def patch(self, user_id: str, track_id: int, *, title: str | None = None,
               uploader: str | None = None, pinned: bool | None = None,
               favorite: bool | None = None, category: str | None = None,
-              category_set: bool = False) -> dict:
+              category_set: bool = False, expected_seq: int | None = None) -> dict:
         """改条目自身字段。
 
         ``category_set`` 是"请求体里出现过 category"的标记：``None`` 与 ``""`` 都表示
@@ -503,66 +506,27 @@ class MediaStore:
             raise MediaError("nothing_to_update", "没有要修改的字段")
         with self.engine.begin() as c:
             seq = self._next_seq(c)
+            condition = " AND deleted=0 AND updated_seq=:expected" if expected_seq is not None else ""
             n = c.execute(text(f"UPDATE tracks SET {', '.join(sets)}, updated_seq=:seq, updated_at=:n "
-                               "WHERE id=:i AND user_id=:u"), {**params, "seq": seq}).rowcount
+                               "WHERE id=:i AND user_id=:u" + condition),
+                          {**params, "seq": seq, "expected": expected_seq}).rowcount
             if not n:
-                raise MediaError("track_not_found", "媒体不存在", 404)
+                self._raise_changed(c, user_id, track_id)
         return self.get(user_id, track_id, include_deleted=True)
+
+    def _raise_changed(self, c, user_id: str, track_id: int) -> None:
+        row = c.execute(text(f"SELECT {_COLS} FROM tracks WHERE id=:i AND user_id=:u"),
+                        {"i": track_id, "u": user_id}).first()
+        if row is None:
+            raise MediaError("track_not_found", "媒体不存在", 404)
+        current = _row_to_dict(row)
+        if current["deleted"]:
+            raise MediaError("track_deleted", "该条目已被删除", 409, extra={"track": current})
+        raise MediaError("track_version_conflict", "云端条目已变化，请刷新后重试",
+                         412, extra={"track": current})
 
     def delete_for_sync(self, user_id: str, track_id: int, expected_seq: int) -> dict:
-        """手机同步专用删除：带版本前置条件；平台归档行受保护，``local`` 行可以删。
-
-        与旧 :meth:`delete` 的差别：
-        - 需要 ``If-Match`` 版本，条件写在同一句 SQL 里，检查和更新之间没有空档；
-        - 平台条目的 ``archive`` 行直接 409 ``archive_protected``：存储文件是服务器长期
-          保留的资产，手机上的一次删除不能把它从网页正常列表里抹掉；
-        - **``platform=local`` 的行不受这条保护**：它的文件本来就是这台手机传上去的备份，
-          手机端删条目就该连云端备份一起删（用户明确要求"删除不可逆"）；
-        - 已经是墓碑时返回当前行（200），重复重放幂等；
-        - 旧网页接口的 ``delete`` 行为完全不变（由它自己按平台分叉）。
-        """
-        if expected_seq <= 0:
-            raise MediaError("bad_version", "条目版本不正确")
-        with self.engine.begin() as c:
-            row = c.execute(text(f"SELECT {_COLS} FROM tracks WHERE id=:i AND user_id=:u"),
-                            {"i": track_id, "u": user_id}).first()
-            if row is None:
-                raise MediaError("track_not_found", "媒体不存在", 404)
-            current = _row_to_dict(row)
-            # 已经删了：重放同一请求不产生任何新效果，直接成功（响应丢失后的重试靠这条）
-            if current["deleted"]:
-                return current
-            local = (current["platform"] or "").lower() == "local"
-            if current["storage"] == "archive" and not local:
-                raise MediaError("archive_protected", "云端归档条目不能从手机端移除；如需删除请在网页端处理归档",
-                                 409, extra={"track": current})
-            if current["updated_seq"] != expected_seq:
-                raise MediaError("track_version_conflict", "云端条目已变化，请刷新后重试",
-                                 412, extra={"track": current})
-            if local and row._mapping["media_path"]:
-                self._unlink(self.dir_for(current["storage"]), row._mapping["media_path"])
-            clear = ", media_path=NULL, bytes=0, sha256=NULL, storage='metadata', cache_expires_at=NULL" \
-                if local else ""
-            seq = self._next_seq(c)
-            n = c.execute(text(
-                f"UPDATE tracks SET deleted=1, updated_seq=:s, updated_at=:n{clear}"
-                " WHERE id=:i AND user_id=:u AND deleted=0 AND updated_seq=:e"),
-                {"i": track_id, "u": user_id, "s": seq, "n": self.now(), "e": expected_seq}).rowcount
-            if n != 1:
-                # 条件写没命中：把真实状态读出来，按同一套错误码回答（并发修改不会静默成功）
-                latest = c.execute(text(f"SELECT {_COLS} FROM tracks WHERE id=:i AND user_id=:u"),
-                                   {"i": track_id, "u": user_id}).first()
-                if latest is None:
-                    raise MediaError("track_not_found", "媒体不存在", 404)
-                now = _row_to_dict(latest)
-                if now["deleted"]:
-                    return now
-                if now["storage"] == "archive" and (now["platform"] or "").lower() != "local":
-                    raise MediaError("archive_protected", "云端归档条目不能从手机端移除；如需删除请在网页端处理归档",
-                                     409, extra={"track": now})
-                raise MediaError("track_version_conflict", "云端条目已变化，请刷新后重试",
-                                 412, extra={"track": now})
-        return self.get(user_id, track_id, include_deleted=True)
+        return self.delete(user_id, track_id, expected_seq=expected_seq, protect_archive=True)
 
     def patch_title_for_sync(self, user_id: str, track_id: int, title: str,
                              expected_seq: int) -> dict:
@@ -605,32 +569,32 @@ class MediaStore:
                                  412, extra={"track": now})
         return self.get(user_id, track_id, include_deleted=True)
 
-    def delete(self, user_id: str, track_id: int) -> dict:
-        """删除条目：平台条目只写墓碑，``platform=local`` 连文件一起真删。
-
-        平台条目（B 站/抖音）的文件是缓存或中转产物，删记录时留着让它按过期规则回收；
-        记录本身必须留成墓碑，否则另一台设备会把它当新条目推回来。
-
-        ``local`` 条目存的是用户自己导入的原件备份（archive）。这种文件没有任何地方能重新
-        拉出来，留着就是**永久占配额又永远没人读**，所以删除即真删，并清空 ``media_path`` /
-        ``bytes`` / ``sha256``。手机上的那份副本归手机自己管，服务器不碰。
-        """
+    def delete(self, user_id: str, track_id: int, *, expected_seq: int | None = None,
+               protect_archive: bool = False) -> dict:
+        """Write a tombstone before unlinking any file owned by this row."""
         with self.engine.begin() as c:
-            row = c.execute(text("SELECT platform, media_path, storage, deleted FROM tracks"
-                                 " WHERE id=:i AND user_id=:u"),
+            seq = self._next_seq(c)
+            row = c.execute(text(f"SELECT {_COLS} FROM tracks WHERE id=:i AND user_id=:u"),
                             {"i": track_id, "u": user_id}).first()
             if row is None:
                 raise MediaError("track_not_found", "媒体不存在", 404)
-            m = row._mapping
-            local = (m["platform"] or "").lower() == "local"
-            if local and m["media_path"] and not m["deleted"]:
-                self._unlink(self.dir_for(m["storage"]), m["media_path"])
-            seq = self._next_seq(c)
-            clear = ", media_path=NULL, bytes=0, sha256=NULL, storage='metadata', cache_expires_at=NULL" \
-                if local else ""
-            c.execute(text(f"UPDATE tracks SET deleted=1, updated_seq=:s, updated_at=:n{clear}"
-                           " WHERE id=:i AND user_id=:u AND deleted=0"),
-                      {"i": track_id, "u": user_id, "s": seq, "n": self.now()})
+            current = _row_to_dict(row)
+            if current["deleted"]:
+                return current
+            local = current["platform"].lower() == "local"
+            if protect_archive and current["storage"] == "archive" and not local:
+                raise MediaError("archive_protected", "云端归档条目不能从手机端移除；如需删除请在网页端处理归档",
+                                 409, extra={"track": current})
+            clear = ", media_path=NULL, bytes=0, sha256=NULL, storage='metadata', cache_expires_at=NULL" if local else ""
+            condition = " AND updated_seq=:expected" if expected_seq is not None else ""
+            n = c.execute(text(f"UPDATE tracks SET deleted=1, updated_seq=:s, updated_at=:n{clear}"
+                               " WHERE id=:i AND user_id=:u AND deleted=0" + condition),
+                          {"i": track_id, "u": user_id, "s": seq, "n": self.now(),
+                           "expected": expected_seq}).rowcount
+            if not n:
+                self._raise_changed(c, user_id, track_id)
+        if local and row._mapping["media_path"]:
+            self._unlink(self.dir_for(current["storage"]), row._mapping["media_path"])
         return self.get(user_id, track_id, include_deleted=True)
 
     def restore(self, user_id: str, track_id: int) -> dict:
@@ -667,14 +631,14 @@ class MediaStore:
     def attach_file(self, user_id: str, track_id: int, *, storage: str, filename: str,
                     nbytes: int, sha256: str, ttl_seconds: int | None = None,
                     expected_seq: int | None = None,
-                    duration_sec: float | None = None) -> dict:
+                    duration_sec: float | None = None, title: str | None = None) -> dict:
         now = self.now()
         expires = now + ttl_seconds if (storage == "cache" and ttl_seconds) else None
         if storage == "cache" and expires is None:
             expires = now + self.s.cache_ttl_seconds
         # 时长只有"换掉文件"的场景才需要改（网页端裁剪覆盖）。上传原件与提取落盘都传 None，
         # 保持"时长来自元数据"的原有语义。
-        extra = ", duration_sec=:d" if duration_sec is not None else ""
+        extra = (", duration_sec=:d" if duration_sec is not None else "") + (", title=:title" if title else "")
         with self.engine.begin() as c:
             seq = self._next_seq(c)
             condition = " AND deleted=0 AND updated_seq=:expected" if expected_seq is not None else ""
@@ -684,13 +648,14 @@ class MediaStore:
                            " WHERE id=:i AND user_id=:u" + condition),
                       {"st": storage, "p": filename, "b": nbytes, "h": sha256, "e": expires,
                        "s": seq, "n": now, "i": track_id, "u": user_id, "expected": expected_seq,
-                       "d": duration_sec})
+                       "d": duration_sec, "title": title})
             if expected_seq is not None and updated.rowcount != 1:
                 raise MediaError("target_changed", "原条目已变更，请重新打开", 409)
         return self.get(user_id, track_id, include_deleted=True)
 
     def save_upload(self, user_id: str, track_id: int, *, ext: str,
-                    chunks: Iterable[bytes]) -> dict:
+                    chunks: Iterable[bytes], expected_seq: int | None = None,
+                    title: str | None = None, duration_sec: float | None = None) -> dict:
         """手机上传某条目的原件，落到 ``archive`` 并记账（``platform=local`` 专用）。
 
         顺序是"先落临时文件、再腾地方、最后原子改名"：
@@ -700,8 +665,8 @@ class MediaStore:
         已经归档过的行**直接返回**（幂等）：客户端可能因为响应丢失重传同一个文件，
         重复写只会白占一份空间、还多一次 ``updated_seq``。
         """
-        track = self.get(user_id, track_id)
-        if track["has_file"] and track["storage"] == "archive":
+        track = self.get(user_id, track_id, include_file_hash=True)
+        if expected_seq is None and track["has_file"] and track["storage"] == "archive":
             return track
         dest = self.dir_for("archive")
         dest.mkdir(parents=True, exist_ok=True)
@@ -721,15 +686,107 @@ class MediaStore:
                 _os.fsync(f.fileno())
             if size <= 0:
                 raise MediaError("empty_file", "上传的文件是空的", 400)
+            if expected_seq is not None:
+                if track.get("sha256") == digest.hexdigest() and self.file_for(user_id, track_id) and (
+                    title is None or track["title"] == title
+                ):
+                    return track
+                if track["updated_seq"] != expected_seq:
+                    raise MediaError("track_version_conflict", "云端条目已变化，本机文件已保留", 412,
+                                     extra={"track": track})
+                return self.replace_track_file(
+                    user_id, track_id, part, storage="archive", extension=ext, size=size,
+                    digest=digest.hexdigest(), expected_seq=expected_seq, title=title, duration_sec=duration_sec,
+                )
             self.ensure_room("archive", size)
             filename = f"{track_id}-{uuid4().hex}.{ext}"
             part.chmod(0o600)
             part.replace(dest / filename)
-        except Exception:
+            try:
+                return self.attach_file(user_id, track_id, storage="archive", filename=filename,
+                                        nbytes=size, sha256=digest.hexdigest(), expected_seq=track["updated_seq"])
+            except Exception:
+                (dest / filename).unlink(missing_ok=True)
+                raise
+        finally:
             part.unlink(missing_ok=True)
+
+    def _history_dir(self, storage: str) -> Path:
+        return self.dir_for(storage) / "edit-history"
+
+    def _retained_bytes(self, storage: str) -> int:
+        retained = 0
+        for path in self._history_dir(storage).glob("*"):
+            try:
+                retained += path.stat().st_size
+            except FileNotFoundError:
+                continue
+        return retained
+
+    def replacement_room(self, storage: str, size: int) -> None:
+        self.prune_edit_history()
+        if self.storage_used(storage) + self._retained_bytes(storage) + size > self.quota_of(storage):
+            raise MediaError("quota_exceeded", "空间不足，无法同时保留新文件和上一版本", 409)
+
+    def preserve_edit_file(self, storage: str, old: Path, *, owner: str) -> Path:
+        history = self._history_dir(storage)
+        history.mkdir(mode=0o700, parents=True, exist_ok=True)
+        saved = history / f"{self.now()}-{uuid4().hex}-{owner}-{old.name}"
+        saved.hardlink_to(old)
+        return saved
+
+    def drop_edit_history(self, user_id: str) -> None:
+        for storage in ("archive", "cache"):
+            for path in self._history_dir(storage).glob(f"*-{user_id}-*"):
+                path.unlink(missing_ok=True)
+
+    def prune_edit_history(self) -> int:
+        removed = 0
+        for storage in ("archive", "cache"):
+            for path in self._history_dir(storage).glob("*"):
+                stamp = path.name.partition("-")[0]
+                if stamp.isdecimal() and int(stamp) + EDIT_HISTORY_SECONDS <= self.now():
+                    path.unlink(missing_ok=True)
+                    removed += 1
+        return removed
+
+    @staticmethod
+    def stage_edit_file(source: Path, target: Path) -> None:
+        temporary = target.with_name(f".{target.name}.part")
+        try:
+            shutil.copyfile(source, temporary)
+            temporary.chmod(0o600)
+            temporary.replace(target)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+    def replace_track_file(self, user_id: str, track_id: int, staged: Path, *, storage: str,
+                           extension: str, size: int, digest: str, expected_seq: int,
+                           title: str | None = None, duration_sec: float | None = None) -> dict:
+        current = self.get(user_id, track_id)
+        if current["updated_seq"] != expected_seq:
+            raise MediaError("track_version_conflict", "云端条目已变化，请重新打开", 412,
+                             extra={"track": current})
+        old = self.file_for(user_id, track_id)
+        self.replacement_room(storage, size)
+        target = self.dir_for(storage) / f"{track_id}-{uuid4().hex}.{extension}"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        saved = self.preserve_edit_file(current["storage"], old.path, owner=user_id) if old else None
+        try:
+            self.stage_edit_file(staged, target)
+            result = self.attach_file(user_id, track_id, storage=storage, filename=target.name, nbytes=size,
+                                      sha256=digest, expected_seq=expected_seq, title=title,
+                                      duration_sec=duration_sec)
+        except Exception as exc:
+            target.unlink(missing_ok=True)
+            if saved:
+                saved.unlink(missing_ok=True)
+            if isinstance(exc, MediaError) and exc.code == "target_changed":
+                raise MediaError("track_version_conflict", "云端条目已变化，请重新打开", 412) from exc
             raise
-        return self.attach_file(user_id, track_id, storage="archive", filename=filename,
-                                nbytes=size, sha256=digest.hexdigest())
+        if old:
+            self._unlink(self.dir_for(current["storage"]), old.path.name)
+        return result
 
     def touch(self, track_id: int) -> None:
         with self.engine.begin() as c:
@@ -782,19 +839,24 @@ class MediaStore:
                 removed["tracks" if r["kind"] == "track" else "items"] += 1
         return removed
 
-    def remove_file(self, user_id: str, track_id: int) -> dict:
-        tf = self.file_for(user_id, track_id)
-        if tf is not None:
-            try:
-                tf.path.unlink()
-            except OSError:
-                raise MediaError("file_busy", "文件正在使用，稍后再试", 409) from None
+    def remove_file(self, user_id: str, track_id: int, *, expected_seq: int | None = None) -> dict:
         with self.engine.begin() as c:
+            row = c.execute(text(
+                "SELECT storage, media_path FROM tracks WHERE id=:i AND user_id=:u AND deleted=0"
+            ), {"i": track_id, "u": user_id}).mappings().one_or_none()
+            if row is None:
+                raise MediaError("track_not_found", "媒体条目不存在", 404)
             seq = self._next_seq(c)
-            c.execute(text("UPDATE tracks SET media_path=NULL, bytes=0, storage='metadata',"
-                           " cache_expires_at=NULL, updated_seq=:s, updated_at=:n WHERE id=:i AND user_id=:u"),
-                      {"s": seq, "n": self.now(), "i": track_id, "u": user_id})
-        return self.get(user_id, track_id, include_deleted=True)
+            condition = " AND updated_seq=:expected" if expected_seq is not None else ""
+            updated = c.execute(text(
+                "UPDATE tracks SET media_path=NULL, bytes=0, storage='metadata', sha256=NULL,"
+                " cache_expires_at=NULL, updated_seq=:s, updated_at=:n WHERE id=:i AND user_id=:u" + condition
+            ), {"s": seq, "n": self.now(), "i": track_id, "u": user_id, "expected": expected_seq})
+            if updated.rowcount != 1:
+                self._raise_changed(c, user_id, track_id)
+        if row["media_path"] and row["storage"] in ("cache", "archive"):
+            self._unlink(self.dir_for(row["storage"]), row["media_path"])
+        return self.get(user_id, track_id)
 
     # ---------- 提取任务 ----------
     _JOB_FIELDS = ("id", "media_type", "storage", "platform", "video_id", "status",

@@ -56,12 +56,19 @@ class LocalArchiveBackup(
             // `finally` 里收掉，失败/取消/成功都不会把进度留在界面上。
             UploadProgress.start(track.id, track.title, file.length())
             try {
-                writeDone(
-                    track.id,
-                    transport.uploadFile(track.serverId!!, file) { sent, total ->
-                        UploadProgress.update(track.id, sent, total)
-                    },
-                )
+                val seq = ArchiveState.replacementSeq(track.archiveState)
+                val progress: (Long, Long) -> Unit = { sent, total -> UploadProgress.update(track.id, sent, total) }
+                val remote = if (seq == null) {
+                    transport.uploadFile(track.serverId!!, file, progress)
+                } else {
+                    transport.replaceFile(track.serverId!!, file, seq, track.title, track.durationSec, progress)
+                }
+                if (seq != null && (track.audioSha256 == null || remote.fileSha256 != track.audioSha256)) {
+                    markUnable(track, "云端文件校验失败，已保留本机剪辑文件")
+                    unable++
+                    continue
+                }
+                writeDone(track, remote)
                 uploaded++
             } catch (e: LibrarySyncException) {
                 when {
@@ -72,8 +79,8 @@ class LocalArchiveBackup(
                         reason = reasonOf(e)
                         break
                     }
-                    permanent(e) -> { markUnable(track.id, reasonOf(e)); unable++ }
-                    else -> { writeFailure(track.id, e); failed++ }
+                    permanent(e) -> { markUnable(track, reasonOf(e)); unable++ }
+                    else -> { writeFailure(track, e); failed++ }
                 }
             } finally {
                 UploadProgress.finish()
@@ -88,7 +95,7 @@ class LocalArchiveBackup(
      * `accountKey` 必须对得上，否则会把上一个账号导入的文件传到这个账号下面。
      */
     internal fun pending(track: TrackEntity, now: Long): Boolean {
-        if (!track.platform.equals("local", ignoreCase = true)) return false
+        if (!track.platform.equals("local", ignoreCase = true) && ArchiveState.replacementSeq(track.archiveState) == null) return false
         if (track.serverId == null || track.serverId <= 0) return false
         if (track.syncState == LibraryMark.DETACHED) return false
         if (track.accountKey != account) return false
@@ -132,14 +139,15 @@ class LocalArchiveBackup(
         return n
     }
 
-    private suspend fun writeDone(id: Long, cloud: CloudTrack) = db.withTransaction {
-        val row = dao.byId(id)?.takeIf { it.accountKey == account } ?: return@withTransaction
+    private suspend fun writeDone(track: TrackEntity, cloud: CloudTrack) = db.withTransaction {
+        val row = pendingRow(track) ?: return@withTransaction
         dao.updateExisting(
             row.copy(
                 archiveState = ArchiveState.DONE.name,
                 archiveTries = 0,
                 archiveNextAt = 0,
                 archiveNote = null,
+                confirmedTitle = cloud.title,
                 // 服务器侧刚写完，存储类型与版本都以它回的为准
                 serverStorage = cloud.storage.ifBlank { "archive" },
                 serverSeq = cloud.updatedSeq.takeIf { it > 0 } ?: row.serverSeq,
@@ -148,13 +156,13 @@ class LocalArchiveBackup(
         )
     }
 
-    private suspend fun writeFailure(id: Long, e: LibrarySyncException) = db.withTransaction {
-        val row = dao.byId(id) ?: return@withTransaction
+    private suspend fun writeFailure(track: TrackEntity, e: LibrarySyncException) = db.withTransaction {
+        val row = pendingRow(track) ?: return@withTransaction
         val tries = row.archiveTries + 1
         val wait = waitAfter(tries, e.retryAfterSeconds)
         dao.updateExisting(
             row.copy(
-                archiveState = ArchiveState.PENDING.name,
+                archiveState = row.archiveState,
                 archiveTries = tries,
                 archiveNextAt = nowMs() + wait,
                 archiveNote = if (tries % ROUND == 0) "暂时无法备份到云端，稍后自动重试" else "备份未完成，稍后重试",
@@ -162,18 +170,25 @@ class LocalArchiveBackup(
         )
     }
 
-    private suspend fun markUnable(id: Long, reason: String) = db.withTransaction {
-        val row = dao.byId(id) ?: return@withTransaction
+    private suspend fun markUnable(track: TrackEntity, reason: String) = db.withTransaction {
+        val row = pendingRow(track) ?: return@withTransaction
         dao.updateExisting(
             row.copy(
-                archiveState = ArchiveState.UNABLE.name,
+                archiveState = ArchiveState.replacementSeq(row.archiveState)?.let { "${ArchiveState.UNABLE.name}:$it" }
+                    ?: ArchiveState.UNABLE.name,
                 archiveNextAt = 0,
                 archiveNote = reason,
             ),
         )
     }
 
+    private suspend fun pendingRow(track: TrackEntity): TrackEntity? = dao.byId(track.id)?.takeIf {
+        it.accountKey == account && it.serverId == track.serverId && it.localPath == track.localPath &&
+            it.archiveState == track.archiveState
+    }
+
     private fun reasonOf(e: LibrarySyncException): String = when {
+        e.problem == LibrarySyncProblem.VERSION_CONFLICT -> "云端版本已变更，已保留本机剪辑文件"
         e.code == "quota_exceeded" -> "云端空间不足，这个文件没能备份"
         e.code == "storage_disabled" -> "服务器没有开启长期存储"
         e.problem == LibrarySyncProblem.TRACK_DELETED -> "这条在云端已被删除"

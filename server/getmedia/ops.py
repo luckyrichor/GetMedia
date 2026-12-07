@@ -94,8 +94,9 @@ class Ops:
                 c.execute(text("DELETE FROM users WHERE id=:u AND tier<>'admin'"), {"u": uid})
                 c.execute(text("INSERT OR IGNORE INTO deletion_ledger(user_id,deleted_at) VALUES(:u,:n)"), {"u": uid, "n": now})
                 c.execute(text("UPDATE deletion_requests SET executed_at=:n WHERE user_id=:u"), {"u": uid, "n": now})
-            if names and self.media:
+            if self.media:
                 self.media.drop_names(names)
+                self.media.drop_edit_history(uid)
             deleted += 1
         return deleted
 
@@ -122,6 +123,8 @@ class Ops:
             out["tables"] = self._cleanup_tables(c, now)
         out.update({f"feedback_{k}": v for k, v in self.fb.cleanup().items()})
         out["snapshots"] = self.prune_snapshots()
+        if self.media is not None:
+            out["edit_history"] = self.media.prune_edit_history()
         # 失败上报的日志全文是按天目录存的独立文件，跟库里那份记录同一个保留期（默认 7 天）
         out["diagnostic_logs"] = prune_diagnostic_logs(
             self.s, now - self.s.diagnostics_retention_days * 86400)

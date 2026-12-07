@@ -658,3 +658,31 @@ def test_bad_segments_rejected_at_submit(env, video):
     r = submit(env, {"source": {"kind": "track", "track_id": tid}, "segments": [[1000, 1000]]})
     assert r.status_code == 400
     assert r.json()["code"] == "bad_segments"
+
+
+@needs_ffmpeg
+def test_track_trim_rejects_a_write_during_encoding_and_keeps_old_file(env, video, monkeypatch):
+    tid = upload_track(env, video, media_type="video")
+    path = f"/v2/tracks/{tid}"
+    headers = hdr(env.token)
+    seq = env.client.get(path, headers=headers).json()["updated_seq"]
+    original = env.client.get(f"/v2/media/{tid}", headers=headers).content
+    encode = ff.run
+
+    def encode_and_rename(*args, **kwargs):
+        output = encode(*args, **kwargs)
+        changed = env.client.patch(path, headers=headers, params={"expected_seq": seq},
+                                   json={"title": "并发修改"})
+        assert changed.status_code == 200, changed.text
+        return output
+
+    monkeypatch.setattr(ff, "run", encode_and_rename)
+    payload = {"source": {"kind": "track", "track_id": tid}, "segments": [[0, 1000]],
+               "mode": "overwrite", "title": "过期剪辑", "expected_seq": seq}
+    submitted = submit(env, payload)
+    assert submitted.status_code == 202, submitted.text
+    job = wait(env, submitted.json()["id"])
+    assert job["status"] == "failed" and job["error_code"] == "track_version_conflict", job
+    assert submit(env, payload).status_code == 412
+    assert env.client.get(path, headers=headers).json()["title"] == "并发修改"
+    assert env.client.get(f"/v2/media/{tid}", headers=headers).content == original

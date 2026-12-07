@@ -63,3 +63,9 @@ App ≤ 5 台、网页 ≤ 3 个。设备项：`id`、`channel`、`device`、`ap
 `multipart/form-data`：`text`（必填，≤ 2000 字）、`category`、`contact?`（≤ 200，只进正文）、`diagnostics?`（JSON，白名单字段）、`idempotency_key`、`images`（≤ 3 张，每张 ≤ 5 MB，合计 ≤ 12 MB；只收 JPEG/PNG/WebP，服务端重新编码并清除元数据）。
 先落库，再异步发信；发信失败不影响响应。返回 `201 {"id": "<uuid>"}`；相同 `idempotency_key`（8–64 位字母数字/_/-，按账号隔离）返回同一结果，不重复入库、不计限流。限流：每账号每天 5 条、每 IP 每天 10 条、同账号间隔 ≥30 秒 → `429`；图片不合规 → `422 bad_image`；数量/大小超限 → `413 too_large`；图片总量达 2 GB → `507 storage_full`（可不带图重试）。`category`：bug/suggestion/account/other。
 诊断白名单：`app_version`、`os`、`device`、`channel`、`network_type`、`locale`、`last_error_code`。服务端二次过滤，丢弃含 cookie / token / password / Authorization / 带查询串完整 URL 的内容。
+
+## 多端同步 Phase 0 条件写
+
+- `PATCH /v2/tracks/{id}`、`DELETE /v2/tracks/{id}` 和 `DELETE /v2/tracks/{id}/file` 支持查询参数 `expected_seq`，取自条目读取响应的 `updated_seq`。过时写入返回 HTTP 412、`track_version_conflict`。Agent 的这三种调用缺参数返回 428。旧网页和旧手机继续兼容原有请求。
+- `POST /v2/trim` 覆盖曲库条目时传 `expected_seq`，覆盖创作产物时传 `expected_file_revision`（创作条目的 `file_revision`）。服务端对提交和落盘均检查，异步冲突用任务的 `error_code` 返回。旧请求会在提交时捕获源版本；Agent 覆盖必须显式传版本。另存无需版本参数。
+- `PUT /v2/tracks/{id}/file?expected_seq=<seq>` 是显式覆盖。使用 multipart 的 `file`，可附查询参数 `title`、`duration_sec`。保持曲目 ID，新内容归档并返回 SHA-256。旧的 POST 上传入口仍使用首次归档语义。被替换的旧文件保留七天，受存储池预算限制。

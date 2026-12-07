@@ -390,3 +390,7 @@ python3 tools/scan_forbidden.py heavy android/app/src/main android/app/src/free 
 - 2026-11-17：定时倒计时遮挡排序控件的缺陷（三处同源）修复已提交并推送（`15a1481`），工具栏回归 10 项，free/full 单测当轮全过（当前基线 145/165，含导出节点 A 的 16 项）；导出方案按用户 6 点决定修订并确认，节点 A 已交付；`ui-plan.md` 出到 v3；P6 部署材料改到 v4（本地）。未部署、未安装、未退役。
 
 - 2026-11-01：Codex 同步 GitHub wp5a-android-base@0f4dfc3，完成首次本轮 Mac Debug 构建验证，补充 AGENTS/CLAUDE、构建报告和日志，更新 STATUS。没有改业务代码、提交、推送、安装或部署。
+
+## 多端同步 Phase 0
+
+无 schema 改动。Android 拆开剪辑覆盖与另存的同步状态，并保护遭遇墓碑的本机导入文件。管理台、Agent 和服务端用版本前置条件保护媒体写入和剪辑覆盖。手机与服务器的剪辑覆盖保留上一版七天。下一阶段先实现兼容类型键和读路径，设计见 [同步审查与方案](docs/multi-device-sync-review.md)。本阶段管理台需要匹配的服务端版本。

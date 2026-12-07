@@ -315,3 +315,7 @@ Android full 0.1.10 / versionCode 11 实现备份恢复项原行关联及缺文�
 | WP8 验收报告 | 未开始 | |
 
 未验收内容、阻塞项与需要用户操作的事项在各 `docs/reports/wp*-summary.md` 中列出。
+
+## 多端同步 Phase 0
+
+本机唯一副本的墓碑保护、剪辑新副本独立绑定、覆盖后上一版本保护、网页及 Agent 条件写已进入源码。多类型迁移、内容修订提示和设备快照暂未实施。详见 [同步审查与方案](multi-device-sync-review.md)。
