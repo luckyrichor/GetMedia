@@ -483,6 +483,45 @@ internal object LibraryToolbarTags {
     fun check(field: SortField): String = "sort-option-${field.name}-check"
 }
 
+@Composable
+internal fun LibrarySearchField(
+    query: String,
+    onQueryChange: (String) -> Unit,
+    kind: MediaKind,
+    modifier: Modifier = Modifier,
+) {
+    OutlinedTextField(
+        value = query,
+        onValueChange = onQueryChange,
+        placeholder = { Text(if (kind == MediaKind.AUDIO) "搜索音频名称" else "搜索视频名称", style = MaterialTheme.typography.bodyMedium) },
+        leadingIcon = { Icon(Icons.Default.Search, null, Modifier.size(18.dp), tint = uiMuted()) },
+        trailingIcon = if (query.isNotEmpty()) {
+            {
+                IconButton(
+                    onClick = { onQueryChange("") },
+                    modifier = Modifier.padding(end = 10.dp).size(48.dp),
+                ) {
+                    Icon(
+                        Icons.Default.Close,
+                        contentDescription = "清除搜索",
+                        modifier = Modifier.size(20.dp),
+                        tint = uiMuted(),
+                    )
+                }
+            }
+        } else null,
+        singleLine = true,
+        shape = RoundedCornerShape(14.dp),
+        colors = OutlinedTextFieldDefaults.colors(
+            focusedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.45f),
+            unfocusedBorderColor = Color.Transparent,
+            focusedContainerColor = uiCardColor(),
+            unfocusedContainerColor = uiAccentContainer(),
+        ),
+        modifier = modifier,
+    )
+}
+
 @OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
 fun LibraryScreenV2(openCategories: Boolean = false, onGoExtract: () -> Unit = {}) {
@@ -731,18 +770,10 @@ fun LibraryScreenV2(openCategories: Boolean = false, onGoExtract: () -> Unit = {
             }
             if (section == 0) {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedTextField(
-                        query, { query = it },
-                        placeholder = { Text(if (kind == MediaKind.AUDIO) "搜索音频名称" else "搜索视频名称", style = MaterialTheme.typography.bodyMedium) },
-                        leadingIcon = { Icon(Icons.Default.Search, null, Modifier.size(18.dp), tint = uiMuted()) },
-                        singleLine = true,
-                        shape = RoundedCornerShape(14.dp),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.45f),
-                            unfocusedBorderColor = Color.Transparent,
-                            focusedContainerColor = uiCardColor(),
-                            unfocusedContainerColor = uiAccentContainer(),
-                        ),
+                    LibrarySearchField(
+                        query = query,
+                        onQueryChange = { query = it },
+                        kind = kind,
                         modifier = Modifier.weight(1f),
                     )
                     Row(

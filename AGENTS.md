@@ -240,6 +240,8 @@ python3 tools/scan_forbidden.py heavy android/app/src/main android/app/src/free 
 
 ## 更新日志
 
+- 2026-12-06：Android 媒体库搜索框新增共享清除控件，保留查询变更路径和焦点。free 497 项、full 800 项单测和双风味 Lint 通过。本轮不发 APK。
+
 - 2026-12-05：修 Agent 自带密钥的 **SSRF**。用户填的 `base_url` 会被服务端拿去发请求（`GET {base}/models`、`POST {base}/chat/completions`），原来只校验 https，`https://127.0.0.1/v1`、`https://10.0.0.8/v1`、`https://169.254.169.254/…`（云元数据）都能存进去。新增 `server/getmedia/netguard.py`：保存时挡 IP 字面量（回环 / 私网 / 链路本地 / CGNAT / 组播 / 保留）、内部主机名（`localhost`、`*.internal`、`*.local`…）与单标签主机名；域名还要解析一遍，**任何一条** A/AAAA 落进危险段就拒；`fetch_models` 与 `ModelBrain._post` 在**每次请求前**再查一次（挡 DNS 重绑定，httpx 默认不跟随重定向，302 也导不进去）。判据是**显式网段黑名单**而不是 `ip.is_global`——线上出网走 mihomo TUN + fake-IP，域名一律解析成 `198.18.0.x`，`is_global` 会把 DeepSeek / 火山 / 百炼全误杀（已实测 8 个平台）。测试：pytest **985 passed / 60 skipped**（新增 `test_netguard.py` 54 例 + `test_agent_keys.py` 4 例）。
 
 - 2026-12-03：Agent 页三处修正（纯前端，提交在重排之后）。**额度文案**：管理员那一格显示的是**参数本身**——「完整版每日 50 次」（就是 `llm_daily_cap`，旁边「修改」改的也是它），**不显示自己的用量**（管理员本来不限次，说"今日用了几次"只会让人以为有额度）；普通完整版才是「今日 N / cap」，自有密钥是「自有密钥 · 不计次」。之前一律显示 `calls_today / daily_cap`，管理员看到「今日 2 / 50」，是把完整版的上限参数当成了自己的分母（管理员 `limit.cap` 恒为 0）。**快捷键改成 Enter 直接发送**，Shift / ⌘ / Ctrl + Enter 换行——注意 ⌘/Ctrl + Enter 在 Chromium 里不会触发 textarea 的默认换行（macOS 上 Cmd 是系统修饰键），必须页面自己插；输入法组合中的回车不发送。占位去掉「（不要粘贴 Cookie 或令牌）」，只留「说一句你要什么…」。
