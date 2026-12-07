@@ -64,6 +64,10 @@ object LibraryLocalEdits {
         return RestoredIdentity("local", track.videoId, 1, kind)
     }
 
+    // Existing queue rows keep their original key. New protocol rows scope it by media type.
+    internal fun removalKey(key: String, type: String?): String =
+        type?.lowercase()?.takeIf { it == "audio" || it == "video" }?.let { "typed:$it:$key" } ?: key
+
     /** 删除队列用的身份：平台条目靠链接解析，本机导入靠 `loc_` 编号。 */
     private fun identityOf(track: TrackEntity): RestoredIdentity? =
         track.restoredKey() ?: localIdentity(track)
@@ -79,7 +83,8 @@ object LibraryLocalEdits {
         var queued = 0
         tracks.filter { it.id in cloudIds && canQueueCloudDelete(it, account) }.forEach { track ->
             val identity = identityOf(track) ?: return@forEach
-            val videoKey = LocalIds.key(identity.platform, identity.videoId, identity.page)
+            val videoKey = removalKey(LocalIds.key(identity.platform, identity.videoId, identity.page),
+                identity.type.takeIf { track.serverEntryUuid != null })
             val previous = db.libraryAuxDao().removal(account, identity.platform, videoKey)
             val generation = maxOf(nowMs, (previous?.generation ?: 0L) + 1)
             db.libraryAuxDao().addRemoval(
@@ -124,7 +129,8 @@ object LibraryLocalEdits {
         val expectedSeq = created.track.updatedSeq
         if (remoteId <= 0 || expectedSeq <= 0) return false
         val identity = identityOf(track) ?: return false
-        val videoKey = LocalIds.key(identity.platform, identity.videoId, identity.page)
+        val videoKey = removalKey(LocalIds.key(identity.platform, identity.videoId, identity.page),
+            identity.type.takeIf { created.track.entryUuid != null })
         val previous = db.libraryAuxDao().removal(account, identity.platform, videoKey)
         val generation = maxOf(nowMs, (previous?.generation ?: 0L) + 1)
         db.libraryAuxDao().addRemoval(

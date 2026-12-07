@@ -224,9 +224,7 @@ class LibrarySyncEngine(
             val aux = db.libraryAuxDao()
 
             // 本机刚删、还没重放成功的键：拉取不能把它们又建回来（先删后加竞态的读侧保险）
-            val queuedKeys = aux.removals(account).mapTo(HashSet()) {
-                Triple(it.platform.lowercase(), it.videoKey, account)
-            }
+            val queued = aux.removals(account).toMutableList()
             val byServerId = rows.mapNotNull { row -> row.serverId?.let { it to row } }.toMap()
             // 同键但还没绑 id 的本机行（本机导入、从未上传）。按 key 归组，命中判重时补绑定用。
             //
@@ -242,12 +240,20 @@ class LibrarySyncEngine(
             for (item in items) {
                 val key = Triple(item.platform.lowercase(), LocalIds.key(item.platform, item.videoId, item.page), account)
                 val serverKey = Triple(item.platform.lowercase(), item.videoId, item.page)
+                val typedRemovalKey = LibraryLocalEdits.removalKey(key.second, item.mediaType)
+                val pendingRemoval = queued.firstOrNull {
+                    it.platform.equals(item.platform, ignoreCase = true) &&
+                        (it.videoKey == typedRemovalKey ||
+                            it.videoKey == key.second && (!typedSources || it.remoteId == item.id))
+                }
                 if (item.deleted) {
                     tombstones++
                     // 自己刚发起的删除：墓碑已生效，清掉待重放记录即可，不必再弹确认
-                    if (key in queuedKeys) {
-                        aux.dropRemoval(item.platform, key.second, account)
-                        queuedKeys.remove(key)
+                    if (pendingRemoval != null) {
+                        aux.dropRemovalForGeneration(
+                            pendingRemoval.platform, pendingRemoval.videoKey, account, pendingRemoval.generation,
+                        )
+                        queued.remove(pendingRemoval)
                     }
                     val row = byServerId[item.id] ?: continue
                     if (row.accountKey != account) continue
@@ -317,14 +323,14 @@ class LibrarySyncEngine(
                     skipped++
                     continue
                 }
-                val candidates = unboundByKey[serverKey].orEmpty()
+                val candidates = unboundByKey[serverKey].orEmpty().filter { it.id !in boundIds }
                 val candidate = candidates.singleOrNull {
                     it.mediaType.equals(item.mediaType, ignoreCase = true)
                 } ?: candidates.singleOrNull { it.isPlaylistPlaceholder() }
-                if (key in queuedKeys || id in knownIds || identity in normalized ||
+                if (pendingRemoval != null || id in knownIds || identity in normalized ||
                     (!typedSources && serverKey in knownKeys) || candidate != null
                 ) {
-                    if (key !in queuedKeys && candidate != null && candidate.id !in boundIds) {
+                    if (pendingRemoval == null && candidate != null) {
                         db.trackDao().updateExisting(bindSameKey(candidate, item, account, now))
                         boundIds += candidate.id
                         bound++

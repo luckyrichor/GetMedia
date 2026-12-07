@@ -181,10 +181,15 @@ class LibraryRemovalReplay(
     private suspend fun trackFor(op: TrackRemovalEntity): TrackEntity? =
         db.trackDao().allNow().firstOrNull {
             it.platform.equals(op.platform, ignoreCase = true) &&
-                LocalIds.key(it.platform, MetadataSnapshot.videoIdOf(it),
-                    MetadataSnapshot.pageOf(it)) == op.videoKey &&
-                (it.accountKey == null || it.accountKey == account)
+                (it.accountKey == null || it.accountKey == account) &&
+                matchesRemoval(it, op)
         }
+
+    private fun matchesRemoval(track: TrackEntity, op: TrackRemovalEntity): Boolean {
+        val key = LocalIds.key(track.platform, MetadataSnapshot.videoIdOf(track), MetadataSnapshot.pageOf(track))
+        return op.videoKey == LibraryLocalEdits.removalKey(key, track.mediaType) ||
+            (op.videoKey == key && (track.serverId == null || track.serverId == op.remoteId))
+    }
 
     private suspend fun readdedLocally(op: TrackRemovalEntity): TrackEntity? {
         val row = trackFor(op) ?: return null

@@ -17,6 +17,6 @@ enum class MediaKind {
          */
         const val UNKNOWN_NAME = ""
 
-        fun of(name: String?): MediaKind = entries.firstOrNull { it.name == name } ?: AUDIO
+        fun of(name: String?): MediaKind = entries.firstOrNull { it.name.equals(name, ignoreCase = true) } ?: AUDIO
     }
 }

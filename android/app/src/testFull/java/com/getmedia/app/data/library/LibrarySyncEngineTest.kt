@@ -10,6 +10,7 @@ import com.getmedia.app.data.local.LocalIds
 import com.getmedia.app.data.local.MediaKind
 import com.getmedia.app.data.local.SyncState
 import com.getmedia.app.data.local.TrackEntity
+import com.getmedia.app.data.local.TrackRemovalEntity
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -95,6 +96,23 @@ class LibrarySyncEngineTest {
         assertEquals(setOf(1L, 2L), local.mapNotNull { it.serverId }.toSet())
         assertEquals(setOf("AUDIO", "VIDEO"), local.map { it.mediaType }.toSet())
         assertEquals(2, local.map { it.id }.toSet().size)
+    }
+
+    @Test fun queuedAudioRemovalDoesNotHideVideoOfTheSameSource() = runBlocking {
+        db.libraryAuxDao().addRemoval(
+            TrackRemovalEntity("bilibili", LibraryLocalEdits.removalKey("BV-shared", "audio"), account,
+                remoteId = 1, expectedSeq = 1, generation = 1),
+        )
+        val typed = page(
+            listOf(cloud(1, videoId = "BV-shared", seq = 3, deleted = true),
+                cloud(2, videoId = "BV-shared", seq = 4, mediaType = "video")),
+            hasMore = false,
+        ).copy(typedSources = true, generation = "typed")
+        val (sync, _) = engine(listOf(typed))
+        sync.pull(account)
+        assertEquals(listOf(2L), rows().mapNotNull { it.serverId })
+        assertEquals(listOf("VIDEO"), rows().map { it.mediaType })
+        assertTrue(db.libraryAuxDao().removals(account).isEmpty())
     }
 
     // ---------- 建行 ----------

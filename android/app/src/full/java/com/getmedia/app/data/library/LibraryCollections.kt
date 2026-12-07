@@ -456,6 +456,12 @@ class LibraryPlaylistSync(
      * - 键在本机删除队列里（`queuedKeys`）：用户刚删过这件作品，补回来等于复活；
      * - 键算不出（空平台/空作品号已在解析时过滤，这里不会出现）。
      */
+    private fun isQueued(item: CloudPlaylistItem, key: String, queued: Set<Pair<String, String>>): Boolean {
+        val platform = item.platform.lowercase()
+        return (platform to LibraryLocalEdits.removalKey(key, item.mediaType)) in queued ||
+            (platform to key) in queued
+    }
+
     private suspend fun writeItems(
         playlistId: Long,
         items: List<CloudPlaylistItem>,
@@ -475,7 +481,7 @@ class LibraryPlaylistSync(
                 return@forEachIndexed
             }
             val key = LocalIds.key(item.platform, item.videoId, item.page)
-            if ((item.platform.lowercase() to key) in queuedKeys) return@forEachIndexed
+            if (isQueued(item, key, queuedKeys)) return@forEachIndexed
             val id = playlistTrackId(account, item)
             missing.getOrPut(id) { placeholder(id, item, account, now) }
             additions += PlaylistItemEntity(playlistId, id, orderIndex = index)
@@ -516,7 +522,7 @@ class LibraryPlaylistSync(
                 val id = playlistTrackId(account, item)
                 if (id !in present || id in rows) continue
                 val key = LocalIds.key(item.platform, item.videoId, item.page)
-                if ((item.platform.lowercase() to key) in queuedKeys) continue
+                if (isQueued(item, key, queuedKeys)) continue
                 filling.getOrPut(id) { placeholder(id, item, account, now) }
             }
         }
