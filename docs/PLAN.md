@@ -470,6 +470,11 @@ GetMedia/
 - 免费版 `GetMedia-free-0.1.72-20261207.apk` · SHA-256 `a100a84a59949333581db9ab52d6215ea01efad30be83fd0159b18c6a8bdf5b2`
 - 完整版 `GetMedia-full-0.1.72-20261207.apk` · SHA-256 `dd452c3513d6a6f9adff7a4df37d06636163cb3b300e2ca77c4c4d16ff5a489e`
 
+**2026-12-07 · Android 0.1.73 / 74**。APK 源码 `39aedff`。两包应用 ID 和签名与上一版一致。下一版 `versionCode` 至少为 75。
+
+- 免费版 `GetMedia-free-0.1.73-20261207.apk` · SHA-256 `076a6e261c20617d5ecb34ea6786cade8f9639d6a5fa7538d4fa442481c6dd6b`
+- 完整版 `GetMedia-full-0.1.73-20261207.apk` · SHA-256 `6f49a7302e58e3027739f809da2c8349a854cc322b10ec7737eff2502620783e`
+
    - **两个包怎么打**：正式包 `./gradlew :app:assembleFullRelease`；预览包 `./gradlew :app:assembleFullPreview`。`preview` 是独立构建类型（同名源集 `src/preview`），自带 `.preview` 包名与「GetMedia 新版」桌面名，同签名可覆盖安装、与正式包并存。只在预览包出现的代码（如「重置云端恢复决策」诊断入口）必须放 `src/preview`，`main` 里只能留一个由 debug/release 空实现占位的调用点——正式包 APK 里不得出现它的代码或文案。
 8. **续期任务交接（GetMedia 上线后，由用户手动执行）**：
    - 前置：GetMedia 已在真实环境正常运行；新续期任务已安装但**未启用**；用其 dry-run / 测试模式验证通过（不消耗正式额度）。
