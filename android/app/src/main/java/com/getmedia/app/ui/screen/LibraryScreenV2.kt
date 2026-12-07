@@ -1011,41 +1011,35 @@ fun LibraryScreenV2(openCategories: Boolean = false, onGoExtract: () -> Unit = {
                             })
                     }
                 }
-                if (cloudSync.canUploadEdited(track)) {
+                val canUploadEdited = cloudSync.canUploadEdited(track)
+                if (canUploadEdited || track.hasPendingFileEdit()) {
                     SheetGroup("剪辑文件") {
-                        SheetRow("上传此版本到服务器", Icons.Default.CloudUpload, onClick = {
-                            target = null
-                            operate { cloudSync.uploadEdited(context, track, overwrite = false); notice = "已存到服务器" }
-                        })
-                        if (track.serverId != null && !track.serverContentSha256.isNullOrBlank() &&
-                            track.audioSha256 != track.serverContentSha256) {
-                            SheetDivider()
-                            SheetRow("另存为本机副本", Icons.Default.ContentCopy, onClick = {
+                        if (canUploadEdited) {
+                            SheetRow("上传此版本到服务器", Icons.Default.CloudUpload, onClick = {
                                 target = null
-                                operate { trackRepo.keepEditedCopy(track); notice = "已另存本机副本" }
+                                operate { cloudSync.uploadEdited(context, track, overwrite = false); notice = "已存到服务器" }
                             })
+                            SheetDivider()
+                        }
+                        SheetRow("另存为本机副本", Icons.Default.ContentCopy, onClick = {
+                            target = null
+                            operate { trackRepo.keepEditedCopy(track); notice = "已另存本机副本" }
+                        })
+                        if (canUploadEdited && track.serverId != null && !track.serverContentSha256.isNullOrBlank() &&
+                            track.audioSha256 != track.serverContentSha256) {
                             SheetDivider()
                             SheetRow("覆盖云端文件…", Icons.Default.CloudUpload, onClick = { dialog = "replaceCloudEdit" })
                         }
                     }
                 }
-                if (track.hasCloudRevisionToDownload() || track.hasPendingFileEdit()) {
+                if (track.hasCloudRevisionToDownload() && !track.hasPendingFileEdit()) {
                     SheetGroup("文件版本") {
-                        if (track.hasPendingFileEdit()) {
-                            SheetRow("另存本机副本", Icons.Default.LibraryMusic,
-                                subtitle = "本机剪辑保留在新的条目里",
-                                onClick = {
-                                    target = null
-                                    operate { trackRepo.keepEditedCopy(track); notice = "已另存本机副本" }
-                                })
-                        } else {
-                            SheetRow("下载云端新版", Icons.Default.CloudDownload,
-                                subtitle = "校验成功后替换，这之前仍可播放本机文件",
-                                onClick = {
-                                    target = null
-                                    operate { cloudSync.updateRevision(context, track); notice = "已更新本机文件" }
-                                })
-                        }
+                        SheetRow("下载云端新版", Icons.Default.CloudDownload,
+                            subtitle = "校验成功后替换，这之前仍可播放本机文件",
+                            onClick = {
+                                target = null
+                                operate { cloudSync.updateRevision(context, track); notice = "已更新本机文件" }
+                            })
                     }
                 }
                 if (repair.canDownload) {
