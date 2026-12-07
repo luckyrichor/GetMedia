@@ -71,6 +71,7 @@ python3 tools/scan_forbidden.py heavy android/app/src/main android/app/src/free 
 
 - Phase 0 已提交条件写和本机文件保护。Phase 1–3 代码新增 SQLite v34、Room v8、同源音视频身份、版本与设备快照；入口为 `media_api.py`、`LibrarySyncEngine.kt` 与管理台媒体库。
 - 更新数据和发布的分界以 [HANDOVER §6.12](docs/HANDOVER.md) 为准，查看 [同步审查与迁移方案](docs/multi-device-sync-review.md) 及 [接口契约](docs/contracts/api.md)。
+- 2026-12-07 版本：生产 schema 34、管理台与 Android 0.1.70 已发布（源码 `7773535`）。真机跨设备走查待验，签名、下载和自动化结果见 HANDOVER。
 - 2026-12-07 留档：CodeBuddy 国内站 Kimi K3.1 Pro 编写设备备份保留的初稿。Codex 实施其余代码并独立完成备份逻辑复核与验证。
 
 ## 语音合成目标流水线
